@@ -2,6 +2,7 @@
 
 import arc/compiler/compile_task
 import arc/rt/store
+import arc/rt/utf8
 import gleam/string
 
 @external(erlang, "rt_helpers_ffi", "least_binary_room")
@@ -23,7 +24,7 @@ pub fn a_run_that_keeps_a_long_text_has_room_for_it_test() {
   let inside = {
     use <- store.with_room
     collect()
-    store.room_for_binaries()
+    assert !store.binaries_piled_up()
     #(least_binary_room(), string.byte_size(text))
   }
   assert inside.0 > 2 * words
@@ -34,7 +35,7 @@ pub fn a_run_that_keeps_little_has_the_usual_room_test() {
   use <- store.with_room
   collect()
   let before = least_binary_room()
-  store.room_for_binaries()
+  assert !store.binaries_piled_up()
   assert least_binary_room() == before
 }
 
@@ -45,7 +46,7 @@ pub fn later_runs_have_the_room_the_last_collection_found_test() {
   {
     use <- store.with_room
     collect()
-    store.room_for_binaries()
+    assert !store.binaries_piled_up()
   }
   let later = {
     use <- store.with_room
@@ -54,7 +55,7 @@ pub fn later_runs_have_the_room_the_last_collection_found_test() {
   assert later > 2 * string.byte_size(text) / 8
   {
     use <- store.with_room
-    store.room_for_binaries()
+    assert !store.binaries_piled_up()
   }
   assert least_binary_room() == before
 }
@@ -75,8 +76,34 @@ pub fn a_run_gets_no_room_for_what_it_has_let_go_of_test() {
     use <- store.with_room
     let before = least_binary_room()
     old_garbage()
-    store.room_for_binaries()
+    assert !store.binaries_piled_up()
     #(before, least_binary_room())
   }
   assert after == before
+}
+
+pub fn much_that_was_let_go_of_is_freed_test() {
+  use <- in_another_process
+  use <- store.with_room
+  let usual = least_binary_room()
+  let text = utf8.repeat("0123456789abcdef", 2_500_000)
+  assert store.binaries_piled_up()
+  assert string.byte_size(text) == 40_000_000
+  store.collected()
+  assert least_binary_room() == usual
+  assert !store.binaries_piled_up()
+}
+
+pub fn much_that_is_kept_has_room_and_may_double_test() {
+  use <- in_another_process
+  use <- store.with_room
+  let text = utf8.repeat("0123456789abcdef", 2_500_000)
+  assert store.binaries_piled_up()
+  store.collected()
+  assert least_binary_room() > 2 * { string.byte_size(text) / 8 }
+  let more = utf8.repeat("0123456789abcdef", 2_000_000)
+  assert !store.binaries_piled_up()
+  let most = utf8.repeat("0123456789abcdef", 2_000_000)
+  assert store.binaries_piled_up()
+  assert string.byte_size(text <> more <> most) == 104_000_000
 }
