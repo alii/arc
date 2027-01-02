@@ -1601,8 +1601,9 @@ pub type IteratorRecord {
 
 // how what matchAll gives finds the next match
 pub type MatchAllStep {
-  // from this byte offset, with a regexp that nobody can get at
-  MatchFrom(offset: Int, matcher: Cell)
+  // from this byte offset, with a regexp that nobody can get at. Ahead are the next
+  // matches from there on, as far as they are known
+  MatchFrom(offset: Int, matcher: Cell, ahead: List(Match))
   // by calling the matcher's exec
   MatchByExec(matcher: Handle, global: Bool)
   MatchesDone

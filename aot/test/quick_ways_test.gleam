@@ -59,6 +59,10 @@ pub fn listing_test() {
   same_as_node("listing")
 }
 
+pub fn matching_test() {
+  same_as_node("matching")
+}
+
 pub fn privates_test() {
   same_as_node("privates")
 }

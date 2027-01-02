@@ -525,18 +525,11 @@ of_matches(St, Proto) ->
         false -> miss
     end.
 
-%% once one could be found with nobody's code, so can the rest
 matches(St, Id, Cell) ->
-    case arc_rt_regexp_ffi:next_match(St, Id, Cell) of
-        {advanced, Done, V, St1} -> matches(St1, Id, Done, V, []);
+    case arc_rt_regexp_ffi:all_matches(St, Id, Cell) of
+        {matches, Arrays, St1} -> {plain, Arrays, St1};
         iter_miss -> observable
     end.
-
-matches(St, _, true, _, Found) -> {plain, lists:reverse(Found), St};
-matches(St, Id, false, V, Found) ->
-    Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
-    {advanced, Done, Next, St1} = arc_rt_regexp_ffi:next_match(St, Id, Cell),
-    matches(St1, Id, Done, Next, [V | Found]).
 
 %% the same for an iterator of an array
 rest_of_array(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Cell) ->
