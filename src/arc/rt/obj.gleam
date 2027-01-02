@@ -3270,35 +3270,40 @@ fn proxy_has(st: Agent, p: Proxy, key: PropertyKey) -> #(Bool, Agent) {
           object_key_value(key),
         ])
       use <- bool.guard(rt_val.to_boolean(res), #(True, st))
-      let #(target_desc, st) = get_own_property(st, p.target, key)
-      case target_desc {
-        None -> #(False, st)
-        Some(prop) ->
-          case types.prop_configurable(prop) {
-            False ->
-              rt_val.throw_type_error(
-                st,
-                "'has' on proxy: trap returned falsish for property "
-                  <> key_quoted(key)
-                  <> " which exists in the proxy target as non-configurable",
-              )
-            True -> {
-              let #(ext, st) = is_extensible(st, p.target)
-              case ext {
-                False ->
-                  rt_val.throw_type_error(
-                    st,
-                    "'has' on proxy: trap returned falsish for property "
-                      <> key_quoted(key)
-                      <> " but the proxy target is not extensible",
-                  )
-                True -> #(False, st)
-              }
-            }
-          }
-      }
+      checked_lack(st, p.target, key)
     }
   }
+}
+
+/// step 8: whether a has trap may say that there is no such property. Called by name
+/// from threaded code
+pub fn checked_lack(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+) -> #(Bool, Agent) {
+  let #(target_desc, st) = get_own_property(st, target, key)
+  let fixed = case target_desc {
+    None -> False
+    Some(prop) -> !types.prop_configurable(prop)
+  }
+  use <- bool.lazy_guard(fixed, fn() {
+    rt_val.throw_type_error(
+      st,
+      "'has' on proxy: trap returned falsish for property "
+        <> key_quoted(key)
+        <> " which exists in the proxy target as non-configurable",
+    )
+  })
+  use <- bool.guard(target_desc == None, #(False, st))
+  let #(extensible, st) = is_extensible(st, target)
+  use <- bool.guard(extensible, #(False, st))
+  rt_val.throw_type_error(
+    st,
+    "'has' on proxy: trap returned falsish for property "
+      <> key_quoted(key)
+      <> " but the proxy target is not extensible",
+  )
 }
 
 // §10.5.8
@@ -3318,33 +3323,44 @@ fn proxy_get(
           object_key_value(key),
           receiver,
         ])
-      let #(target_desc, st) = fixed_property(st, p.target, key)
-      case target_desc {
-        Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
-          case same_value(res, tv) {
-            True -> #(res, st)
-            False ->
-              rt_val.throw_type_error(
-                st,
-                "'get' on proxy: property "
-                  <> key_quoted(key)
-                  <> " is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value",
-              )
-          }
-        Some(AccessorProperty(get: None, configurable: False, ..)) ->
-          case types.classify(res) {
-            KUndef -> #(res, st)
-            _ ->
-              rt_val.throw_type_error(
-                st,
-                "'get' on proxy: property "
-                  <> key_quoted(key)
-                  <> " is a non-configurable accessor property on the proxy target without a getter, but the trap did not return undefined",
-              )
-          }
-        _ -> #(res, st)
-      }
+      checked_get(st, p.target, key, res)
     }
+  }
+}
+
+/// steps 9 and 10: what a get trap gave has to agree with what is fixed in the
+/// target. Called by name from threaded code
+pub fn checked_get(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+  res: JsVal,
+) -> #(JsVal, Agent) {
+  let #(target_desc, st) = fixed_property(st, target, key)
+  case target_desc {
+    Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
+      case same_value(res, tv) {
+        True -> #(res, st)
+        False ->
+          rt_val.throw_type_error(
+            st,
+            "'get' on proxy: property "
+              <> key_quoted(key)
+              <> " is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value",
+          )
+      }
+    Some(AccessorProperty(get: None, configurable: False, ..)) ->
+      case types.classify(res) {
+        KUndef -> #(res, st)
+        _ ->
+          rt_val.throw_type_error(
+            st,
+            "'get' on proxy: property "
+              <> key_quoted(key)
+              <> " is a non-configurable accessor property on the proxy target without a getter, but the trap did not return undefined",
+          )
+      }
+    _ -> #(res, st)
   }
 }
 
@@ -3367,30 +3383,42 @@ fn proxy_set(
           v,
           receiver,
         ])
-      use <- bool.guard(!rt_val.to_boolean(res), #(False, st))
-      let #(target_desc, st) = fixed_property(st, p.target, key)
-      case target_desc {
-        Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
-          case same_value(v, tv) {
-            True -> #(True, st)
-            False ->
-              rt_val.throw_type_error(
-                st,
-                "'set' on proxy: trap returned truish for property "
-                  <> key_quoted(key)
-                  <> " which exists in the proxy target as a non-configurable and non-writable data property with a different value",
-              )
-          }
-        Some(AccessorProperty(set: None, configurable: False, ..)) ->
+      checked_set(st, p.target, key, v, res)
+    }
+  }
+}
+
+/// steps 8 to 12: whether a set trap that gave this has set the property. Called by
+/// name from threaded code
+pub fn checked_set(
+  st: Agent,
+  target: Handle,
+  key: PropertyKey,
+  v: JsVal,
+  res: JsVal,
+) -> #(Bool, Agent) {
+  use <- bool.guard(!rt_val.to_boolean(res), #(False, st))
+  let #(target_desc, st) = fixed_property(st, target, key)
+  case target_desc {
+    Some(DataProperty(value: tv, writable: False, configurable: False, ..)) ->
+      case same_value(v, tv) {
+        True -> #(True, st)
+        False ->
           rt_val.throw_type_error(
             st,
             "'set' on proxy: trap returned truish for property "
               <> key_quoted(key)
-              <> " which exists in the proxy target as a non-configurable accessor property without a setter",
+              <> " which exists in the proxy target as a non-configurable and non-writable data property with a different value",
           )
-        _ -> #(True, st)
       }
-    }
+    Some(AccessorProperty(set: None, configurable: False, ..)) ->
+      rt_val.throw_type_error(
+        st,
+        "'set' on proxy: trap returned truish for property "
+          <> key_quoted(key)
+          <> " which exists in the proxy target as a non-configurable accessor property without a setter",
+      )
+    _ -> #(True, st)
   }
 }
 

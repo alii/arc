@@ -2370,6 +2370,74 @@ fn get_elem_step(
   }
 }
 
+/// goes on with what a proxy's get trap gave for a key, once that agrees with the
+/// target. This one and the next two are called by name from threaded code
+pub fn trapped_get(
+  state: State,
+  target: Handle,
+  key: key.PropertyKey,
+  value: JsVal,
+) -> Result(State, StepExit) {
+  use #(value, state) <- result.map(guarded4(
+    state,
+    rt_obj.checked_get,
+    target,
+    key,
+    value,
+  ))
+  State(..state, stack: [value, ..state.stack], pc: state.pc + 1)
+}
+
+/// the same for a set trap, which took the value or didn't. op is the one that puts
+pub fn trapped_set(
+  state: State,
+  target: Handle,
+  key: key.PropertyKey,
+  value: JsVal,
+  took: JsVal,
+  op: Op,
+) -> Result(State, StepExit) {
+  use #(ok, state) <- result.try(guarded5(
+    state,
+    rt_obj.checked_set,
+    target,
+    key,
+    value,
+    took,
+  ))
+  case ok, state.frame.func.is_strict, op {
+    False, True, PutElem | False, True, PutElemPop ->
+      state.throw_type_error(
+        state,
+        "Cannot assign to read only property of object",
+      )
+    False, True, _ ->
+      state.throw_type_error(
+        state,
+        "Cannot assign to read only property '"
+          <> key.to_text(key)
+          <> "' of object",
+      )
+    _, _, _ ->
+      Ok(State(..state, stack: [value, ..state.stack], pc: state.pc + 1))
+  }
+}
+
+/// and for a has trap that said no
+pub fn trapped_has(
+  state: State,
+  target: Handle,
+  key: key.PropertyKey,
+) -> Result(State, StepExit) {
+  use #(has, state) <- result.map(guarded3(
+    state,
+    rt_obj.checked_lack,
+    target,
+    key,
+  ))
+  State(..state, stack: [mk_bool(has), ..state.stack], pc: state.pc + 1)
+}
+
 fn put_elem_step(
   state: State,
   val: JsVal,

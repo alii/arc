@@ -605,7 +605,9 @@
 -define(GROUPS_KEY, {?KEY_NAMED, 1580864682443214, <<"groups">>}).
 -define(THEN_KEY, {?KEY_NAMED, 24991864250, <<"then">>}).
 -define(RESOLVE_KEY, {?KEY_NAMED, 417029151391865238, <<"resolve">>}).
+-define(GET_KEY, {?KEY_NAMED, 94213586, <<"get">>}).
 -define(SET_KEY, {?KEY_NAMED, 97359314, <<"set">>}).
+-define(HAS_KEY, {?KEY_NAMED, 94471630, <<"has">>}).
 -define(ADD_KEY, {?KEY_NAMED, 92639634, <<"add">>}).
 -define(WELL_KNOWN(N, Which), {?KEY_SYMBOL, -(1 bsl 33) + 2 - 4 * (N), {well_known_symbol, Which}}).
 -define(SYMBOL_TO_STRING_TAG, ?WELL_KNOWN(1, sym_to_string_tag)).

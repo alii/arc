@@ -30,7 +30,7 @@ type_name(<<"symbol">>) -> <<"symbol">>;
 type_name(<<"function">>) -> <<"function">>;
 type_name(Other) -> Other.
 
-%% proxy misses, §10.5.14
+%% §13.5.3
 type_of(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
@@ -39,7 +39,11 @@ type_of(St, Id) when ?IS_HANDLE(Id) ->
                 ?BYTECODEFN_TAG -> <<"function">>;
                 ?NATIVEFN_TAG -> <<"function">>;
                 ?BOUNDFN_TAG -> <<"function">>;
-                ?PROXYOBJ_TAG -> miss;
+                ?PROXYOBJ_TAG ->
+                    case type_of(St, element(2, element(?SOBJECT_KIND, Cell))) of
+                        <<"function">> -> <<"function">>;
+                        _ -> <<"object">>
+                    end;
                 _ -> <<"object">>
             end;
         {?SCLOSURE_TAG, _, _, _, _} -> <<"function">>;

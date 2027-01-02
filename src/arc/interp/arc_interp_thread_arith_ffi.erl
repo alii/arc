@@ -232,6 +232,7 @@ general(X, St, ?ENV, N, Pc, Y, Op) ->
     end,
     case V of
         miss when X =:= js_tdz; Y =:= js_tdz -> ?CORE:tdz(X, St, ?ENV, Pc);
+        miss when Op =:= in -> ?PROPS:has_through(X, St, ?ENV, N, Pc, Y);
         miss -> ?CORE:via({bin_op, Op}, [Y, X | St], ?ENV, N, Pc, c);
         _ -> ?GO(N, V, St)
     end.

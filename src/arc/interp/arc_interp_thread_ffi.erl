@@ -2,7 +2,7 @@
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2, kept_arguments/2]).
 -export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
-         via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20,
+         via_local/22, state/5, stepped/21, tdz/19, threw/19, iterator_next/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
          resume_asyncgen/4, resume_turns/1,
          redrafted/2, ran/2, completed/3, collected/18, park/19, edges/2,

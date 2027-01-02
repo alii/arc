@@ -1,6 +1,6 @@
 %% property kernels for the interpreter; exports may answer miss, never raise
 -module(arc_interp_prop_ffi).
--export([has_property/3, has_own/3, private_define/4]).
+-export([has_property/3, has_own/3, private_define/4, trap/3, get_key/3, may_hold_fixed/2]).
 -export([get_field/3, find_accessor/3, get_elem/3, put_field/5, put_elem/4, define_field/4,
          new_object/4, get_global/3, put_global/6]).
 
@@ -23,6 +23,41 @@ get_field(St, B, K) when is_boolean(B) ->
 get_field(St, {?KEY_SYMBOL, _, _}, K) ->
     proto_field(St, ?REALM_SYMBOL, K);
 get_field(_, _, _) -> miss.
+
+%% the same for any key
+get_key(St, Id, {?KEY_INDEX, Idx}) -> get_elem(St, Id, Idx);
+get_key(St, Id, K) -> get_field(St, Id, K).
+
+%% what a proxy's handler has under Name: {Trap, Target, Handler}, or {none, Target}
+%% for nothing. miss for what isn't a proxy, and when there is something to throw or
+%% the handler would notice
+trap(St, Id, Name) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, {?PROXYOBJ_TAG, Target, Handler, false}, _, _, _, _} ->
+            case get_field(St, Handler, Name) of
+                miss -> miss;
+                Nothing when Nothing =:= undefined; Nothing =:= null -> {none, Target};
+                Trap ->
+                    case arc_interp_ffi:type_of(St, Trap) of
+                        <<"function">> -> {Trap, Target, Handler};
+                        _ -> miss
+                    end
+            end;
+        _ -> miss
+    end;
+trap(_, _, _) -> miss.
+
+%% whether the object Id could have a property that can't change, which a proxy has to
+%% tell the truth about
+may_hold_fixed(St, Id) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_SHAPED(Cell) -> not (?CAN_GROW(Cell));
+        {?SARRAY_TAG, _, _} -> false;
+        {?SOBJECT_TAG, Kind, _, Props, _, true}
+          when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
+            Props =/= #{};
+        _ -> true
+    end.
 
 %% §13.10.1 `in` over a plain chain, miss when anything exotic is on it
 has_property(St, Key, Id) when ?IS_HANDLE(Id) ->

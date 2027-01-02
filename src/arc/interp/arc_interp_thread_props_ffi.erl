@@ -8,7 +8,7 @@
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
          get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
-         first_fields/6, next_value/20, new_cell/20, new_function/20, define_private_method/2]).
+         has_through/21, first_fields/6, next_value/20, new_cell/20, new_function/20, define_private_method/2]).
 
 -include("arc_interp_thread.hrl").
 
@@ -195,7 +195,42 @@ get_missed(js_tdz, St, ?ENV, _, Pc, _) -> ?CORE:tdz(js_tdz, St, ?ENV, Pc);
 get_missed(Recv, St, ?ENV, N, Pc, K) ->
     case arc_interp_prop_ffi:find_accessor(A, Recv, K) of
         {accessor, {?SOME, Getter}, _} -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
-        _ -> ?CORE:via({get_field, K}, [Recv | St], ?ENV, N, Pc, c)
+        _ -> get_through(Recv, Recv, St, ?ENV, N, Pc, K)
+    end.
+
+%% §10.5.8 K of Recv, from Of when that's a proxy. The target waits under what the
+%% trap gives, where a collection finds it
+get_through(Of, Recv, St, ?ENV, N, Pc, K) ->
+    case arc_interp_prop_ffi:trap(A, Of, ?GET_KEY) of
+        {none, Target} ->
+            case arc_interp_prop_ffi:get_key(A, Target, K) of
+                miss ->
+                    case K of
+                        {_, _, _} ->
+                            case arc_interp_prop_ffi:find_accessor(A, Target, K) of
+                                {accessor, {?SOME, Getter}, _} ->
+                                    ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
+                                _ -> get_through(Target, Recv, St, ?ENV, N, Pc, K)
+                            end;
+                        _ -> get_through(Target, Recv, St, ?ENV, N, Pc, K)
+                    end;
+                V -> ?GO(N, V, St)
+            end;
+        {Trap, Target, Handler} ->
+            ?CALLS:call_at(Trap, [Target | St], ?ENV, got_through(N, Pc, K), Pc,
+                           [Target, 'arc@rt@obj':object_key_value(K), Recv], Handler);
+        miss -> ?CORE:via({get_field, K}, [Recv | St], ?ENV, N, Pc, c)
+    end.
+
+got_through(N, Pc, K) ->
+    fun(V, [Target | St], ?ENV) ->
+        case arc_interp_prop_ffi:may_hold_fixed(A, Target) of
+            false -> ?GO(N, V, St);
+            true ->
+                State = ?CORE:state(Pc, St, F, L, A),
+                ?CORE:stepped('arc@interp@interpreter':trapped_get(State, Target, K, V),
+                              ?KEPT, N, Pc, c)
+        end
     end.
 
 call_missed(Recv, St, ?ENV, Site, Args, K) ->
@@ -894,10 +929,62 @@ put_general(V, St, ?ENV, N, Pc, Out, K, Recv) ->
                     ?CALLS:call_at(Setter, St, ?ENV, N, Pc, [V], Recv);
                 {accessor, _, {?SOME, Setter}} ->
                     ?CALLS:call_at(Setter, [V | St], ?ENV, popping(N), Pc, [V], Recv);
-                _ when Out =:= e -> ?CORE:via({put_field_pop, K}, [V, Recv | St], ?ENV, N, Pc, e);
-                _ -> ?CORE:via({put_field, K}, [V, Recv | St], ?ENV, N, Pc, c)
+                _ when Out =:= e ->
+                    put_through(V, St, ?ENV, N, Pc, Out, K, Recv, {put_field_pop, K}, [Recv | St]);
+                _ -> put_through(V, St, ?ENV, N, Pc, Out, K, Recv, {put_field, K}, [Recv | St])
             end;
         A1 -> ?GO(N, V, St, A1)
+    end.
+
+%% §10.5.9 the same for a put into a proxy, which Op does for anything else
+put_through(V, St, ?ENV, N, Pc, Out, K, Recv, Op, Under) ->
+    case arc_interp_prop_ffi:trap(A, Recv, ?SET_KEY) of
+        {Trap, Target, Handler} when Trap =/= none ->
+            ?CALLS:call_at(Trap, [Target, V | St], ?ENV, put_through(N, Pc, K, Op), Pc,
+                           [Target, 'arc@rt@obj':object_key_value(K), V, Recv], Handler);
+        _ -> ?CORE:via(Op, [V | Under], ?ENV, N, Pc, Out)
+    end.
+
+put_through(N, Pc, K, Op) ->
+    fun(Took, [Target, V | St], ?ENV) ->
+        case arc_rt_val_ffi:to_boolean(Took)
+             andalso not arc_interp_prop_ffi:may_hold_fixed(A, Target) of
+            true -> ?GO(N, V, St);
+            false ->
+                State = ?CORE:state(Pc, St, F, L, A),
+                ?CORE:stepped('arc@interp@interpreter':trapped_set(State, Target, K, V, Took, Op),
+                              ?KEPT, N, Pc, c)
+        end
+    end.
+
+%% §10.5.7 whether Recv has the property Key, which {bin_op, in} sees to when that
+%% isn't a proxy
+has_through(Key, St, ?ENV, N, Pc, Recv) ->
+    case arc_interp_prop_ffi:trap(A, Recv, ?HAS_KEY) of
+        {none, Target} ->
+            case arc_interp_prop_ffi:has_property(A, Key, Target) of
+                miss -> ?CORE:via({bin_op, in}, [Recv, Key | St], ?ENV, N, Pc, c);
+                Has -> ?GO(N, Has, St)
+            end;
+        {Trap, Target, Handler} ->
+            case arc_rt_val_ffi:property_key_of(Key) of
+                miss -> ?CORE:via({bin_op, in}, [Recv, Key | St], ?ENV, N, Pc, c);
+                K ->
+                    ?CALLS:call_at(Trap, [Target | St], ?ENV, had_through(N, Pc, K), Pc,
+                                   [Target, 'arc@rt@obj':object_key_value(K)], Handler)
+            end;
+        miss -> ?CORE:via({bin_op, in}, [Recv, Key | St], ?ENV, N, Pc, c)
+    end.
+
+had_through(N, Pc, K) ->
+    fun(Has, [Target | St], ?ENV) ->
+        case arc_rt_val_ffi:to_boolean(Has) of
+            true -> ?GO(N, true, St);
+            false ->
+                State = ?CORE:state(Pc, St, F, L, A),
+                ?CORE:stepped('arc@interp@interpreter':trapped_has(State, Target, K),
+                              ?KEPT, N, Pc, c)
+        end
     end.
 
 %% goes on without what T has
@@ -1213,6 +1300,12 @@ elem_general({?KEY_SYMBOL, Id, _} = K, St, ?ENV, N, Pc, Recv) when ?ID_IS_EXACT(
 elem_general(Key, St, ?ENV, N, Pc, Recv) ->
     case arc_interp_prop_ffi:get_elem(A, Recv, Key) of
         miss when Recv =:= js_tdz; Key =:= js_tdz -> ?CORE:tdz(Key, St, ?ENV, Pc);
+        miss when ?IS_HANDLE(Recv) ->
+            case arc_rt_val_ffi:property_key_of(Key) of
+                {_, _, _} = K -> get_missed(Recv, St, ?ENV, N, Pc, K);
+                {_, _} = K -> get_through(Recv, Recv, St, ?ENV, N, Pc, K);
+                miss -> ?CORE:via(get_elem, [Key, Recv | St], ?ENV, N, Pc, c)
+            end;
         miss -> ?CORE:via(get_elem, [Key, Recv | St], ?ENV, N, Pc, c);
         V -> ?GO(N, V, St)
     end.
@@ -1287,8 +1380,12 @@ put_elem_general(V, St, ?ENV, N, Pc, Out, {?KEY_SYMBOL, Id, _} = K, Recv)
     put_exact(V, St, ?ENV, N, Pc, Out, Id, K, Recv);
 put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
     case arc_interp_prop_ffi:put_elem(A, Recv, Key, V) of
-        miss when Out =:= c -> ?CORE:via(put_elem, [V, Key, Recv | St], ?ENV, N, Pc, c);
-        miss -> ?CORE:via(put_elem_pop, [V, Key, Recv | St], ?ENV, N, Pc, e);
+        miss ->
+            Op = case Out of c -> put_elem; e -> put_elem_pop end,
+            case arc_rt_val_ffi:property_key_of(Key) of
+                miss -> ?CORE:via(Op, [V, Key, Recv | St], ?ENV, N, Pc, Out);
+                K -> put_through(V, St, ?ENV, N, Pc, Out, K, Recv, Op, [Key, Recv | St])
+            end;
         A1 -> ?GO(N, V, St, A1)
     end.
 
