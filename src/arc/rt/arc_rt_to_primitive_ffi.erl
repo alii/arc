@@ -129,15 +129,17 @@ method(_, _, _) -> miss.
 tagged(_, undefined) -> <<"[object Undefined]">>;
 tagged(_, null) -> <<"[object Null]">>;
 tagged(St, V) when ?IS_HANDLE(V) ->
-    case arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_STRING_TAG) of
-        miss -> miss;
-        Tag when ?IS_STR(Tag) -> in_brackets(arc_rt_js_string_ffi:text(Tag));
+    case is_typed_array(St, V) orelse arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_STRING_TAG) of
+        true -> tagged_by_getter(St, V);
+        miss -> tagged_by_getter(St, V);
+        Tag when ?IS_STR(Tag) -> in_brackets(Tag);
         _ -> tagged_by_kind(St, V)
     end;
 tagged(St, V) ->
     Which = if
         ?IS_STR(V) -> ?REALM_STRING;
         ?IS_JS_NUMBER(V) -> ?REALM_NUMBER;
+        is_boolean(V) -> ?REALM_BOOLEAN;
         true -> none
     end,
     case Which =/= none andalso element(Which, element(?AGENT_REALM, St)) of
@@ -146,19 +148,46 @@ tagged(St, V) ->
             Proto = element(?BUILTINPAIR_PROTOTYPE, Pair),
             case arc_rt_obj_ffi:get_symbol_data(St, Proto, ?SYMBOL_TO_STRING_TAG) of
                 undefined when Which =:= ?REALM_STRING -> <<"[object String]">>;
-                undefined -> <<"[object Number]">>;
+                undefined when Which =:= ?REALM_NUMBER -> <<"[object Number]">>;
+                undefined -> <<"[object Boolean]">>;
                 _ -> miss
             end
     end.
 
 tagged_by_kind(St, V) ->
-    case kind(St, V) of
-        Kind when ?IS_PLAIN_KIND(Kind) -> <<"[object Object]">>;
-        {?ARRAYOBJ_TAG, _} -> <<"[object Array]">>;
+    case arena_get(V, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_SHAPED(Cell) -> <<"[object Object]">>;
+        {?SARRAY_TAG, _, _} -> <<"[object Array]">>;
+        {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_PLAIN_KIND(Kind) -> <<"[object Object]">>;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} -> <<"[object Array]">>;
+        Cell when element(1, Cell) =:= ?SCLOSURE_TAG -> <<"[object Function]">>;
+        Cell when element(1, Cell) =:= ?SARGUMENTS_TAG -> <<"[object Arguments]">>;
         _ -> in_brackets('arc@rt@builtins@object':builtin_tag(St, V))
     end.
 
-in_brackets(Tag) -> arc_rt_val_ffi:mk_built_string(<<"[object ", Tag/binary, "]">>).
+is_typed_array(St, V) ->
+    element(1, arena_get(V, element(?AGENT_CELLS, St))) =:= ?STYPEDARRAY_TAG.
+
+%% §23.2.3.38 the getter that typed arrays have
+tagged_by_getter(St, V) ->
+    case arc_rt_accessors_ffi:find(St, V, ?SYMBOL_TO_STRING_TAG) of
+        {accessor, {?SOME, Getter}, _} ->
+            case token(St, Getter) of
+                {typed_array_n, typed_array_get_to_string_tag} ->
+                    case 'arc@rt@builtins@typed_array':get_to_string_tag(St, V) of
+                        {undefined, _} -> tagged_by_kind(St, V);
+                        {Name, _} -> in_brackets(Name)
+                    end;
+                _ -> miss
+            end;
+        _ -> miss
+    end.
+
+%% a string is a bare binary when all of it is ascii
+in_brackets(Tag) when is_binary(Tag), byte_size(Tag) < 50 -> <<"[object ", Tag/binary, "]">>;
+in_brackets(Tag) ->
+    Text = arc_rt_js_string_ffi:text(Tag),
+    arc_rt_val_ffi:mk_built_string(<<"[object ", Text/binary, "]">>).
 
 text_or(Default, undefined) -> Default;
 text_or(_, V) when ?IS_STR(V) -> arc_rt_js_string_ffi:text(V);
