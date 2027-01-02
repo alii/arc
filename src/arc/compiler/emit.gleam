@@ -811,10 +811,7 @@ fn emit_classic_loop(
   let e = emit_ir(e, IrLabel(loop_continue))
   let e = list.fold(per_iter, e, emit_var_rebox)
   use e <- result.map(case update {
-    Some(upd) -> {
-      use e <- result.map(emit_expr(e, for_effect(upd)))
-      emit_op(e, opcode.Pop)
-    }
+    Some(upd) -> emit_effect(e, upd)
     None -> Ok(e)
   })
   let e = Emitter(..e, code: list.append(test_code, e.code))
@@ -3182,20 +3179,57 @@ fn splice_arguments_setup(
   Emitter(..e, code: list.flatten([code, args_setup_rev, pre_args_code]))
 }
 
-// postfix x++ for effect takes the prefix lowering
-fn for_effect(expr: ast.Expression) -> ast.Expression {
+/// runs an expression that nothing asks the value of, and leaves nothing behind
+fn emit_effect(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
   case expr {
+    // x++ needs no old value kept then
     ast.UpdateExpression(span, op, False, arg) ->
       ast.UpdateExpression(span, op, prefix: True, argument: arg)
-    ast.SequenceExpression(span, exprs) ->
-      case list.reverse(exprs) {
-        [last, ..init] ->
-          ast.SequenceExpression(span, list.reverse([for_effect(last), ..init]))
-        [] -> expr
+      |> emit_expr(e, _)
+      |> result.map(emit_op(_, opcode.Pop))
+    ast.SequenceExpression(_, exprs) -> list.try_fold(exprs, e, emit_effect)
+    ast.AssignmentExpression(_, ast.Assign, target, right) ->
+      case ast_util.unwrap_parens(target) {
+        ast.ArrayExpression(_, elements) -> {
+          use #(fresh, e) <- result.try(emit_unpacked(e, right))
+          emit_array_assign(e, elements, fresh:)
+        }
+        ast.ObjectExpression(..) as pattern -> {
+          use e <- result.try(emit_expr(e, right))
+          emit_destructuring_assign(e, pattern)
+        }
+        _ -> result.map(emit_expr(e, expr), emit_op(_, opcode.Pop))
       }
-    _ -> expr
+    _ -> result.map(emit_expr(e, expr), emit_op(_, opcode.Pop))
   }
 }
+
+/// A value that an array pattern takes apart. True when it is an array literal,
+/// which nothing else can reach: then the array needs no making, as the ops for
+/// making it and taking it apart are run as one (see unpacked_literal in
+/// arc_interp_thread_ffi)
+fn emit_unpacked(
+  e: Emitter,
+  source: ast.Expression,
+) -> Result(#(Bool, Emitter), EmitError) {
+  let elements = case source {
+    ast.ArrayExpression(_, elements) -> elements
+    ast.ConstantArray(_, values) -> const_fold.literals(values)
+    _ -> []
+  }
+  let as_one =
+    elements != []
+    && list.length(elements) <= max_unpacked_literal
+    && !list.contains(elements, None)
+    && !ast_util.has_spread_element(elements)
+  use <- bool.lazy_guard(!as_one, fn() {
+    result.map(emit_expr(e, source), fn(e) { #(False, e) })
+  })
+  use #(count, _, e) <- result.map(emit_elements(e, elements))
+  #(True, emit_op(e, opcode.ArrayFrom(count)))
+}
+
+const max_unpacked_literal = 16
 
 fn emit_stmts(
   e: Emitter,
@@ -3233,8 +3267,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
     ast.ExpressionStatement(expression: expr, ..) ->
       case e.place.completion_var {
         Some(v) -> result.map(emit_expr(e, expr), emit_scratch_put(_, v))
-        None ->
-          result.map(emit_expr(e, for_effect(expr)), emit_op(_, opcode.Pop))
+        None -> emit_effect(e, expr)
       }
 
     ast.BlockStatement(body) -> emit_block(e, body, tail: False)
@@ -3447,6 +3480,10 @@ fn emit_variable_declarator(
         None, True -> Ok(init_lex(push_const(e, mk_undefined()), name))
         None, False -> Ok(e)
       }
+    }
+    ast.VariableDeclarator(ast.ArrayPattern(elements), Some(init_expr)) -> {
+      use #(fresh, e) <- result.try(emit_unpacked(e, init_expr))
+      emit_array_bind(e, elements, ast_util.binding_kind_of(kind), fresh:)
     }
     ast.VariableDeclarator(pattern, init) -> {
       use e <- result.try(case init {
@@ -4488,8 +4525,7 @@ fn emit_sequence(
     [] -> Ok(push_const(e, mk_undefined()))
     [only] -> emit_expr(e, only)
     [first, ..rest] -> {
-      use e <- result.try(emit_expr(e, for_effect(first)))
-      let e = emit_op(e, opcode.Pop)
+      use e <- result.try(emit_effect(e, first))
       emit_sequence(e, rest)
     }
   }
@@ -5239,16 +5275,8 @@ fn emit_destructuring_bind(
       )
     }
 
-    ast.ArrayPattern(elements) -> {
-      use e <- unpacking_plain_array(
-        e,
-        elements,
-        binds_silently(e, _, binding_kind),
-        fn(e, el) { emit_destructuring_bind(e, el, binding_kind) },
-      )
-      use e, _close_throw <- with_iterator_scaffold(e)
-      emit_array_elements(e, elements, binding_kind)
-    }
+    ast.ArrayPattern(elements) ->
+      emit_array_bind(e, elements, binding_kind, fresh: False)
 
     ast.AssignmentPattern(left, default_expr) -> {
       let name = case left {
@@ -5464,16 +5492,8 @@ fn emit_destructuring_assign(
           emit_destructuring_assign(e, left)
         }
 
-        ast.ArrayExpression(_, elements) -> {
-          use e <- unpacking_plain_array(
-            e,
-            elements,
-            assigns_silently(e, _),
-            emit_destructuring_assign,
-          )
-          use e, close_throw <- with_iterator_scaffold(e)
-          emit_array_assign_elements(e, elements, close_throw)
-        }
+        ast.ArrayExpression(_, elements) ->
+          emit_array_assign(e, elements, fresh: False)
 
         ast.ObjectExpression(_, properties) -> {
           let has_rest =
@@ -5506,6 +5526,58 @@ fn emit_destructuring_assign(
         // §13.15.5 early error the parser cannot always catch, e.g. ({...5} = {})
         _ -> Error(EarlySyntaxError("Invalid destructuring assignment target"))
       }
+  }
+}
+
+fn emit_array_bind(
+  e: Emitter,
+  elements: List(Option(ast.Pattern)),
+  binding_kind: BindingKind,
+  // nothing else can reach the array
+  fresh fresh: Bool,
+) -> Result(Emitter, EmitError) {
+  use e <- unpacking_plain_array(
+    e,
+    elements,
+    fn(element) {
+      case element {
+        ast.IdentifierPattern(..) if fresh -> True
+        _ -> binds_silently(e, element, binding_kind)
+      }
+    },
+    fn(e, element) { emit_destructuring_bind(e, element, binding_kind) },
+  )
+  use e, _close_throw <- with_iterator_scaffold(e)
+  emit_array_elements(e, elements, binding_kind)
+}
+
+fn emit_array_assign(
+  e: Emitter,
+  elements: List(Option(ast.Expression)),
+  fresh fresh: Bool,
+) -> Result(Emitter, EmitError) {
+  use e <- unpacking_plain_array(
+    e,
+    elements,
+    fn(target) { assigns_silently(e, target) || fresh && is_short(target) },
+    emit_destructuring_assign,
+  )
+  use e, close_throw <- with_iterator_scaffold(e)
+  emit_array_assign_elements(e, elements, close_throw)
+}
+
+// one that may be compiled twice: it makes no function and isn't long
+fn is_short(expr: ast.Expression) -> Bool {
+  case expr {
+    ast.Identifier(..)
+    | ast.ThisExpression(..)
+    | ast.NumberLiteral(..)
+    | ast.StringLiteral(..) -> True
+    ast.MemberExpression(_, object, ast.Dot(..)) -> is_short(object)
+    ast.MemberExpression(_, object, ast.Bracket(key)) ->
+      is_short(object) && is_short(key)
+    ast.BinaryExpression(_, _, left, right) -> is_short(left) && is_short(right)
+    _ -> False
   }
 }
 

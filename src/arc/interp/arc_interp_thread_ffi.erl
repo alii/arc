@@ -1572,6 +1572,10 @@ compared(V) -> V.
         ?PROPS:new_cell(T, Stack, ?ENV, N,
                         {?SARRAY_TAG, Items,
                          ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm)})).
+%% whether nobody can tell that an array which nothing else can reach is iterated
+-define(ITER_OF_LITERAL,
+        arc_rt_iteration_ffi:of_array(
+            A, ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm))).
 %% the code another closure over this template has already been given
 -define(THREADED(Id, Name, Child),
         (case ?META(A)#store_meta.threaded of
@@ -1740,24 +1744,11 @@ op({new_object_shaped, Keys0, Count}, Pc, S, X) ->
             end;
         Shape -> literal(Shape, Count, S, N)
     end;
-op({array_from, Count}, Pc, S, X) ->
-    N = ?ON(c),
-    case {Count, S} of
-        {0, _} -> ?PUSHING(S, ?ARRAY({}, St));
-        {1, c} -> ?FN -> ?ARRAY({T}, St) end;
-        {2, c} -> fun(T, [U | St], ?ENV) -> ?ARRAY({U, T}, St) end;
-        {3, c} -> fun(T, [V, U | St], ?ENV) -> ?ARRAY({U, V, T}, St) end;
-        _ when Count > 64 ->
-            ?PUSHING(S, begin
-                {Items, St1} = popped(Count, St, []),
-                {Array, A1} = arc_rt_store_ffi:new_array(A, Items),
-                ?GO(N, Array, St1, A1)
-            end);
-        _ ->
-            ?PUSHING(S, begin
-                {Items, St1} = popped(Count, St, []),
-                ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
-            end)
+op({array_from, Count}, Pc, S, #cx{ops = Ops, pcs = Pcs} = X) ->
+    case element(Pc + 1, Ops) of
+        {unpack_array, Wanted, To} when not ?IN_MAP(Pc + 1, Pcs) ->
+            unpacked_literal(Count, Wanted, from(To, c, X), from(Pc + 2, c, X), S);
+        _ -> array_of(Count, Pc, S, X)
     end;
 op({array_of_constants, Items}, Pc, S, X) ->
     N = ?ON(c),
@@ -2866,6 +2857,56 @@ closes_quietly(A, {?ARC_ITER, _, _, _, _} = Record) ->
     Proto = arc_rt_lang_ffi:array_iter_proto(A, Record),
     arc_interp_prop_ffi:get_field(A, Proto, ?RETURN_KEY) =:= undefined;
 closes_quietly(_, _) -> false.
+
+array_of(Count, Pc, S, X) ->
+    N = ?ON(c),
+    case {Count, S} of
+        {0, _} -> ?PUSHING(S, ?ARRAY({}, St));
+        {1, c} -> ?FN -> ?ARRAY({T}, St) end;
+        {2, c} -> fun(T, [U | St], ?ENV) -> ?ARRAY({U, T}, St) end;
+        {3, c} -> fun(T, [V, U | St], ?ENV) -> ?ARRAY({U, V, T}, St) end;
+        _ when Count > 64 ->
+            ?PUSHING(S, begin
+                {Items, St1} = popped(Count, St, []),
+                {Array, A1} = arc_rt_store_ffi:new_array(A, Items),
+                ?GO(N, Array, St1, A1)
+            end);
+        _ ->
+            ?PUSHING(S, begin
+                {Items, St1} = popped(Count, St, []),
+                ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
+            end)
+    end.
+
+%% [a, b] = [b, a]: no array is made, for as long as nobody can tell. N takes the first
+%% of the values in T, and Missed the array
+unpacked_literal(2, 2, Missed, N, c) ->
+    fun(T, [V | St] = St0, ?ENV) ->
+        case ?ITER_OF_LITERAL of
+            true -> ?GO(N, V, [T | St]);
+            Lesson -> unpacked_literal(Lesson, 2, 2, Missed, N, [T | St0], ?ENV)
+        end
+    end;
+unpacked_literal(Count, Wanted, Missed, N, S) ->
+    ?PUSHING(S, unpacked_literal(?ITER_OF_LITERAL, Count, Wanted, Missed, N, St, ?ENV)).
+
+unpacked_literal(Lesson, Count, Wanted, Missed, N, St, ?ENV) ->
+    {Values, St1} = popped(Count, St, []),
+    case Lesson of
+        false ->
+            {Array, A1} = arc_rt_store_ffi:new_array(A, Values),
+            ?GO(Missed, Array, St1, A1);
+        _ ->
+            [T | St2] = first_of(Wanted, Values, St1),
+            case Lesson of
+                true -> ?GO(N, T, St2);
+                _ -> ?GO(N, T, St2, arc_rt_iteration_ffi:learn(A, Lesson))
+            end
+    end.
+
+first_of(0, _, St) -> St;
+first_of(Wanted, [V | Values], St) -> [V | first_of(Wanted - 1, Values, St)];
+first_of(Wanted, [], St) -> [undefined | first_of(Wanted - 1, [], St)].
 
 popped(0, St, Items) -> {Items, St};
 popped(Count, [V | St], Items) -> popped(Count - 1, St, [V | Items]).
