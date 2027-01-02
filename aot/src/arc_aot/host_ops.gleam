@@ -195,6 +195,7 @@ pub fn table() -> DirectHost {
       #("super_set", HostOp(class, "super_set", Mut)),
       #("super_call", HostOp("arc_rt_construct_ffi", "super_call", Mut)),
       #("make_method", HostOp(class, "make_method", MutUnit)),
+      #("name_by_key", HostOp(class, "name_by_key", MutUnit)),
       #("start", HostOp(async, "start", Mut)),
       #("reject", HostOp(async, "reject", Mut)),
       #("gen_start", HostOp(async, "gen_start", Mut)),

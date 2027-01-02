@@ -203,6 +203,11 @@ pub fn define_method(
   }
 }
 
+// §10.2.9, for a function or class that is a value under a key known at run time
+pub fn name_by_key(st: Agent, fn_h: Handle, key: PropertyKey) -> Agent {
+  rt_obj.name_if_anonymous(st, fn_h, key_fn_name(key))
+}
+
 // symbol key names the fn "[description]"
 fn key_fn_name(key: PropertyKey) -> String {
   case key {

@@ -46,6 +46,7 @@ fn init_emitter(
     state.EmitDispatch(
       emit_expr: expr.emit_expr,
       emit_expr_named: expr.emit_named,
+      emit_expr_named_by_key: expr.emit_named_by_key,
       emit_stmts: stmt.emit_stmts,
       emit_destructure: destructure.emit_pattern,
       emit_function: func.emit_function,

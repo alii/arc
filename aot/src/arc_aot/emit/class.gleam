@@ -252,6 +252,7 @@ pub fn emit(
   e: Emitter,
   binding_name: Option(String),
   display_name: Option(String),
+  name_key: Option(ir.Value),
   super_class: Option(ast.Expression),
   body: List(ast.ClassElement),
 ) -> EmitResult {
@@ -298,6 +299,13 @@ pub fn emit(
     has_field_init,
     ctor_child_id,
   )
+  let with_name = fn(e, then: Next) {
+    case name_key {
+      Some(key) -> cps.host_unit(e, "name_by_key", [ctor, key], then)
+      None -> then(e)
+    }
+  }
+  use e <- with_name(e)
   use e <- emit_computed_keys(e, body)
   use e <- emit_methods(e, parts.instance_methods, proto, is_static: False)
   use e <- emit_methods(e, parts.static_methods, ctor, is_static: True)
@@ -503,7 +511,11 @@ fn emit_one_init(
           e,
         )
       use key_value, e <- cps.let_(e, ktree)
-      use #(tree, e) <- result.try(e.dispatch.emit_expr(e, init))
+      use #(tree, e) <- result.try(e.dispatch.emit_expr_named_by_key(
+        e,
+        init,
+        key_value,
+      ))
       use v, e <- cps.let_(e, tree)
       cps.host_unit(e, "create_data_prop", [this, key_value, v], next)
     }
@@ -514,13 +526,21 @@ fn emit_one_init(
           e,
         )
       use key_value, e <- cps.let_(e, ktree)
-      use #(tree, e) <- result.try(e.dispatch.emit_expr(e, init))
+      use #(tree, e) <- result.try(e.dispatch.emit_expr_named_by_key(
+        e,
+        init,
+        key_value,
+      ))
       use v, e <- cps.let_(e, tree)
       cps.host_unit(e, "create_data_prop", [this, key_value, v], next)
     }
     ComputedFieldInit(key_const:, init:) -> {
       use key_value, e <- read_captured_const(e, key_const)
-      use #(tree, e) <- result.try(e.dispatch.emit_expr(e, init))
+      use #(tree, e) <- result.try(e.dispatch.emit_expr_named_by_key(
+        e,
+        init,
+        key_value,
+      ))
       use v, e <- cps.let_(e, tree)
       cps.host_unit(e, "create_data_prop", [this, key_value, v], next)
     }

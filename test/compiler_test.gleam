@@ -1784,6 +1784,72 @@ pub fn arrow_function_name_test() -> Nil {
   assert_normal("var f = () => 1; f.name", KStr("f"))
 }
 
+pub fn functions_are_named_by_a_computed_key_test() -> Nil {
+  assert_normal(
+    "var k = 'key', s = Symbol('sym');
+     var o = {
+       [k + 1]: () => 1,
+       [s]: function () {},
+       [k + 2]: (async () => {}),
+       [k + 3]: class {},
+       [k + 4]() {},
+       [k + 5]: function own() {},
+       [k + 6]: (0, function () {}),
+       7: () => 7,
+     };
+     Reflect.ownKeys(o).map(p => o[p].name).join()",
+    KStr("7,key1,key2,key3,key4,own,,[sym]"),
+  )
+}
+
+pub fn class_fields_name_functions_by_a_computed_key_test() -> Nil {
+  assert_normal(
+    "var k = 'key', s = Symbol('sym');
+     class C { [k] = () => 1; [s] = class {}; static [s] = function () {}; 1 = () => 1 }
+     var c = new C();
+     [c.key.name, c[s].name, C[s].name, c[1].name].join()",
+    KStr("key,[sym],[sym],1"),
+  )
+}
+
+pub fn a_class_has_its_computed_name_before_its_statics_run_test() -> Nil {
+  assert_normal(
+    "var k = 'key';
+     [
+       { [k]: class { static seen = this.name } }.key.seen,
+       { [k]: class extends Array { static { this.seen = this.name } } }.key.seen,
+       { [k]: class { static name() { return 'own' } } }.key.name(),
+       { [k]: class { static name = '' } }.key.name,
+     ].join()",
+    KStr("key,key,own,"),
+  )
+}
+
+pub fn a_computed_method_is_an_enumerable_property_test() -> Nil {
+  assert_normal(
+    "var k = 'key';
+     var o = { __proto__: { up() { return 'up' } }, [k]() { return super.up() } };
+     var d = Object.getOwnPropertyDescriptor(o, k);
+     [o.key(), d.enumerable, d.writable, d.configurable, 'prototype' in d.value].join()",
+    KStr("up,true,true,true,false"),
+  )
+}
+
+pub fn a_computed_key_is_converted_before_its_value_runs_test() -> Nil {
+  assert_normal(
+    "var log = [];
+     var key = name => ({ toString() { log.push(name); return name } });
+     var o = {
+       [key('a')]: log.push('value'),
+       [key('b')]: () => 1,
+       [key('c')]: class { static [key('d')] = 1 },
+       [key('e')]() {},
+     };
+     log.concat(Object.keys(o), o.b.name, o.c.name, o.e.name).join()",
+    KStr("a,value,b,c,d,e,a,b,c,e,b,c,e"),
+  )
+}
+
 pub fn prototype_constructor_backlink_test() -> Nil {
   assert_normal(
     "function Foo() {}

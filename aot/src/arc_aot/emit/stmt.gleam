@@ -1833,6 +1833,7 @@ fn emit_class_decl(
         e,
         Some(n),
         Some(n),
+        None,
         super_class,
         body,
       ))

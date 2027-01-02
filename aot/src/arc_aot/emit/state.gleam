@@ -208,6 +208,7 @@ pub type EmitDispatch {
   EmitDispatch(
     emit_expr: fn(Emitter, ast.Expression) -> EmitResult,
     emit_expr_named: fn(Emitter, ast.Expression, Option(String)) -> EmitResult,
+    emit_expr_named_by_key: fn(Emitter, ast.Expression, ir.Value) -> EmitResult,
     emit_stmts: fn(Emitter, List(ast.StmtWithLine), Next) -> EmitResult,
     emit_function: fn(
       Emitter,
@@ -229,6 +230,7 @@ pub type EmitDispatch {
       Emitter,
       Option(String),
       Option(String),
+      Option(ir.Value),
       Option(ast.Expression),
       List(ast.ClassElement),
     ) -> EmitResult,
