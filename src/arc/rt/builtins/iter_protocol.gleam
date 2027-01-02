@@ -318,7 +318,8 @@ pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper {
   }
 }
 
-fn value_in(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
+/// what is in a result of somebody's own. Called by name from arc_rt_lang_ffi
+pub fn value_in(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
   let #(#(done, v), st) = read_step(st, result)
   case done {
     True -> #(None, st)
