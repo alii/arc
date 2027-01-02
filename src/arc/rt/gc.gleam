@@ -428,15 +428,36 @@ pub fn maybe_collect(st: Agent) -> Agent {
     HeldForJob(..) -> end_job(st)
   }
   case is_wanted(st) {
-    True -> {
-      let st =
-        collect_some(st, []) |> resting_code.let_go |> forget_dead_units([])
-      rt_store.collected()
-      st
-    }
+    True -> collect_between_turns(st)
     False -> st
   }
 }
+
+fn collect_between_turns(st: Agent) -> Agent {
+  let st = collect_some(st, []) |> resting_code.let_go |> forget_dead_units([])
+  rt_store.collected()
+  st
+}
+
+/// `maybe_collect` where the host's turn is over. Nobody knows when the next one
+/// comes, and until then a small engine would be mostly what its turns left
+pub fn collect_at_rest(st: Agent) -> Agent {
+  case st.call_depth == 0 && is_wanted_at_rest(st) {
+    True -> collect_between_turns(end_job(st))
+    False -> st
+  }
+}
+
+/// whether `collect_at_rest` would collect
+pub fn is_wanted_at_rest(st: Agent) -> Bool {
+  let meta = st.store.meta
+  let made = st.next_id - meta.young_start
+  is_wanted(st)
+  || made >= many_at_rest
+  && made * 4 >= meta.live_count - meta.kept.count
+}
+
+const many_at_rest = 512
 
 /// §9.12 AddToKeptObjects
 pub fn hold_for_job(st: Agent, target: JsVal) -> Agent {

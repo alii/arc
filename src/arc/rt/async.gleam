@@ -158,7 +158,8 @@ pub fn is_at_rest(st: Agent) -> Bool {
       unhandled_rejections: [],
       held_for_job: types.NothingHeld,
       ..,
-    ) -> job_queue_pop(st.store.microtasks) == None && !rt_gc.is_wanted(st)
+    ) ->
+      job_queue_pop(st.store.microtasks) == None && !rt_gc.is_wanted_at_rest(st)
     _ -> False
   }
 }

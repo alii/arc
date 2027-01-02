@@ -29,6 +29,6 @@ pub fn maybe_collect_at_return(state: State) -> State {
 pub fn finish_turn(agent: Agent, held: a, drain: rt_async.Drain) -> Agent {
   let #(ids, agent) = rt_gc.hold_roots(agent, held)
   let agent = rt_gc.maybe_collect(agent)
-  let agent = drain(agent)
+  let agent = rt_gc.collect_at_rest(drain(agent))
   rt_gc.release_roots(agent, ids)
 }
