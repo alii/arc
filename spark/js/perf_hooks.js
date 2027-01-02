@@ -9,10 +9,15 @@ const {
   validateString,
 } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
+const loop = require("spark:loop");
 const { now, wallClock } = native;
 
-const startedAt = now();
-const timeOrigin = wallClock();
+let startedAt;
+let timeOrigin;
+loop.atStart(() => {
+  startedAt = now();
+  timeOrigin = wallClock();
+});
 const sinceStart = () => now() - startedAt;
 
 const kSkipThrow = Symbol("skipThrow");

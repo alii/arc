@@ -3,17 +3,18 @@
 import arc/bytecode/key
 import arc/internal/bytes
 import arc/rt/builtins/helpers
-import arc/rt/builtins/regexp.{type Match, Match, NoMatch, groups_object}
+import arc/rt/builtins/regexp.{groups_object}
 import arc/rt/builtins/substitution.{
   type Segment, After, Before, Capture, Literal, Matched, NamedCapture,
 }
 import arc/rt/call as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type CompiledRegExp, type JsVal, CompiledRegExp, GroupNames, KNull,
-  KUndef, NoGroupNames, NotCompiled, classify, mk_built_string, mk_int,
-  mk_undefined,
+  type Agent, type CompiledRegExp, type JsVal, type Match, CompiledRegExp,
+  GroupNames, KNull, KUndef, Match, NoGroupNames, NoMatch, NotCompiled, classify,
+  mk_built_string, mk_int, mk_undefined,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -22,6 +23,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 
+// arc_rt_regexp_ffi makes them as well
 pub type Replacer {
   Function(call: fn(Agent, List(JsVal)) -> #(JsVal, Agent))
   // with no $ in it
@@ -54,7 +56,10 @@ pub fn matches(
   let text = js_string.text(s)
   case hits, replacer {
     [], _ -> #(s, st)
-    _, Function(call) -> by_function(st, compiled, hits, s, text, call, 0, "")
+    _, Function(call) -> {
+      let watch = rt_gc.watch(st)
+      by_function(st, compiled, hits, s, text, call, 0, "", watch)
+    }
     _, Text(replacement) ->
       built(st, replace_spans(text, hits, replacement, limits.max_string_bytes))
     _, Template(template) -> {
@@ -93,6 +98,7 @@ fn by_function(
   call: fn(Agent, List(JsVal)) -> #(JsVal, Agent),
   from: Int,
   acc: String,
+  watch: rt_gc.Watch,
 ) -> #(JsVal, Agent) {
   case hits {
     [] | [NoMatch, ..] -> {
@@ -118,7 +124,8 @@ fn by_function(
         size if size > limits.max_string_bytes -> too_long(st)
         _ -> spliced(acc, text, from, start, replacement)
       }
-      by_function(st, compiled, rest, s, text, call, start + size, acc)
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+      by_function(st, compiled, rest, s, text, call, start + size, acc, watch)
     }
   }
 }

@@ -1,7 +1,7 @@
 import arc/bytecode/key.{named}
 import arc/engine
 import arc/rt/obj as rt_obj
-import arc/rt/types.{type JsValKind, DataProperty, JFloat, KNum, KStr, StringKey}
+import arc/rt/types.{type JsValKind, DataProperty, JFloat, KNum, KStr}
 import gleam/option.{Some}
 import rt_helpers
 
@@ -9,11 +9,7 @@ fn global_after(source: String, name: String) -> JsValKind {
   let eng = engine.new()
   let assert Ok(#(_, eng)) = engine.eval(eng, source)
   let assert #(Some(DataProperty(value: v, ..)), _) =
-    rt_obj.get_own_property(
-      engine.agent(eng),
-      engine.global(eng),
-      StringKey(named(name)),
-    )
+    rt_obj.get_own_property(engine.agent(eng), engine.global(eng), named(name))
   rt_helpers.classify(v)
 }
 

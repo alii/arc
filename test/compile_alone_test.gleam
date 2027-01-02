@@ -1,7 +1,7 @@
 import arc/bytecode/lazy
 import arc/bytecode/opcode
+import arc/bytecode/packed_ops
 import arc/compiler
-import arc/compiler/scope_builder.{ScopeBuilder}
 import arc/internal/tuple_array
 import arc/parser
 import arc/parser/ast
@@ -29,14 +29,14 @@ fn child(template: FuncTemplate, index: Int) -> FuncTemplate {
 fn on_first_calls(source: String) -> List(FuncTemplate) {
   let assert Ok(#(body, scopes)) =
     parser.parse_script_lazily(source, compile_now: set.new())
-  let assert ScopeBuilder(packed: Some(packed), ..) = scopes
+  let assert Some(packed) = scopes.unit.packed
   let assert Ok(template) = compiler.compile_script(body, scopes)
   waiting_in(template, packed)
 }
 
 fn waiting_in(template: FuncTemplate, packed: BitArray) -> List(FuncTemplate) {
   let own = {
-    use op <- list.flat_map(tuple_array.to_list(template.bytecode))
+    use op <- list.flat_map(packed_ops.to_list(template.bytecode))
     case op {
       opcode.MakeLazyClosure(record:, ..) -> {
         let assert Ok(function) = lazy.unpack(record)
@@ -99,6 +99,7 @@ const bodies = [
   "arguments[0] = 1; return () => arguments.length + a + this.b + new.target;",
   "var arguments; return arguments;",
   "{ let x = a; { let y = x; () => y + x } } var z; for (const q of a) { z = q } return () => z;",
+  "const f = () => x + y + z + b; let x = 1; let y; y = 2; y = 3; var z; while (a) z = a--; b = 1; return f;",
   "using x = a; { using y = b; } return () => x;",
   "
 

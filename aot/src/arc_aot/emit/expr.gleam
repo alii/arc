@@ -2,6 +2,7 @@ import arc/bytecode/key
 import arc/bytecode/lexical
 import arc/bytecode/opcode
 import arc/compiler/ast_util
+import arc/compiler/const_fold
 import arc/compiler/scope
 import arc/parser/ast
 import arc/parser/regex
@@ -226,6 +227,7 @@ pub fn emit(ex: ast.Expression, named: Option(String)) -> Build(ir.Value) {
 
     ast.ObjectExpression(_, properties) -> emit_object(properties)
     ast.ArrayExpression(_, elements) -> emit_array(elements)
+    ast.ConstantArray(_, values) -> emit_array(const_fold.literals(values))
 
     ast.FunctionExpression(_, self_name, params, body, is_generator, is_async) -> {
       let self = ast.binding_name(self_name)
@@ -299,12 +301,17 @@ pub fn emit_named(
   Ok(anf.run(emit(ex, named), e))
 }
 
+/// for a name that the object of a with statement may have
+pub fn throw_unsupported_lookup(name: String) -> Build(ir.Value) {
+  let message = "unsupported: with (" <> name <> ")"
+  throw_at_rt("throw_type_error", message)
+}
+
 fn emit_identifier(name: String) -> Build(ir.Value) {
   use e <- anf.then(ask)
   case state.resolve(e, name) {
     scope.Plain(d) -> emit_target_get(d, name)
-    scope.WithChain(..) ->
-      throw_at_rt("throw_type_error", "unsupported: with (" <> name <> ")")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -487,7 +494,7 @@ fn loose_eq(l: ir.Value, r: ir.Value) -> Build(ir.Value) {
 }
 
 fn loose_eq_int_const(v: ir.Value, c: ir.Value) -> Build(ir.Value) {
-  use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, v)))
+  use is_i <- anf.then(anf.is_int(v))
   anf.let_if(is_i, anf.let_(ir.NumTerm(ir.NEq, v, c)), loose_eq_general(v, c))
 }
 
@@ -928,6 +935,7 @@ fn ex_assigned(acc: GlobalWrites, ex: ast.Expression) -> GlobalWrites {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.ThisExpression(..)
     | ast.SuperExpression(..)
@@ -1076,7 +1084,7 @@ fn bitop_with_const(
   v: ir.Value,
   c: ir.Value,
 ) -> Build(ir.Value) {
-  use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, v)))
+  use is_i <- anf.then(anf.is_int(v))
   anf.let_if(is_i, anf.host(bif, [v, c]), with_kernel(kernel, general, v, c))
 }
 
@@ -1094,7 +1102,7 @@ fn shift_small_const(
         "bsl" -> int.bitwise_shift_left(1, 31 - c) - 1
         _ -> 0x7FFFFFFF
       }
-      use is_i <- anf.then(anf.let_(ir.TermTest(ir.IsInt, l)))
+      use is_i <- anf.then(anf.is_int(l))
       anf.let_if(
         is_i,
         {
@@ -1165,7 +1173,7 @@ fn emit_template_literal(parts: ast.TemplateParts(String)) -> Build(ir.Value) {
       "" -> anf.pure(a1)
       _ -> {
         use q <- anf.then(anf.str_lit(quasi))
-        anf.host("concat_loose", [a1, q])
+        anf.host("add", [a1, q])
       }
     }
   })
@@ -1241,12 +1249,7 @@ fn emit_target_get(d: scope.BindingTarget, name: String) -> Build(ir.Value) {
       case checked {
         False -> anf.pure(v)
         True -> {
-          use _ <- anf.then(
-            anf.host("tdz_check", [
-              v,
-              ir.ConstBinary(bit_array.from_string(name)),
-            ]),
-          )
+          use Nil <- anf.then(anf.tdz_check(v, name))
           anf.pure(v)
         }
       }
@@ -1262,11 +1265,6 @@ fn emit_target_get(d: scope.BindingTarget, name: String) -> Build(ir.Value) {
           }
       }
     }
-    scope.EvalEnv(..) ->
-      throw_at_rt(
-        "throw_type_error",
-        "unsupported: direct eval (" <> name <> ")",
-      )
   }
 }
 
@@ -1395,7 +1393,7 @@ pub fn get_pattern_prop(
   case key {
     ast.IdentifierName(name:, ..) ->
       get_named("get_named_ic", source, bit_array.from_string(name))
-    _ -> anf.host("get_prop_untyped_key", [source, emitted_key])
+    _ -> anf.host("get_prop", [source, emitted_key])
   }
 }
 
@@ -1640,8 +1638,8 @@ pub fn emit_prop_write_run(run: PropWriteRun) -> Build(ir.Value) {
 // §13.15.2 step 6.b.iv strict failed set throws
 pub fn set_prop_op_name(strict: Bool) -> String {
   case strict {
-    True -> "set_prop_strict_untyped_key"
-    False -> "set_prop_untyped_key"
+    True -> "set_prop_strict"
+    False -> "set_prop"
   }
 }
 
@@ -1665,9 +1663,7 @@ fn get_elem(
   idx: ir.Value,
   general: Build(ir.Value),
 ) -> Build(ir.Value) {
-  use v <- anf.then(anf.host("get_elem", [obj, idx]))
-  use is_miss <- anf.then(anf.let_(ir.TermTest(ir.IsAtom, v)))
-  anf.let_if(is_miss, general, anf.pure(v))
+  anf.miss_or(anf.host("get_elem", [obj, idx]), general)
 }
 
 fn set_elem(
@@ -1695,7 +1691,7 @@ fn emit_member_get(obj: ir.Value, prop: ast.MemberProperty) -> Build(ir.Value) {
           use k <- anf.then(emit_key_from_prop(prop))
           case is_private_prop(prop) {
             True -> anf.host("private_get", [obj, k])
-            False -> anf.host("get_prop_untyped_key", [obj, k])
+            False -> anf.host("get_prop", [obj, k])
           }
         }
       }
@@ -1826,9 +1822,9 @@ fn emit_call_with_direct_callee(
       }
     }
   }
-  anf.let_if(is_direct, direct_call, {
-    use args_l <- anf.then(cons_args)
-    anf.host("call", [f, this, args_l])
+  anf.let_if(is_direct, direct_call, case args {
+    Consed(args_l) -> emit_call(f, this, args_l)
+    Positional(pos) -> emit_call_pos(f, this, pos)
   })
 }
 
@@ -2033,11 +2029,29 @@ fn emit_chain_callee(
       use f <- anf.then(emit_member_get(o, prop))
       anf.pure(CalleeAndThis(f, o))
     }
+    ast.ParenthesizedExpression(..) ->
+      emit_callee_in_parens(ast_util.unwrap_parens(callee))
     _ -> {
       use f <- anf.then(emit_chain(callee, exit, undef))
-      anf.pure(CalleeAndThis(f, undef))
+      use consts <- anf.then(consts())
+      anf.pure(CalleeAndThis(f, consts.undef))
     }
   }
+}
+
+// (a.b)() is a call on a, as a.b() is. In (a?.b)() the chain ends at the
+// parenthesis, so the call runs even where a is nullish
+fn emit_callee_in_parens(callee: ast.Expression) -> Build(CalleeAndThis) {
+  use consts <- anf.then(consts())
+  use nullish <- anf.then(anf.make_tuple([consts.undef, consts.undef]))
+  use pair <- anf.then({
+    use exit <- anf.let_block
+    use pair <- anf.then(emit_chain_callee(callee, exit, nullish))
+    anf.make_tuple([pair.callee, pair.this])
+  })
+  use f <- anf.then(anf.let_(anf.tuple_get(pair, 0)))
+  use this <- anf.then(anf.let_(anf.tuple_get(pair, 1)))
+  anf.pure(CalleeAndThis(f, this))
 }
 
 // §13.5.3 typeof unresolvable is "undefined", never throws
@@ -2050,9 +2064,7 @@ fn emit_typeof_ident(name: String) -> Build(ir.Value) {
     }
     scope.Plain(scope.Global(name: g)) ->
       anf.host("global_typeof", [ir.ConstBinary(bit_array.from_string(g))])
-    scope.Plain(scope.EvalEnv(..)) ->
-      throw_at_rt("throw_type_error", "unsupported: direct eval")
-    scope.WithChain(..) -> throw_at_rt("throw_type_error", "unsupported: with")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -2063,9 +2075,7 @@ fn emit_delete_ident(name: String) -> Build(ir.Value) {
     scope.Plain(scope.Local(..)) -> anf.pure(e.consts.false_)
     scope.Plain(scope.Global(name: g)) ->
       anf.host("global_delete", [ir.ConstBinary(bit_array.from_string(g))])
-    scope.Plain(scope.EvalEnv(..)) ->
-      throw_at_rt("throw_type_error", "unsupported: direct eval")
-    scope.WithChain(..) -> throw_at_rt("throw_type_error", "unsupported: with")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -2168,7 +2178,7 @@ fn emit_apply_arguments(
 }
 
 fn emit_plain_call(ex: ast.Expression) -> Build(ir.Value) {
-  let assert ast.CallExpression(_, callee, args) = ex
+  let assert ast.CallExpression(span, callee, args) = ex
   case callee {
     ast.SuperExpression(_) -> emit_super_call(args)
     ast.MemberExpression(_, ast.SuperExpression(_), prop) -> {
@@ -2239,6 +2249,16 @@ fn emit_plain_call(ex: ast.Expression) -> Build(ir.Value) {
             },
             args,
           )
+        ast.MemberExpression(..) as member
+        | ast.OptionalMemberExpression(..) as member ->
+          case ast_util.chain_has_optional(member) {
+            False -> emit_plain_call(ast.CallExpression(span, member, args))
+            True -> {
+              use pair <- anf.then(emit_callee_in_parens(member))
+              use args_l <- anf.then(emit_args_list(args))
+              emit_call(pair.callee, pair.this, args_l)
+            }
+          }
         _ -> emit_generic_call(callee, args)
       }
   }
@@ -2395,12 +2415,7 @@ fn write_slot_checked(
   v v: ir.Value,
 ) -> Build(ir.Value) {
   use cur <- anf.then(read_slot(slot, boxed))
-  use _ <- anf.then(
-    anf.host("tdz_check", [
-      cur,
-      ir.ConstBinary(bit_array.from_string(name)),
-    ]),
-  )
+  use Nil <- anf.then(anf.tdz_check(cur, name))
   write_slot(slot, boxed, v)
 }
 
@@ -2448,8 +2463,6 @@ pub fn emit_target_put(
         }
       }
     }
-    scope.EvalEnv(_) ->
-      throw_at_rt("throw_type_error", "unsupported: direct eval")
   }
 }
 
@@ -2465,8 +2478,7 @@ pub fn emit_identifier_put(name: String, v: ir.Value) -> Build(ir.Value) {
   use e <- anf.then(ask)
   case state.resolve(e, name) {
     scope.Plain(d) -> emit_target_put(d, name, v)
-    scope.WithChain(..) ->
-      throw_at_rt("throw_type_error", "unsupported: with (" <> name <> ")")
+    scope.WithChain(..) -> throw_unsupported_lookup(name)
   }
 }
 
@@ -2486,10 +2498,7 @@ fn emit_assign_target(target: ast.Expression) -> Build(AssignTarget) {
       case state.resolve(e, name) {
         scope.Plain(d) -> anf.pure(IdentTarget(name, d))
         scope.WithChain(..) -> {
-          use _ <- anf.then(throw_at_rt(
-            "throw_type_error",
-            "unsupported: with (" <> name <> ")",
-          ))
+          use _ <- anf.then(throw_unsupported_lookup(name))
           anf.pure(IdentTarget(name, scope.Global(name)))
         }
       }
@@ -2544,7 +2553,7 @@ fn target_get(lhs: AssignTarget) -> Build(ir.Value) {
     IndexedTarget(obj:, idx:, key:) ->
       get_elem(obj, idx, case key {
         None -> anf.host("get_elem_general", [obj, idx])
-        Some(k) -> anf.host("get_prop_untyped_key", [obj, k])
+        Some(k) -> anf.host("get_prop", [obj, k])
       })
     SuperTarget(home:, this:, key:) -> anf.host("super_get", [home, this, key])
   }
@@ -2842,6 +2851,8 @@ fn const_element(el: Option(ast.Expression)) -> Option(ConstElem) {
         True -> None
         False -> option.map(const_elements(els), ConstNest)
       }
+    Some(ast.ConstantArray(_, values)) ->
+      option.map(const_elements(const_fold.literals(values)), ConstNest)
     Some(ex) -> {
       use #(term, floats) <- option.map(const_leaf(ex))
       ConstLeaf(ex:, term:, floats:)
@@ -3002,7 +3013,7 @@ fn emit_update(
           }
         }
         False -> {
-          use is_num <- anf.then(anf.let_(ir.TermTest(ir.IsNumber, old)))
+          use is_num <- anf.then(anf.is_number(old))
           use #(old_n, new) <- anf.then(
             anf.let_if_pair(
               is_num,

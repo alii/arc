@@ -1,3 +1,4 @@
+import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -339,6 +340,9 @@ pub type Expression {
   ThisExpression(span: Span)
   SuperExpression(span: Span)
   ArrayExpression(span: Span, elements: List(Option(Expression)))
+  /// [1, 'a', -2], which takes a fifth of the room as the values it has. There is
+  /// at least one
+  ConstantArray(span: Span, values: List(JsVal))
   ObjectExpression(span: Span, properties: List(Property))
   FunctionExpression(
     span: Span,

@@ -1,6 +1,8 @@
-import arc/bytecode/key.{Named, Private}
+import arc/bytecode/key.{Index, Named, Private, Symbol}
 import arc/bytecode/names
+import arc/bytecode/symbol.{RegisteredSymbol, UserSymbol}
 import gleam/list
+import gleam/option.{None}
 
 pub fn every_ready_made_key_has_the_number_its_name_gives_test() {
   list.each(names.all, fn(k) {
@@ -17,12 +19,38 @@ pub fn the_number_depends_on_the_text_alone_test() {
   assert a != b && c != d
 }
 
-// keeping the two apart lets one map hold both kinds
-pub fn a_private_name_never_shares_a_number_with_a_name_test() {
-  let assert Named(id: plain, ..) = key.named("x")
-  let assert Private(id: hidden, ..) = key.private("x")
-  assert plain % 2 == 0
-  assert hidden == plain + 1
+pub fn every_ready_made_symbol_is_the_key_its_symbol_gives_test() {
+  list.each(names.symbols, fn(k) {
+    let assert Symbol(symbol: s, ..) = k
+    assert key.symbol(s) == k
+  })
+  let ids = list.map(names.symbols, key.id)
+  assert list.unique(ids) == ids
+}
+
+// keeping the kinds apart lets one map hold them all
+pub fn keys_of_different_kinds_never_share_a_number_test() {
+  let plain = [key.named("x"), key.named("aVeryLongPropertyName")]
+  assert list.all(plain, fn(k) { key.id(k) >= 0 && key.id(k) % 2 == 0 })
+  let private = [
+    key.private("x"),
+    key.private("aVeryLongPropertyName"),
+    key.private_name("#x", 0),
+    key.private_name("#x", 1),
+  ]
+  assert list.all(private, fn(k) { key.id(k) >= 0 && key.id(k) % 2 == 1 })
+  let lowest_index = key.id(Index(key.max_array_index))
+  let symbols = [
+    key.symbol(RegisteredSymbol("")),
+    key.symbol(RegisteredSymbol("x")),
+    key.symbol(RegisteredSymbol("aVeryLongPropertyName")),
+    key.symbol(UserSymbol(0, None)),
+    key.symbol(UserSymbol(1, None)),
+    ..names.symbols
+  ]
+  assert list.all(symbols, fn(k) { key.id(k) < lowest_index })
+  let ids = list.map(symbols, key.id)
+  assert list.unique(ids) == ids
 }
 
 // 59 bits keeps an id a small integer on a 64-bit vm, so it's quick to look up

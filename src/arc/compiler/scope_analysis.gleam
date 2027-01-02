@@ -1,20 +1,27 @@
+//// Works out where each name lives, in two passes over what the parser took
+//// down. `settle` goes from the inside out and finds which function declares
+//// each name that is read or written, and which functions capture it. Then
+//// `lay_out` goes from the outside in and hands out the slots.
+
 import arc/bytecode/lexical.{
   type LexicalRef, type LexicalRefs, type LexicalSlots, ActiveFuncRef,
   HomeObjectRef, NewTargetRef, ThisRef,
 }
+import arc/compiler/name_id.{type NameId}
 import arc/compiler/scope.{
-  type AnalyzeOpts, type Binding, type BindingKind, type FunctionInfo,
-  type GlobalFallthrough, type NameCapture, type Scope, type ScopeId,
-  type ScopeKind, type ScopeTree, Binding, Block, CaptureBinding, Catch,
-  ClassBody, ClassStaticBlock, ConstBinding, FnNameBinding, Function,
-  FunctionInfo, LetBinding, LocalLexical, Module, NameCapture, ParamBinding,
-  Scope, ScopeTree, Script, ToEvalEnv, ToGlobal, VarBinding, With,
-  child_function_scopes, function_info, get, is_function_kind, root_scope_id,
+  type AnalyzeOpts, type Binding, type BindingKind, type Declaration,
+  type FunctionInfo, type Holder, type Scope, type ScopeId, type ScopeKind,
+  type ScopeTree, Binding, CaptureBinding, CaptureSeed, Catch, ConstBinding,
+  Declaration, FnNameBinding, Function, FunctionInfo, Holder, LetBinding,
+  LocalLexical, Module, NameCapture, ParamBinding, Scope, ScopeTree, Script,
+  ToGlobal, VarBinding, Waiting, With, root_scope_id,
 }
 import arc/compiler/scope_builder.{
-  type RawFunctionInfo, type RawScope, type ScopeBuilder, FnDeclSource,
-  OtherSource, RawScope, SwitchTestSource,
+  type Node, type RawBinding, type RawScope, type Region, type ScopeBuilder,
+  type Write, FnDeclSource, Left, Node, Ready, Write,
 }
+import arc/internal/quick_dict
+import arc/parser/ast.{type Span, no_span}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -22,564 +29,866 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
-import gleam/string
 
-type FinalizeState {
-  FinalizeState(
-    scopes: Dict(ScopeId, Scope),
-    functions: Dict(ScopeId, FunctionInfo),
+// ---------------------------------------------------------------------------
+// what each function does with names
+
+/// a scope that knows all about each name it declares except its slot
+pub type Settled {
+  Settled(
+    id: ScopeId,
+    is_strict: Bool,
+    kind: ScopeKind,
+    is_var_boundary: Bool,
+    // in the order it declares them
+    declares: List(Held),
+    // §B.3.2 the plain functions in this block that get no var
+    annexb_blocked: List(NameId),
+    // Some at the top of a function
+    function: Option(Facts),
+    // in the order emit takes them
+    inside: List(Settled),
   )
-}
-
-fn blank_function_info(
-  raw: RawFunctionInfo,
-  fallthrough: GlobalFallthrough,
-) -> FunctionInfo {
-  FunctionInfo(
-    local_count: 0,
-    lexical: lexical.NoLexicalSlots,
-    lexical_boxed: lexical.no_lexical_refs,
-    captures: [],
-    lexical_captures: dict.new(),
-    slot_by_name: dict.new(),
-    fallthrough:,
-    contains_direct_eval: False,
-    eval_in_subtree: False,
-    annexb_candidates: [],
-    is_arrow: raw.is_arrow,
-    is_derived_constructor: raw.is_derived_constructor,
-    packed_at: raw.packed_at,
-    text: raw.text,
-    free: set.new(),
-  )
-}
-
-/// what is known of a function and the functions inside it before the code
-/// around it is
-pub opaque type Inside {
-  Inside(
-    top: ScopeId,
-    tree: ScopeTree,
-    reads: OwnReads,
-    // the top's own and those of the arrows in it
+  /// a function left for its first call
+  SettledLeft(
+    id: ScopeId,
+    is_strict: Bool,
+    is_arrow: Bool,
     lexical_refs: LexicalRefs,
-    subtree_by_fn: Dict(ScopeId, SubtreeFacts),
-    writes: WriteFacts,
+    // every outer name it or a function inside it uses, in order
+    free: List(NameId),
+    packed_at: Int,
   )
 }
 
-/// the outer names it uses, in the order its captures are laid out
-pub fn outer_names(inside: Inside) -> List(String) {
-  subtree_facts(inside.subtree_by_fn, inside.top).transitive_free
-  |> set.to_list
-  |> list.sort(string.compare)
+pub type Held {
+  Held(
+    name: NameId,
+    kind: BindingKind,
+    // a function inside uses it, and a copy of its value won't do
+    boxed: Bool,
+    // see scope.Binding
+    once: Bool,
+    // see scope.Declaration
+    declared_before_use: Bool,
+  )
 }
 
-/// whether it uses this, new.target and the like of the code around it, or has
-/// them used by the arrows in it
-pub fn lexical_refs(inside: Inside) -> LexicalRefs {
-  inside.lexical_refs
+/// one function, seen together with the functions inside it
+pub type Facts {
+  Facts(
+    is_arrow: Bool,
+    is_derived_constructor: Bool,
+    // the outer names it uses, each once and in order
+    free: List(NameId),
+    // its own names that are written in a try statement they are declared
+    // outside of
+    guarded: List(NameId),
+    // it holds a direct eval itself
+    own_eval: Bool,
+    eval_inside: Bool,
+    // a function expression whose code uses the name it has inside
+    uses_own_name: Bool,
+    // its own, and those of the arrows inside it, which it serves
+    lexical_refs: LexicalRefs,
+    // one of the arrows right inside it uses this
+    lends_this: Bool,
+    // §B.3.2 the plain functions in its blocks that get a var too, newest
+    // first, and the vars among those that nothing else declares
+    hoisted: List(NameId),
+    twins: List(Held),
+    // see scope.FunctionInfo
+    text: Span,
+  )
 }
 
-/// the names that one of its functions reads itself and does not declare
-pub fn own_free_names(inside: Inside, fn_id: ScopeId) -> List(String) {
-  dict.get(inside.reads.free, fn_id) |> result.unwrap(set.new()) |> set.to_list
+pub const no_facts =
+  Facts(
+    is_arrow: False,
+    is_derived_constructor: False,
+    free: [],
+    guarded: [],
+    own_eval: False,
+    eval_inside: False,
+    uses_own_name: False,
+    lexical_refs: lexical.no_lexical_refs,
+    lends_this: False,
+    hoisted: [],
+    twins: [],
+    text: no_span,
+  )
+
+/// a function that has just been parsed to its end
+pub type Closed {
+  Closed(
+    settled: Settled,
+    // its writes to outer names
+    writes: List(Write),
+  )
 }
 
-/// whether that function reads an `arguments` it declares itself
-pub fn reads_arguments(inside: Inside, fn_id: ScopeId) -> Bool {
-  set.contains(inside.reads.arguments, fn_id)
+// how the functions inside a function capture one of its names
+type Capture {
+  Capture(
+    // the first of them in the order of the text
+    first: ScopeId,
+    // one of them is a declaration, made when its scope is entered
+    hoisted: Bool,
+    // the writes on record to the name
+    written: Option(Written),
+  )
 }
 
-/// when the latest write to each name is that the function declares and one
-/// inside it captures
-pub fn captured_writes(
-  inside: Inside,
-  fn_id: ScopeId,
-) -> Dict(Declared, ScopeId) {
-  case dict.get(inside.writes.assigned, fn_id) {
-    Error(Nil) -> dict.new()
-    Ok(assigned) -> {
-      let captured = {
-        use captured, child_id <- list.fold(
-          child_function_scopes(inside.tree, fn_id),
-          set.new(),
-        )
-        subtree_facts(inside.subtree_by_fn, child_id).transitive_free
-        |> set.union(captured)
-      }
-      use declared, _stamp <- dict.filter(assigned)
-      set.contains(captured, declared.1)
-    }
-  }
+type Written {
+  Written(
+    // when the last one has been made, as an order stamp
+    last: ScopeId,
+    // whether there is one, which can't be made again
+    once: Bool,
+  )
 }
 
-/// Forgets everything inside the function `fn_id`, whose parse began at the
-/// reading `before` of the builder and has just ended. It keeps only what the
-/// code around it can see: the outer names it reads and writes, and its use of
-/// this, new.target and the like. The code around it then analyses the same
-/// as it would with the function whole. Don't use it on a function that holds
-/// a direct eval. Returns what it forgot too.
+// §B.3.2-6 what becomes of the plain functions in a function's blocks
+type AnnexB {
+  AnnexB(
+    // those that get a var of their name too, newest first
+    hoisted: List(NameId),
+    hoisted_names: Set(NameId),
+    // the vars that nothing else declares
+    declared: List(#(NameId, RawBinding)),
+    // those that get none, by their block
+    blocked: Dict(ScopeId, List(NameId)),
+  )
+}
+
+// what has been gathered so far about the function being gone through
+type Gathered {
+  Gathered(
+    // may hold a name many times
+    free: List(NameId),
+    writes: List(Write),
+    captured: Dict(Int, Capture),
+    // each write to a name of its own, with the name's declaration
+    own_writes: List(#(Int, Written)),
+    guarded: List(NameId),
+    // the lets and consts that it reads ahead of their declarations, or may
+    early: List(Int),
+    own_eval: Bool,
+    eval_inside: Bool,
+    // it uses an `arguments` that it declares
+    uses_arguments: Bool,
+    uses_own_name: Bool,
+    lexical_refs: LexicalRefs,
+    lends_this: Bool,
+    // the functions right inside it, newest first
+    functions: List(Settled),
+  )
+}
+
+// what holds for everything inside a scope
+type Around {
+  Around(
+    regions: Dict(Int, Region),
+    // no write in it has an earlier stamp, or a lesser guard
+    stamps_from: ScopeId,
+    guards_from: ScopeId,
+  )
+}
+
+fn around(regions: Dict(Int, Region)) -> Around {
+  Around(regions:, stamps_from: 0, guards_from: scope_builder.no_guard)
+}
+
+/// a whole unit
+pub fn settle(builder: ScopeBuilder) -> Settled {
+  let root = scope_builder.finished(builder)
+  settle_function(root, around(builder.unit.regions)).settled
+}
+
+/// the function that has just closed. Don't use it on one that holds a direct
+/// eval, which sees more of the code around it than this does
+pub fn settle_closed(builder: ScopeBuilder) -> Closed {
+  let assert [closed, ..] = builder.children
+    as "scope_analysis.settle_closed: no function has just closed"
+  settle_function(closed, around(builder.unit.regions))
+}
+
+/// Forgets everything inside the function that has just closed, whose parse
+/// began at the reading `before`, and leaves it for its first call, which
+/// compiles it from what is packed at `packed_at`. We keep only what the code
+/// around it can see: the outer names it reads and writes, and its use of
+/// this, new.target and the like. The code around it then analyses the same as
+/// it would with the function whole.
 pub fn forget_inside(
   builder: ScopeBuilder,
-  fn_id: ScopeId,
+  closed: Closed,
   before before: ScopeBuilder,
-) -> #(ScopeBuilder, Inside) {
-  let opts = scope.default_analyze_opts()
-  let acc =
-    finalize_scope(
-      builder,
-      opts,
-      FinalizeState(scopes: dict.new(), functions: dict.new()),
-      fn_id,
-      dict.new(),
-      inherited_strict: False,
-      top: 0,
-      // only names come out of this
-      fixed_slots: NoSlots,
-    )
-  let acc = hoist_annexb_block_functions(builder, acc, opts)
-  // nothing outside the function is in this tree, so it is the top of it
-  let assert Ok(top) = dict.get(acc.scopes, fn_id)
-    as "scope_analysis.forget_inside: the function was not finalized"
-  let tree =
-    ScopeTree(
-      scopes: dict.insert(acc.scopes, fn_id, Scope(..top, parent: None)),
-      functions: acc.functions,
-      children_at: builder.children_at,
-      top_lex: opts.top_lex,
-      linker_seeded_exports: opts.linker_seeded_exports,
-      inherited_with_stack: opts.with_stack,
-    )
-  let #(refs, writes, try_writes) =
-    scope_builder.recorded_since(builder, before)
-  let reads = resolve_own_reads(tree, builder, refs)
-  let own_by_fn =
-    collect_own_facts(
-      tree,
-      reads.free,
-      builder.own_lexical_refs,
-      fn_id,
-      dict.new(),
-    )
-  let subtree_by_fn =
-    collect_subtree_facts(
-      tree,
-      own_by_fn,
-      scopes_by_function(tree),
-      fn_id,
-      dict.new(),
-    )
-  let facts =
-    collect_write_facts(
-      tree,
-      builder,
-      subtree_by_fn,
-      reads.arguments,
-      writes_by_function(tree, builder, writes, fn(ref) { ref.scope }),
-      writes_by_function(tree, builder, try_writes, fn(ref) { ref.scope }),
-      fn_id,
-      WriteFacts(
-        assigned: dict.new(),
-        try_assigned: dict.new(),
-        refs_arguments: set.new(),
-        outward: dict.new(),
+  packed_at packed_at: Int,
+) -> ScopeBuilder {
+  let facts = facts_of(closed.settled)
+  scope_builder.leave_for_later(
+    builder,
+    before:,
+    free: facts.free,
+    writes: closed.writes,
+    lexical_refs: facts.lexical_refs,
+    packed_at:,
+  )
+}
+
+fn facts_of(settled: Settled) -> Facts {
+  let assert Settled(function: Some(facts), ..) = settled
+    as "scope_analysis: not a whole function"
+  facts
+}
+
+fn settle_function(node: Node, around: Around) -> Closed {
+  let assert Node(scope:, function: Some(function), ..) = node
+    as "scope_analysis.settle_function: not a whole function"
+  let annexb = settle_annexb(node, scope, function.annexb_candidates)
+  let declared =
+    list.fold(annexb.declared, scope.bindings, fn(declared, var) {
+      dict.insert(declared, var.0, var.1)
+    })
+  let gathered =
+    gather(
+      node,
+      declared,
+      around,
+      Gathered(
+        free: [],
+        writes: [],
+        captured: dict.new(),
+        own_writes: [],
+        guarded: [],
+        early: [],
+        own_eval: False,
+        eval_inside: False,
+        uses_arguments: False,
+        uses_own_name: False,
+        lexical_refs: function.lexical_refs,
+        lends_this: False,
+        functions: [],
       ),
     )
-  let outward =
-    dict.get(facts.outward, fn_id)
-    |> result.unwrap(Outward(writes: dict.new(), try_writes: []))
-  let lexical_refs = own_facts(own_by_fn, fn_id).lexical_refs
-  let forgotten =
-    scope_builder.forget_inside(
-      builder,
-      fn_id,
-      before:,
-      free: set.to_list(subtree_facts(subtree_by_fn, fn_id).transitive_free),
-      writes: dict.to_list(outward.writes),
-      try_writes: list.map(outward.try_writes, fn(write) {
-        case write.1 {
-          TryAbove(try_scope) -> #(write.0, Some(try_scope))
-          TryHere(_) | TryBelow -> #(write.0, None)
+  let captured = {
+    use captured, #(declaration, write) <- list.fold(
+      gathered.own_writes,
+      gathered.captured,
+    )
+    case quick_dict.get(captured, declaration) {
+      // nothing inside captures it, so its writes don't matter
+      Error(Nil) -> captured
+      Ok(Capture(written:, ..) as capture) -> {
+        let written = case written {
+          None -> write
+          Some(Written(last:, ..)) ->
+            Written(last: int.max(last, write.last), once: False)
         }
-      }),
-      lexical_refs:,
-    )
-  let inside =
-    Inside(
-      top: fn_id,
-      tree:,
-      reads:,
-      lexical_refs:,
-      subtree_by_fn:,
-      writes: facts,
-    )
-  #(forgotten, inside)
-}
-
-pub fn finalize(builder: ScopeBuilder, opts: AnalyzeOpts) -> ScopeTree {
-  let root_raw = scope_builder.scope_at(builder, root_scope_id)
-  let parent_declared_kind = case root_raw.kind {
-    Module -> ConstBinding
-    Script
-    | Function
-    | Block
-    | Catch
-    | With(_)
-    | ClassBody
-    | ClassStaticBlock -> CaptureBinding
-  }
-  let parent_bindings =
-    dict.map_values(opts.parent_names, fn(name, slot) {
-      let scope.CaptureSeed(boxed:, declared_kind:) =
-        dict.get(opts.parent_seeds, name)
-        |> result.unwrap(scope.CaptureSeed(True, parent_declared_kind))
-      Binding(slot:, kind: CaptureBinding, boxed:, declared_kind:)
-    })
-  // with_stack indexes parent_names so it adds no slots
-  let root_base =
-    dict.size(opts.parent_names) + dict.size(opts.lexical_captures)
-  // owner iff root_base == 0, not merely empty lexical_captures
-  let script_root_owns_lexical =
-    opts.root_may_own_lexical && root_raw.kind == Script && root_base == 0
-  let #(root_local_count, root_lexical) = case script_root_owns_lexical {
-    True -> #(
-      root_base + lexical.owned_lexical_slot_count,
-      lexical.OwnedLexicalSlots(base: root_base),
-    )
-    False -> #(root_base, lexical.NoLexicalSlots)
-  }
-  let root_fn =
-    FunctionInfo(
-      ..blank_function_info(
-        scope_builder.fn_info_at(builder, root_scope_id),
-        opts.fallthrough,
-      ),
-      local_count: root_local_count,
-      lexical: root_lexical,
-      lexical_captures: opts.lexical_captures,
-      slot_by_name: opts.parent_names,
-    )
-  let acc =
-    FinalizeState(
-      scopes: dict.new(),
-      functions: dict.from_list([#(root_scope_id, root_fn)]),
-    )
-  let acc =
-    finalize_scope(
-      builder,
-      opts,
-      acc,
-      root_scope_id,
-      parent_bindings,
-      inherited_strict: opts.strict,
-      top: root_local_count,
-      fixed_slots: functions_with_own_eval(builder, opts),
-    )
-  let acc = hoist_annexb_block_functions(builder, acc, opts)
-  let tree =
-    ScopeTree(
-      scopes: acc.scopes,
-      functions: acc.functions,
-      children_at: builder.children_at,
-      top_lex: opts.top_lex,
-      linker_seeded_exports: opts.linker_seeded_exports,
-      inherited_with_stack: opts.with_stack,
-    )
-  analyze_captures(
-    tree,
-    builder,
-    box_try_writes: opts.box_try_writes,
-    parent_lexical_boxed: opts.lexical_captures_boxed,
-  )
-}
-
-fn finalize_scope(
-  builder: ScopeBuilder,
-  opts: AnalyzeOpts,
-  acc: FinalizeState,
-  scope_id: ScopeId,
-  seed_bindings: Dict(String, Binding),
-  inherited_strict inherited_strict: Bool,
-  top top: Int,
-  fixed_slots fixed_slots: FixedSlots,
-) -> FinalizeState {
-  let raw = scope_builder.scope_at(builder, scope_id)
-  let is_strict = raw.is_strict || inherited_strict
-  let fn_id = raw.function_scope
-  let info = case dict.get(acc.functions, fn_id), is_function_kind(raw.kind) {
-    Ok(info), _ -> info
-    Error(Nil), True ->
-      blank_function_info(
-        scope_builder.fn_info_at(builder, scope_id),
-        opts.fallthrough,
-      )
-    Error(Nil), False ->
-      panic as "scope_analysis.finalize_scope: function_scope FunctionInfo missing (pre-order invariant violated)"
-  }
-  // the first free slot here: past the enclosing scopes' when blocks share,
-  // past every slot the function has handed out when they do not
-  let top = case is_function_kind(raw.kind) || keeps_slots(fixed_slots, fn_id) {
-    True -> info.local_count
-    False -> top
-  }
-  let #(bindings, info, top) = case fixed_slots {
-    NoSlots -> #(names_without_slots(raw), info, top)
-    EveryFunction | Functions(_) ->
-      hand_out_slots(opts, raw, seed_bindings, info, top)
-  }
-  let scope =
-    Scope(
-      id: raw.id,
-      parent: raw.parent,
-      function_scope: raw.function_scope,
-      kind: raw.kind,
-      bindings:,
-      contains_direct_eval: raw.contains_direct_eval,
-      annexb_blocked: set.new(),
-      is_strict:,
-      is_var_boundary: raw.is_var_boundary,
-      declared_before_use: raw.declared_before_use,
-    )
-  let acc =
-    FinalizeState(
-      scopes: dict.insert(acc.scopes, scope_id, scope),
-      functions: dict.insert(acc.functions, fn_id, info),
-    )
-  use acc, child_id <- list.fold(
-    scope_builder.children_newest_first(builder, scope_id),
-    acc,
-  )
-  finalize_scope(
-    builder,
-    opts,
-    acc,
-    child_id,
-    dict.new(),
-    inherited_strict: is_strict,
-    top:,
-    fixed_slots:,
-  )
-}
-
-fn names_without_slots(raw: RawScope) -> Dict(String, Binding) {
-  use _name, rb <- dict.map_values(raw.bindings)
-  Binding(slot: 0, kind: rb.kind, boxed: False, declared_kind: rb.kind)
-}
-
-fn hand_out_slots(
-  opts: AnalyzeOpts,
-  raw: RawScope,
-  seed_bindings: Dict(String, Binding),
-  info: FunctionInfo,
-  top: Int,
-) -> #(Dict(String, Binding), FunctionInfo, Int) {
-  let in_decl_order =
-    raw.bindings
-    |> dict.to_list
-    |> list.filter(fn(entry) {
-      root_binding_is_local(raw.kind, raw.id, opts, entry.1.kind)
-    })
-    |> list.sort(fn(a, b) { int.compare(a.1.decl_order, b.1.decl_order) })
-  // seeds win, except names a strict direct eval declares itself
-  let strict_eval_root = opts.strict && raw.kind == Script
-  use #(bindings, info, top) as folded, #(name, rb) <- list.fold(
-    in_decl_order,
-    #(seed_bindings, info, top),
-  )
-  let keep_seeded =
-    dict.has_key(bindings, name)
-    && !{ strict_eval_root && dict.has_key(seed_bindings, name) }
-  use <- bool.guard(keep_seeded, folded)
-  // §10.2.11 step 28: user formals past the shims become let (tdz)
-  let past_shims =
-    raw.non_simple_shim_count > 0 && rb.decl_order >= raw.non_simple_shim_count
-  let kind = case rb.kind, past_shims {
-    ParamBinding, True -> LetBinding
-    kind, _ -> kind
-  }
-  let #(binding, info) = name_slot(info, top, name, kind)
-  #(dict.insert(bindings, name, binding), info, top + 1)
-}
-
-type FixedSlots {
-  // every binding says slot 0
-  NoSlots
-  EveryFunction
-  Functions(Set(ScopeId))
-}
-
-fn keeps_slots(fixed: FixedSlots, fn_id: ScopeId) -> Bool {
-  case fixed {
-    NoSlots | EveryFunction -> True
-    Functions(ids) -> set.contains(ids, fn_id)
-  }
-}
-
-// a direct eval finds its caller's variables by name, one slot to a name
-fn functions_with_own_eval(
-  builder: ScopeBuilder,
-  opts: AnalyzeOpts,
-) -> FixedSlots {
-  case opts.share_sibling_slots, builder.eval_marks {
-    False, _ -> EveryFunction
-    True, 0 -> Functions(set.new())
-    True, _ ->
-      Functions({
-        use ids, _id, raw <- dict.fold(builder.scopes, set.new())
-        case raw.contains_direct_eval {
-          True -> set.insert(ids, raw.function_scope)
-          False -> ids
-        }
-      })
-  }
-}
-
-fn push_named_slot(
-  info: FunctionInfo,
-  name: String,
-  kind: BindingKind,
-) -> #(Binding, FunctionInfo) {
-  name_slot(info, info.local_count, name, kind)
-}
-
-fn name_slot(
-  info: FunctionInfo,
-  slot: Int,
-  name: String,
-  kind: BindingKind,
-) -> #(Binding, FunctionInfo) {
-  let slot_by_name = case dict.has_key(info.slot_by_name, name) {
-    True -> info.slot_by_name
-    False -> dict.insert(info.slot_by_name, name, slot)
-  }
-  #(
-    Binding(slot:, kind:, boxed: False, declared_kind: kind),
-    FunctionInfo(
-      ..info,
-      local_count: int.max(info.local_count, slot + 1),
-      slot_by_name:,
-    ),
-  )
-}
-
-// sloppy script root vars and repl lexicals get no local slot
-fn root_binding_is_local(
-  scope_kind: ScopeKind,
-  scope_id: ScopeId,
-  opts: AnalyzeOpts,
-  kind: BindingKind,
-) -> Bool {
-  use <- bool.guard(scope_id != root_scope_id, True)
-  case scope_kind {
-    Script ->
-      case kind {
-        VarBinding -> opts.strict || opts.module_slot_globals
-        LetBinding | ConstBinding -> opts.top_lex == LocalLexical
-        ParamBinding | CaptureBinding | FnNameBinding -> True
+        let capture = Capture(..capture, written: Some(written))
+        dict.insert(captured, declaration, capture)
       }
-    Module
-    | Function
-    | Block
-    | Catch
-    | With(_)
-    | ClassBody
-    | ClassStaticBlock -> True
-  }
-}
-
-// §B.3.2-6 annex b var twins, decided once the whole body is known
-fn hoist_annexb_block_functions(
-  builder: ScopeBuilder,
-  acc: FinalizeState,
-  opts: AnalyzeOpts,
-) -> FinalizeState {
-  use acc, fn_id <- list.fold(dict.keys(acc.functions), acc)
-  let raw_fi = scope_builder.fn_info_at(builder, fn_id)
-  use <- bool.guard(raw_fi.annexb_candidates == [], acc)
-  let var_is_local =
-    root_binding_is_local(
-      scope_builder.scope_at(builder, fn_id).kind,
-      fn_id,
-      opts,
-      VarBinding,
-    )
-  use acc, #(block_id, name) <- list.fold(raw_fi.annexb_candidates, acc)
-  case annexb_walk_blocked(builder, block_id, fn_id, name) {
-    True -> mark_annexb_blocked(acc, block_id, name)
-    False -> hoist_annexb_twin(acc, fn_id, name, declare: var_is_local)
-  }
-}
-
-fn mark_annexb_blocked(
-  acc: FinalizeState,
-  block_id: ScopeId,
-  name: String,
-) -> FinalizeState {
-  let assert Ok(block) = dict.get(acc.scopes, block_id)
-    as "scope_analysis: Annex-B block absent from finalized scopes"
-  let block =
-    Scope(..block, annexb_blocked: set.insert(block.annexb_blocked, name))
-  FinalizeState(..acc, scopes: dict.insert(acc.scopes, block_id, block))
-}
-
-fn hoist_annexb_twin(
-  acc: FinalizeState,
-  fn_id: ScopeId,
-  name: String,
-  declare declare: Bool,
-) -> FinalizeState {
-  let assert Ok(info) = dict.get(acc.functions, fn_id)
-    as "scope_analysis.hoist_annexb_block_functions: FunctionInfo missing"
-  let assert Ok(fn_scope) = dict.get(acc.scopes, fn_id)
-    as "scope_analysis.hoist_annexb_block_functions: fn-root Scope missing"
-  let #(fn_scope, info) = case
-    declare && !dict.has_key(fn_scope.bindings, name)
-  {
-    False -> #(fn_scope, info)
-    True -> {
-      let #(binding, info) = push_named_slot(info, name, VarBinding)
-      let bindings = dict.insert(fn_scope.bindings, name, binding)
-      #(Scope(..fn_scope, bindings:), info)
     }
   }
-  let info =
-    FunctionInfo(..info, annexb_candidates: [name, ..info.annexb_candidates])
-  FinalizeState(
-    scopes: dict.insert(acc.scopes, fn_id, fn_scope),
-    functions: dict.insert(acc.functions, fn_id, info),
+  let eval_inside = gathered.own_eval || gathered.eval_inside
+  let uses =
+    Uses(
+      captured:,
+      early: set.from_list(gathered.early),
+      annexb:,
+      // sloppy code that uses arguments can write a parameter through it
+      writes_params: gathered.uses_arguments && !scope.is_strict,
+      eval_inside:,
+      at_top: scope.bindings,
+    )
+  let facts =
+    Facts(
+      is_arrow: function.is_arrow,
+      is_derived_constructor: function.is_derived_constructor,
+      free: name_id.distinct(gathered.free),
+      guarded: gathered.guarded,
+      own_eval: gathered.own_eval,
+      eval_inside:,
+      uses_own_name: gathered.uses_own_name,
+      lexical_refs: gathered.lexical_refs,
+      lends_this: gathered.lends_this,
+      hoisted: annexb.hoisted,
+      twins: list.map(annexb.declared, fn(twin) {
+        held(uses, twin.0, twin.1, scope)
+      }),
+      text: function.text,
+    )
+  let #(settled, _) =
+    settle_scope(
+      scope,
+      node.children,
+      Some(facts),
+      uses,
+      list.reverse(gathered.functions),
+    )
+  Closed(settled:, writes: last_writes(gathered.writes))
+}
+
+// what a function does with the names it declares
+type Uses {
+  Uses(
+    captured: Dict(Int, Capture),
+    early: Set(Int),
+    annexb: AnnexB,
+    writes_params: Bool,
+    eval_inside: Bool,
+    // what the scope at its top declares
+    at_top: Dict(NameId, RawBinding),
   )
 }
 
-// would var name be an early error between the block and fn_id
-fn annexb_walk_blocked(
-  builder: ScopeBuilder,
-  from_block: ScopeId,
-  fn_id: ScopeId,
-  name: String,
+// Goes through the blocks of a function again, now that it is known what
+// becomes of its names. Takes the functions in them off `functions`, which has
+// them in the order we come to them
+fn settle_scope(
+  scope: RawScope,
+  children: List(Node),
+  function: Option(Facts),
+  uses: Uses,
+  functions: List(Settled),
+) -> #(Settled, List(Settled)) {
+  let #(functions, inside) = {
+    use functions, child <- list.map_fold(children, functions)
+    case child, functions {
+      Node(scope:, function: None, children:, ..), _ -> {
+        let #(block, functions) =
+          settle_scope(scope, children, None, uses, functions)
+        #(functions, block)
+      }
+      _, [function, ..functions] -> #(functions, function)
+      _, [] -> panic as "scope_analysis.settle_scope: a function went missing"
+    }
+  }
+  let declares = {
+    use declares, name <- list.fold(scope.declared, [])
+    let assert Ok(binding) = quick_dict.get(scope.bindings, name)
+    [held(uses, name, binding, scope), ..declares]
+  }
+  let declares = case scope.shimmed {
+    None -> declares
+    Some(names) -> without_shims(declares, names, uses)
+  }
+  #(
+    Settled(
+      id: scope.id,
+      kind: scope.kind,
+      is_strict: scope.is_strict,
+      is_var_boundary: scope.is_var_boundary,
+      declares:,
+      annexb_blocked: quick_dict.get(uses.annexb.blocked, scope.id)
+        |> result.unwrap([]),
+      function:,
+      inside:,
+    ),
+    functions,
+  )
+}
+
+// A parameter that is a name needs no shim when nothing reads the name before
+// it has its value: then the name itself is what the call fills in
+fn without_shims(
+  declares: List(Held),
+  names: List(Option(NameId)),
+  uses: Uses,
+) -> List(Held) {
+  let in_place = {
+    use found, held <- list.fold(declares, dict.new())
+    let fits =
+      held.kind == LetBinding
+      && held.declared_before_use
+      && !held.boxed
+      && !uses.eval_inside
+      && list.contains(names, Some(held.name))
+    case fits {
+      True -> dict.insert(found, held.name, Held(..held, kind: ParamBinding))
+      False -> found
+    }
+  }
+  let #(shims, own) = list.split(declares, list.length(names))
+  let params = {
+    use shim, name <- list.map2(shims, names)
+    option.then(name, fn(name) {
+      quick_dict.get(in_place, name) |> option.from_result
+    })
+    |> option.unwrap(shim)
+  }
+  list.append(
+    params,
+    list.filter(own, fn(held) { !quick_dict.has_key(in_place, held.name) }),
+  )
+}
+
+fn held(
+  uses: Uses,
+  name: NameId,
+  binding: RawBinding,
+  scope: RawScope,
+) -> Held {
+  let kind = case binding.kind, binding.origin {
+    // §10.2.11 step 28: parameters behind shims are lets
+    ParamBinding, scope_builder.Written if scope.shimmed != None -> LetBinding
+    kind, _ -> kind
+  }
+  let #(boxed, once) = case quick_dict.get(uses.captured, binding.declaration) {
+    Ok(capture) ->
+      case can_copy(uses, name, kind, capture) {
+        True -> #(False, False)
+        False -> #(True, stays(uses, name, kind, capture, scope))
+      }
+    Error(Nil) -> #(False, False)
+  }
+  Held(
+    name:,
+    kind:,
+    boxed:,
+    once:,
+    declared_before_use: option.is_some(binding.ready)
+      && !set.contains(uses.early, binding.declaration),
+  )
+}
+
+// A closure may hold the value of a name, and not the variable, when nothing
+// writes the name once the closure exists. What this can't tell is boxed.
+fn can_copy(
+  uses: Uses,
+  name: NameId,
+  kind: BindingKind,
+  capture: Capture,
 ) -> Bool {
-  case scope_builder.scope_at(builder, from_block).parent {
+  let Capture(first:, hoisted:, written:) = capture
+  // a name with no write on record may have one that the parser didn't see
+  let settled = case written {
+    Some(Written(last:, ..)) -> !hoisted && first >= last
     None -> False
-    Some(parent_id) -> annexb_check_chain(builder, parent_id, fn_id, name)
+  }
+  case kind {
+    ParamBinding -> !uses.writes_params && { written == None || settled }
+    FnNameBinding -> written == None
+    ConstBinding | LetBinding -> settled
+    // annex B §B.3.2: a function in a block is copied out to its var
+    VarBinding -> settled && !set.contains(uses.annexb.hoisted_names, name)
+    CaptureBinding -> False
   }
 }
 
-fn annexb_check_chain(
-  builder: ScopeBuilder,
+// Whether what the name's box holds once it is no longer undefined or in its tdz
+// stays. Code that a direct eval brings may write any name it sees
+fn stays(
+  uses: Uses,
+  name: NameId,
+  kind: BindingKind,
+  capture: Capture,
+  scope: RawScope,
+) -> Bool {
+  let once = case capture.written {
+    Some(Written(once:, ..)) -> once
+    None -> False
+  }
+  once
+  && !uses.eval_inside
+  && case kind {
+    LetBinding | ConstBinding -> True
+    // one named as a parameter or arguments starts with a value, and so do these
+    VarBinding ->
+      !name_id.is_arguments(name)
+      && !set.contains(uses.annexb.hoisted_names, name)
+      && !{ scope.is_var_boundary && quick_dict.has_key(uses.at_top, name) }
+    ParamBinding | FnNameBinding | CaptureBinding -> False
+  }
+}
+
+// Goes through a scope and the blocks inside it. `declared` holds every name
+// of its function that it can see
+fn gather(
+  node: Node,
+  declared: Dict(NameId, RawBinding),
+  around: Around,
+  gathered: Gathered,
+) -> Gathered {
+  let assert Node(
+    scope:,
+    reads:,
+    read_count:,
+    writes:,
+    write_count:,
+    children:,
+    stamps_from:,
+    guards_from:,
+    ..,
+  ) = node
+  let around =
+    Around(
+      ..around,
+      stamps_from: int.max(around.stamps_from, stamps_from),
+      guards_from: int.max(around.guards_from, guards_from),
+    )
+  let #(free, early, uses_arguments, uses_own_name) =
+    gather_reads(
+      reads,
+      read_count,
+      scope.id,
+      declared,
+      gathered.free,
+      gathered.early,
+      gathered.uses_arguments,
+      gathered.uses_own_name,
+    )
+  let gathered =
+    Gathered(
+      ..gathered,
+      free:,
+      early:,
+      uses_arguments:,
+      uses_own_name:,
+      own_eval: gathered.own_eval || scope.contains_direct_eval,
+    )
+    |> gather_writes(writes, write_count, declared, around, _, in_order: True)
+  use gathered, child <- list.fold(children, gathered)
+  case child {
+    Node(scope: block, function: None, ..) -> {
+      let declared = case dict.is_empty(block.bindings) {
+        True -> declared
+        False -> dict.merge(declared, block.bindings)
+      }
+      gather(child, declared, around, gathered)
+    }
+    Node(scope: top, ..) -> {
+      let Closed(settled:, writes:) = settle_function(child, around)
+      let facts = facts_of(settled)
+      Gathered(..gathered, functions: [settled, ..gathered.functions])
+      |> gather_function(
+        declared,
+        around,
+        id: top.id,
+        hoisted: top.source_tag == FnDeclSource,
+        is_arrow: facts.is_arrow,
+        lexical_refs: facts.lexical_refs,
+        eval_inside: facts.eval_inside,
+        free: facts.free,
+        writes:,
+      )
+    }
+    Left(
+      id:,
+      is_strict:,
+      source_tag:,
+      is_arrow:,
+      lexical_refs:,
+      free:,
+      writes:,
+      packed_at:,
+      stamps_from:,
+      guards_from:,
+    ) -> {
+      let settled =
+        SettledLeft(
+          id:,
+          is_strict:,
+          is_arrow:,
+          lexical_refs:,
+          free:,
+          packed_at:,
+        )
+      Gathered(..gathered, functions: [settled, ..gathered.functions])
+      |> gather_function(
+        declared,
+        Around(
+          ..around,
+          stamps_from: int.max(around.stamps_from, stamps_from),
+          guards_from: int.max(around.guards_from, guards_from),
+        ),
+        id:,
+        hoisted: source_tag == FnDeclSource,
+        is_arrow:,
+        lexical_refs:,
+        eval_inside: False,
+        free:,
+        writes:,
+      )
+    }
+  }
+}
+
+// goes through the first `left` of these reads in the scope `scope_id`, the
+// last one first
+fn gather_reads(
+  reads: List(NameId),
+  left: Int,
   scope_id: ScopeId,
-  fn_id: ScopeId,
-  name: String,
-) -> Bool {
-  let raw = scope_builder.scope_at(builder, scope_id)
-  use <- bool.guard(annexb_blocked_by(raw, name), True)
-  use <- bool.guard(scope_id == fn_id, False)
-  case raw.parent {
-    None -> False
-    Some(parent_id) -> annexb_check_chain(builder, parent_id, fn_id, name)
+  declared: Dict(NameId, RawBinding),
+  free: List(NameId),
+  early: List(Int),
+  uses_arguments: Bool,
+  uses_own_name: Bool,
+) -> #(List(NameId), List(Int), Bool, Bool) {
+  case reads {
+    [name, ..reads] if left > 0 ->
+      case quick_dict.get(declared, name) {
+        Error(Nil) -> {
+          let free = [name, ..free]
+          gather_reads(
+            reads,
+            left - 1,
+            scope_id,
+            declared,
+            free,
+            early,
+            uses_arguments,
+            uses_own_name,
+          )
+        }
+        Ok(binding) -> {
+          let early = case is_early(binding, scope_id, left) {
+            True -> [binding.declaration, ..early]
+            False -> early
+          }
+          let uses_arguments = uses_arguments || name_id.is_arguments(name)
+          let uses_own_name = uses_own_name || binding.kind == FnNameBinding
+          gather_reads(
+            reads,
+            left - 1,
+            scope_id,
+            declared,
+            free,
+            early,
+            uses_arguments,
+            uses_own_name,
+          )
+        }
+      }
+    _ -> #(free, early, uses_arguments, uses_own_name)
   }
 }
 
-fn annexb_blocked_by(raw: RawScope, name: String) -> Bool {
+// Whether the `nth` read of a scope comes ahead of a declaration in that scope
+// or one around it. A function inside that reads the name doesn't matter here:
+// one made ahead of the declaration has the name boxed
+fn is_early(binding: RawBinding, scope_id: ScopeId, nth: Int) -> Bool {
+  case binding.ready {
+    None -> False
+    Some(Ready(reads:, next_id:)) ->
+      case scope_builder.declared_in(binding) == scope_id {
+        True -> nth <= reads
+        False -> scope_id < next_id
+      }
+  }
+}
+
+fn gather_writes(
+  writes: List(Write),
+  count: Int,
+  declared: Dict(NameId, RawBinding),
+  around: Around,
+  gathered: Gathered,
+  // false for those of a function inside, which may be called again and again
+  in_order in_order: Bool,
+) -> Gathered {
+  case writes {
+    [Write(name:, order_stamp:, region:, guard:) as write, ..writes]
+      if count > 0
+    -> {
+      let order_stamp = int.max(order_stamp, around.stamps_from)
+      let guard = int.max(guard, around.guards_from)
+      let gathered = case quick_dict.get(declared, name) {
+        Error(Nil) -> {
+          let write = Write(..write, order_stamp:, guard:)
+          Gathered(..gathered, writes: [write, ..gathered.writes])
+        }
+        Ok(binding) -> {
+          let declared_in = scope_builder.declared_in(binding)
+          let written =
+            Written(
+              last: scope_builder.settled_stamp(
+                around.regions,
+                region,
+                declared_in,
+                order_stamp,
+              ),
+              once: in_order
+                && !scope_builder.may_repeat(
+                around.regions,
+                region,
+                declared_in,
+              ),
+            )
+          Gathered(
+            ..gathered,
+            own_writes: [#(binding.declaration, written), ..gathered.own_writes],
+            uses_own_name: gathered.uses_own_name
+              || binding.kind == FnNameBinding,
+            guarded: case declared_in <= guard {
+              True -> [name, ..gathered.guarded]
+              False -> gathered.guarded
+            },
+          )
+        }
+      }
+      gather_writes(writes, count - 1, declared, around, gathered, in_order:)
+    }
+    _ -> gathered
+  }
+}
+
+// counts what a function right inside does with names as done here
+fn gather_function(
+  gathered: Gathered,
+  declared: Dict(NameId, RawBinding),
+  around: Around,
+  id id: ScopeId,
+  hoisted hoisted: Bool,
+  is_arrow is_arrow: Bool,
+  lexical_refs lexical_refs: LexicalRefs,
+  eval_inside eval_inside: Bool,
+  free free: List(NameId),
+  writes writes: List(Write),
+) -> Gathered {
+  let #(free, captured, uses_arguments, uses_own_name) = {
+    use #(free, captured, uses_arguments, uses_own_name), name <- list.fold(
+      free,
+      #(
+        gathered.free,
+        gathered.captured,
+        gathered.uses_arguments,
+        gathered.uses_own_name,
+      ),
+    )
+    case quick_dict.get(declared, name) {
+      Error(Nil) -> #([name, ..free], captured, uses_arguments, uses_own_name)
+      Ok(binding) -> {
+        let capture = case quick_dict.get(captured, binding.declaration) {
+          Error(Nil) -> Capture(first: id, hoisted:, written: None)
+          Ok(Capture(first:, hoisted: before, written:)) ->
+            Capture(
+              first: int.min(first, id),
+              hoisted: before || hoisted,
+              written:,
+            )
+        }
+        #(
+          free,
+          dict.insert(captured, binding.declaration, capture),
+          uses_arguments || name_id.is_arguments(name),
+          uses_own_name || binding.kind == FnNameBinding,
+        )
+      }
+    }
+  }
+  Gathered(
+    ..gathered,
+    free:,
+    captured:,
+    uses_arguments:,
+    uses_own_name:,
+    eval_inside: gathered.eval_inside || eval_inside,
+    lexical_refs: case is_arrow {
+      True -> lexical.refs_or(gathered.lexical_refs, lexical_refs)
+      False -> gathered.lexical_refs
+    },
+    lends_this: gathered.lends_this || is_arrow && lexical_refs.this,
+  )
+  |> gather_writes(
+    writes,
+    list.length(writes),
+    declared,
+    around,
+    _,
+    in_order: False,
+  )
+}
+
+// Keeps one write of each name. Whoever declares the name is outside of this
+// function, which captures it before it writes it, so no region matters
+fn last_writes(writes: List(Write)) -> List(Write) {
+  use <- bool.guard(writes == [], [])
+  dict.values({
+    use last, write <- list.fold(writes, dict.new())
+    use earlier <- dict.upsert(last, write.name)
+    case earlier {
+      None -> Write(..write, region: 0)
+      Some(Write(order_stamp:, guard:, ..)) ->
+        Write(
+          ..write,
+          order_stamp: int.max(order_stamp, write.order_stamp),
+          region: 0,
+          guard: int.max(guard, write.guard),
+        )
+    }
+  })
+}
+
+fn settle_annexb(
+  node: Node,
+  scope: RawScope,
+  candidates: List(#(ScopeId, NameId)),
+) -> AnnexB {
+  let annexb =
+    AnnexB(
+      hoisted: [],
+      hoisted_names: set.new(),
+      declared: [],
+      blocked: dict.new(),
+    )
+  use <- bool.guard(candidates == [], annexb)
+  let blocks = scopes_around_blocks(node, [], dict.new())
+  use annexb, #(block_id, name) <- list.fold(candidates, annexb)
+  let assert Ok(outside) = quick_dict.get(blocks, block_id)
+    as "scope_analysis: the block of an Annex B function is not there"
+  case list.any(outside, annexb_blocked_by(_, name)) {
+    True -> {
+      let blocked =
+        dict.upsert(annexb.blocked, block_id, fn(names) {
+          [name, ..option.unwrap(names, [])]
+        })
+      AnnexB(..annexb, blocked:)
+    }
+    False -> {
+      let is_declared =
+        quick_dict.has_key(scope.bindings, name)
+        || set.contains(annexb.hoisted_names, name)
+      let declared = case is_declared {
+        True -> annexb.declared
+        False -> {
+          let index = set.size(annexb.hoisted_names)
+          [#(name, scope_builder.later_var(scope, index)), ..annexb.declared]
+        }
+      }
+      AnnexB(
+        ..annexb,
+        hoisted: [name, ..annexb.hoisted],
+        hoisted_names: set.insert(annexb.hoisted_names, name),
+        declared:,
+      )
+    }
+  }
+}
+
+// for each block of a function, the scopes around it up to the function's top
+fn scopes_around_blocks(
+  node: Node,
+  outside: List(RawScope),
+  blocks: Dict(ScopeId, List(RawScope)),
+) -> Dict(ScopeId, List(RawScope)) {
+  case node {
+    Left(..) -> blocks
+    Node(scope:, children:, ..) -> {
+      let blocks = dict.insert(blocks, scope.id, outside)
+      use blocks, child <- list.fold(children, blocks)
+      case child {
+        Node(function: None, ..) ->
+          scopes_around_blocks(child, [scope, ..outside], blocks)
+        Node(function: Some(_), ..) | Left(..) -> blocks
+      }
+    }
+  }
+}
+
+// would var name be an early error in this scope
+fn annexb_blocked_by(raw: RawScope, name: NameId) -> Bool {
   case scope_builder.raw_binding_kind(raw, name), raw.kind {
     None, _ -> False
     // §B.3.4 only a simple catch param is var-transparent
@@ -591,1183 +900,673 @@ fn annexb_blocked_by(raw: RawScope, name: String) -> Bool {
   }
 }
 
-fn nearest_finalized(
-  tree: ScopeTree,
-  builder: ScopeBuilder,
-  scope_id: ScopeId,
-) -> Option(ScopeId) {
-  case dict.has_key(tree.scopes, scope_id) {
-    True -> Some(scope_id)
-    False ->
-      case dict.get(builder.scopes, scope_id) {
-        Ok(RawScope(parent: Some(parent_id), ..)) ->
-          nearest_finalized(tree, builder, parent_id)
-        Ok(RawScope(parent: None, ..)) | Error(Nil) -> None
-      }
-  }
+// ---------------------------------------------------------------------------
+// where each name lives
+
+pub fn finalize(builder: ScopeBuilder, opts: AnalyzeOpts) -> ScopeTree {
+  lay_out(settle(builder), opts)
 }
 
-// the scope of fn_id that declares name, looking outward from scope_id and
-// never past the function's own root
-fn declared_within(
-  tree: ScopeTree,
-  scope_id: ScopeId,
-  name: String,
-  fn_id: ScopeId,
-) -> Option(Scope) {
-  declared_from(tree, get(tree, scope_id), name, fn_id)
-}
-
-fn declared_from(
-  tree: ScopeTree,
-  scope: Scope,
-  name: String,
-  fn_id: ScopeId,
-) -> Option(Scope) {
-  case dict.get(scope.bindings, name), scope.parent {
-    _, _ if scope.function_scope != fn_id -> None
-    Ok(_), _ -> Some(scope)
-    Error(Nil), Some(parent) -> declared_within(tree, parent, name, fn_id)
-    Error(Nil), None -> None
-  }
-}
-
-type OwnReads {
-  OwnReads(
-    // per function, the names it reads itself and does not declare
-    free: Dict(ScopeId, Set(String)),
-    // functions that read an `arguments` they declare themselves
-    arguments: Set(ScopeId),
-  )
-}
-
-// each read is settled inside the function it is written in: either that
-// function declares the name or it is free there
-fn resolve_own_reads(
-  tree: ScopeTree,
-  builder: ScopeBuilder,
-  refs: List(scope_builder.NameRef),
-) -> OwnReads {
-  use reads, ref <- list.fold(
-    refs,
-    OwnReads(free: dict.new(), arguments: set.new()),
-  )
-  // ref.scope may be a pruned tombstone; start from a live ancestor
-  let #(ref_fn, declared) = case dict.get(tree.scopes, ref.scope) {
-    Ok(scope) -> #(
-      scope.function_scope,
-      declared_from(tree, scope, ref.name, scope.function_scope),
-    )
-    Error(Nil) -> {
-      let ref_fn = scope_builder.scope_at(builder, ref.scope).function_scope
-      let declared =
-        nearest_finalized(tree, builder, ref.scope)
-        |> option.then(declared_within(tree, _, ref.name, ref_fn))
-      #(ref_fn, declared)
-    }
-  }
-  case declared, ref.name {
-    Some(_), "arguments" ->
-      OwnReads(..reads, arguments: set.insert(reads.arguments, ref_fn))
-    Some(_), _ -> reads
-    None, name -> {
-      let free = case dict.get(reads.free, ref_fn) {
-        Ok(names) -> set.insert(names, name)
-        Error(Nil) -> set.from_list([name])
-      }
-      OwnReads(..reads, free: dict.insert(reads.free, ref_fn, free))
-    }
-  }
-}
-
-// where the try block of a guarded write is, seen from one function
-type TrySide {
-  TryHere(ScopeId)
-  // in a function further out
-  TryAbove(ScopeId)
-  // in a function further in, so the write and its try look outward alike
-  TryBelow
-}
-
-// what a function, with everything inside it, writes that it does not declare
-type Outward {
-  Outward(
-    // the latest order stamp of each name
-    writes: Dict(String, ScopeId),
-    try_writes: List(#(String, TrySide)),
-  )
-}
-
-/// a name, and the scope that declares it
-pub type Declared =
-  #(ScopeId, String)
-
-type WriteFacts {
-  WriteFacts(
-    // per function, when the latest write to each of its names has been made,
-    // as an order stamp
-    assigned: Dict(ScopeId, Dict(Declared, ScopeId)),
-    try_assigned: Dict(ScopeId, Set(String)),
-    refs_arguments: Set(ScopeId),
-    outward: Dict(ScopeId, Outward),
-  )
-}
-
-// a write, and the live scope the search for its name starts from
-type OwnWrite(ref) {
-  OwnWrite(start: ScopeId, ref: ref)
-}
-
-// writes filed under the function they are written in
-fn writes_by_function(
-  tree: ScopeTree,
-  builder: ScopeBuilder,
-  refs: List(ref),
-  scope_of: fn(ref) -> ScopeId,
-) -> Dict(ScopeId, List(OwnWrite(ref))) {
-  use by_fn, ref <- list.fold(refs, dict.new())
-  case nearest_finalized(tree, builder, scope_of(ref)) {
-    None -> by_fn
-    Some(start) -> {
-      use prev <- dict.upsert(by_fn, get(tree, start).function_scope)
-      [OwnWrite(start:, ref:), ..option.unwrap(prev, [])]
-    }
-  }
-}
-
-// children first: a function settles the writes to names it declares and
-// passes the rest outward, treating its children's writes like its own
-fn collect_write_facts(
-  tree: ScopeTree,
-  builder: ScopeBuilder,
-  subtree_by_fn: Dict(ScopeId, SubtreeFacts),
-  own_arguments: Set(ScopeId),
-  writes_by_fn: Dict(ScopeId, List(OwnWrite(scope_builder.AssignRef))),
-  try_writes_by_fn: Dict(ScopeId, List(OwnWrite(scope_builder.TryAssignRef))),
-  fn_id: ScopeId,
-  acc: WriteFacts,
-) -> WriteFacts {
-  let children = child_function_scopes(tree, fn_id)
-  let acc =
-    list.fold(children, acc, fn(acc, child_id) {
-      collect_write_facts(
-        tree,
-        builder,
-        subtree_by_fn,
-        own_arguments,
-        writes_by_fn,
-        try_writes_by_fn,
-        child_id,
-        acc,
-      )
-    })
-  let outward_of = fn(child_id) {
-    dict.get(acc.outward, child_id)
-    |> result.unwrap(Outward(writes: dict.new(), try_writes: []))
-  }
-
-  // names this function declares, and names it passes outward
-  let writes = {
-    use #(here, out) as filed, OwnWrite(start:, ref:) <- list.fold(
-      dict.get(writes_by_fn, fn_id) |> result.unwrap([]),
-      #(dict.new(), dict.new()),
-    )
-    case declared_within(tree, start, ref.name, fn_id), children {
-      None, _ -> #(here, file_write(out, ref.name, ref.order_stamp))
-      // nothing inside could capture it
-      Some(_), [] -> filed
-      Some(scope), _ -> {
-        let stamp = scope_builder.settled_stamp(builder, ref, scope.id)
-        #(file_write(here, #(scope.id, ref.name), stamp), out)
-      }
-    }
-  }
-  let #(assigned_here, writes_out) = {
-    use filed, child_id <- list.fold(children, writes)
-    case get(tree, child_id).parent {
-      None -> filed
-      Some(site) -> {
-        use #(here, out), name, stamp <- dict.fold(
-          outward_of(child_id).writes,
-          filed,
-        )
-        case declared_within(tree, site, name, fn_id) {
-          None -> #(here, file_write(out, name, stamp))
-          Some(scope) -> #(file_write(here, #(scope.id, name), stamp), out)
-        }
-      }
-    }
-  }
-
-  let try_side = fn(try_scope) {
-    case dict.get(builder.scopes, try_scope) {
-      Ok(raw) if raw.function_scope == fn_id -> TryHere(try_scope)
-      Ok(_) | Error(Nil) -> TryAbove(try_scope)
-    }
-  }
-  let try_writes = {
-    use filed, OwnWrite(start:, ref:) <- list.fold(
-      dict.get(try_writes_by_fn, fn_id) |> result.unwrap([]),
-      #(set.new(), []),
-    )
-    let side = try_side(ref.try_scope)
-    file_try_write(tree, builder, fn_id, start, ref.name, side, filed)
-  }
-  let #(try_assigned_here, try_writes_out) = {
-    use filed, child_id <- list.fold(children, try_writes)
-    case get(tree, child_id).parent {
-      None -> filed
-      Some(site) -> {
-        use filed, #(name, side) <- list.fold(
-          outward_of(child_id).try_writes,
-          filed,
-        )
-        let side = case side {
-          TryAbove(try_scope) -> try_side(try_scope)
-          TryHere(_) | TryBelow -> TryBelow
-        }
-        file_try_write(tree, builder, fn_id, site, name, side, filed)
-      }
-    }
-  }
-
-  let reads_arguments =
-    set.contains(own_arguments, fn_id)
-    || list.any(children, fn(child_id) {
-      let free = subtree_facts(subtree_by_fn, child_id).transitive_free
-      case set.contains(free, "arguments"), get(tree, child_id).parent {
-        True, Some(site) ->
-          option.is_some(declared_within(tree, site, "arguments", fn_id))
-        _, _ -> False
-      }
-    })
-
-  WriteFacts(
-    assigned: case dict.is_empty(assigned_here) {
-      True -> acc.assigned
-      False -> dict.insert(acc.assigned, fn_id, assigned_here)
-    },
-    try_assigned: case set.is_empty(try_assigned_here) {
-      True -> acc.try_assigned
-      False -> dict.insert(acc.try_assigned, fn_id, try_assigned_here)
-    },
-    refs_arguments: case reads_arguments {
-      True -> set.insert(acc.refs_arguments, fn_id)
-      False -> acc.refs_arguments
-    },
-    outward: dict.insert(
-      acc.outward,
-      fn_id,
-      Outward(writes: writes_out, try_writes: try_writes_out),
-    ),
-  )
-}
-
-// keeps the latest order stamp
-fn file_write(
-  filed: Dict(name, ScopeId),
-  name: name,
-  stamp: ScopeId,
-) -> Dict(name, ScopeId) {
-  use prev <- dict.upsert(filed, name)
-  int.max(stamp, option.unwrap(prev, 0))
-}
-
-// a guarded write counts when the name's declaration is outside the try: the
-// same scope answers for the write and for the try block
-fn file_try_write(
-  tree: ScopeTree,
-  builder: ScopeBuilder,
-  fn_id: ScopeId,
-  start: ScopeId,
-  name: String,
-  side: TrySide,
-  filed: #(Set(String), List(#(String, TrySide))),
-) -> #(Set(String), List(#(String, TrySide))) {
-  let #(here, out) = filed
-  case declared_within(tree, start, name, fn_id), side {
-    Some(_), TryBelow -> #(set.insert(here, name), out)
-    Some(decl), TryHere(try_scope) -> {
-      let outer =
-        nearest_finalized(tree, builder, try_scope)
-        |> option.then(declared_within(tree, _, name, fn_id))
-      case outer {
-        Some(outer) if outer.id == decl.id -> #(set.insert(here, name), out)
-        Some(_) | None -> filed
-      }
-    }
-    Some(_), TryAbove(_) -> filed
-    None, TryAbove(_) -> #(here, [#(name, side), ..out])
-    None, TryHere(_) | None, TryBelow -> #(here, [#(name, TryBelow), ..out])
-  }
-}
-
-type OwnFacts {
-  OwnFacts(
-    is_arrow: Bool,
+// what the scopes inside a function need to know of it
+type Frame {
+  Frame(
+    fn_id: ScopeId,
+    facts: Facts,
     is_strict: Bool,
-    // own refs plus those of nested arrows, which this function serves
-    lexical_refs: LexicalRefs,
-    free_own: Set(String),
+    // names that are boxed whatever uses them
+    forced: Set(NameId),
+    // no two blocks share a slot
+    fixed_slots: Bool,
+    lexical: LexicalFrame,
   )
 }
 
-type SubtreeFacts {
-  SubtreeFacts(
-    own_eval: Bool,
-    eval_in_subtree: Bool,
-    transitive_free: Set(String),
-  )
-}
-
-type ParentView {
-  ParentView(
-    // bindings of the parent's scopes open at the creation site, innermost first
-    visible: List(Dict(String, Binding)),
-    capture_slots: Dict(String, Int),
-    inherited: NameCaptures,
-    lexical_available: LexicalRefs,
-    lexical_boxed: LexicalRefs,
-  )
-}
-
-type CaptureAnalysis {
-  CaptureAnalysis(
-    own_by_fn: Dict(ScopeId, OwnFacts),
-    subtree_by_fn: Dict(ScopeId, SubtreeFacts),
-    scopes_by_fn: Dict(ScopeId, List(ScopeId)),
-    // see WriteFacts
-    assigned: Dict(ScopeId, Dict(Declared, ScopeId)),
-    try_assigned: Dict(ScopeId, Set(String)),
-    refs_arguments: Set(ScopeId),
-    fn_decls: Set(ScopeId),
-  )
-}
-
-// names captured from the parent; the index in ordered is the capture slot
-type NameCaptures {
-  NameCaptures(
-    ordered: List(NameCapture),
-    consts: Set(String),
-    fn_names: Set(String),
-    lets: Set(String),
-  )
-}
-
-type LexicalLayout {
-  LexicalLayout(
-    lexical: LexicalSlots,
-    lexical_captures: Dict(LexicalRef, Int),
-    lexical_boxed: LexicalRefs,
-    // name captures, lexical captures and owned lexical slots, in that order
-    capture_slot_count: Int,
+type LexicalFrame {
+  LexicalFrame(
+    slots: LexicalSlots,
+    captures: Dict(LexicalRef, Int),
+    boxed: LexicalRefs,
+    // what it can hand to the arrows inside it
     available: LexicalRefs,
-    script_root_owns: Bool,
   )
 }
 
-type CapturePlan {
-  CapturePlan(
-    name_captures: NameCaptures,
-    layout: LexicalLayout,
-    vars_to_box: Set(Declared),
-    fallthrough: GlobalFallthrough,
+// what a scope hands to the scopes inside it
+type View {
+  View(
+    parent: Option(ScopeId),
+    visible: Dict(NameId, Binding),
+    is_strict: Bool,
+    holders: List(Holder),
+    // the first slot that is free, when blocks share slots
+    top: Int,
   )
 }
 
-fn analyze_captures(
-  tree: ScopeTree,
-  builder: ScopeBuilder,
-  box_try_writes box_try_writes: Bool,
-  parent_lexical_boxed parent_lexical_boxed: lexical.LexicalRefs,
-) -> ScopeTree {
-  let reads = resolve_own_reads(tree, builder, builder.raw_refs)
-  let own_by_fn =
-    collect_own_facts(
-      tree,
-      reads.free,
-      builder.own_lexical_refs,
-      root_scope_id,
-      dict.new(),
-    )
-  let scopes_by_fn = scopes_by_function(tree)
-  let subtree_by_fn =
-    collect_subtree_facts(
-      tree,
-      own_by_fn,
-      scopes_by_fn,
-      root_scope_id,
-      dict.new(),
-    )
-  let writes =
-    collect_write_facts(
-      tree,
-      builder,
-      subtree_by_fn,
-      reads.arguments,
-      writes_by_function(tree, builder, builder.assign_refs, fn(ref) {
-        ref.scope
-      }),
-      case box_try_writes {
-        True ->
-          writes_by_function(tree, builder, builder.try_assign_refs, fn(ref) {
-            ref.scope
-          })
-        False -> dict.new()
-      },
-      root_scope_id,
-      WriteFacts(
-        assigned: dict.new(),
-        try_assigned: dict.new(),
-        refs_arguments: set.new(),
-        outward: dict.new(),
+type Laid {
+  Laid(
+    opts: AnalyzeOpts,
+    // about the function we are in: how many slots it has, the functions right
+    // inside it, newest first
+    local_count: Int,
+    inside: List(ScopeId),
+    // what is finished
+    scopes: List(#(ScopeId, Scope)),
+    functions: List(#(ScopeId, FunctionInfo)),
+  )
+}
+
+pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
+  let root_facts = facts_of(root)
+  let assert Settled(kind: root_kind, is_strict:, ..) = root
+  let is_strict = is_strict || opts.strict
+  let parent_declared_kind = case root_kind {
+    Module -> ConstBinding
+    _ -> CaptureBinding
+  }
+  let seeds = {
+    use seeds, name, slot <- dict.fold(opts.parent_names, dict.new())
+    let CaptureSeed(boxed:, once:, declared_kind:, within:) =
+      quick_dict.get(opts.parent_seeds, name)
+      |> result.unwrap(CaptureSeed(True, False, parent_declared_kind, within: 0))
+    dict.insert(
+      seeds,
+      name_id.of(name),
+      Binding(
+        slot:,
+        kind: CaptureBinding,
+        boxed:,
+        once:,
+        declared_kind:,
+        within:,
       ),
     )
-  let analysis =
-    CaptureAnalysis(
-      own_by_fn:,
-      subtree_by_fn:,
-      scopes_by_fn:,
-      assigned: writes.assigned,
-      try_assigned: writes.try_assigned,
-      refs_arguments: writes.refs_arguments,
-      fn_decls: fn_decl_scopes(builder),
-    )
-  let root_parent =
-    ParentView(
-      visible: [],
-      capture_slots: dict.new(),
-      inherited: NameCaptures(
-        ordered: [],
-        consts: set.new(),
-        fn_names: set.new(),
-        lets: set.new(),
-      ),
-      lexical_available: lexical.no_lexical_refs,
-      lexical_boxed: parent_lexical_boxed,
-    )
-  assign_captures(tree, analysis, root_scope_id, root_parent)
-}
-
-fn fn_decl_scopes(builder: ScopeBuilder) -> Set(ScopeId) {
-  use acc, id, raw <- dict.fold(builder.scopes, set.new())
-  case raw.source_tag {
-    FnDeclSource -> set.insert(acc, id)
-    SwitchTestSource | OtherSource -> acc
   }
-}
-
-fn scopes_by_function(tree: ScopeTree) -> Dict(ScopeId, List(ScopeId)) {
-  use d, id, scope <- dict.fold(tree.scopes, dict.new())
-  use prev <- dict.upsert(d, scope.function_scope)
-  [id, ..option.unwrap(prev, [])]
-}
-
-fn fn_member_scopes(
-  scopes_by_fn: Dict(ScopeId, List(ScopeId)),
-  fn_id: ScopeId,
-) -> List(ScopeId) {
-  dict.get(scopes_by_fn, fn_id) |> result.unwrap([])
-}
-
-fn collect_own_facts(
-  tree: ScopeTree,
-  free_by_fn: Dict(ScopeId, Set(String)),
-  own_lexical_refs: Dict(ScopeId, LexicalRefs),
-  fn_id: ScopeId,
-  acc: Dict(ScopeId, OwnFacts),
-) -> Dict(ScopeId, OwnFacts) {
-  let children = child_function_scopes(tree, fn_id)
-  let acc =
-    list.fold(children, acc, fn(acc, child_id) {
-      collect_own_facts(tree, free_by_fn, own_lexical_refs, child_id, acc)
-    })
-  let own_refs =
-    dict.get(own_lexical_refs, fn_id)
-    |> result.unwrap(lexical.no_lexical_refs)
-  let lexical_refs =
-    list.fold(children, own_refs, fn(refs, child_id) {
-      let child_own = own_facts(acc, child_id)
-      case child_own.is_arrow {
-        True -> lexical.refs_or(refs, child_own.lexical_refs)
-        False -> refs
-      }
-    })
-  dict.insert(
-    acc,
-    fn_id,
-    OwnFacts(
-      is_arrow: function_info(tree, fn_id).is_arrow,
-      is_strict: get(tree, fn_id).is_strict,
-      lexical_refs:,
-      free_own: dict.get(free_by_fn, fn_id) |> result.unwrap(set.new()),
-    ),
-  )
-}
-
-fn collect_subtree_facts(
-  tree: ScopeTree,
-  own_by_fn: Dict(ScopeId, OwnFacts),
-  scopes_by_fn: Dict(ScopeId, List(ScopeId)),
-  fn_id: ScopeId,
-  acc: Dict(ScopeId, SubtreeFacts),
-) -> Dict(ScopeId, SubtreeFacts) {
-  let children = child_function_scopes(tree, fn_id)
-  let acc =
-    list.fold(children, acc, fn(acc, child_id) {
-      collect_subtree_facts(tree, own_by_fn, scopes_by_fn, child_id, acc)
-    })
-  let own_scopes =
-    fn_member_scopes(scopes_by_fn, fn_id) |> list.map(get(tree, _))
-  let own_eval = list.any(own_scopes, fn(s) { s.contains_direct_eval })
-  let eval_in_subtree =
-    own_eval
-    || list.any(children, fn(cid) { subtree_facts(acc, cid).eval_in_subtree })
-  // a child's free name declared where the child opens is not free here
-  let free_in_children = {
-    use free, child_id, visible <- fold_child_functions(
-      tree,
-      children,
-      init: set.new(),
-      per_site: fn(_free, child_id) { visible_at_creation(tree, child_id) },
-    )
-    subtree_facts(acc, child_id).transitive_free
-    |> set.filter(fn(name) { option.is_none(visible_binding(visible, name)) })
-    |> set.union(free, _)
-  }
-  let transitive_free =
-    own_facts(own_by_fn, fn_id).free_own
-    |> set.union(free_in_children)
-    |> set.union(fn_with_stack_free(tree, fn_id, own_scopes))
-  dict.insert(
-    acc,
-    fn_id,
-    SubtreeFacts(own_eval:, eval_in_subtree:, transitive_free:),
-  )
-}
-
-// per_site runs once per creation scope and is shared by siblings opened there
-fn fold_child_functions(
-  tree: ScopeTree,
-  children: List(ScopeId),
-  init acc: a,
-  per_site per_site: fn(a, ScopeId) -> v,
-  with step: fn(a, ScopeId, v) -> a,
-) -> a {
-  let #(acc, _memo) = {
-    use #(acc, memo), child_id <- list.fold(children, #(acc, dict.new()))
-    let site = get(tree, child_id).parent
-    let #(value, memo) = case dict.get(memo, site) {
-      Ok(value) -> #(value, memo)
-      Error(Nil) -> {
-        let value = per_site(acc, child_id)
-        #(value, dict.insert(memo, site, value))
-      }
-    }
-    #(step(acc, child_id, value), memo)
-  }
-  acc
-}
-
-fn assign_captures(
-  tree: ScopeTree,
-  analysis: CaptureAnalysis,
-  fn_id: ScopeId,
-  parent: ParentView,
-) -> ScopeTree {
-  let plan = plan_captures(tree, analysis, fn_id, parent)
-  let tree = write_captures(tree, analysis, fn_id, parent, plan)
-  let children = child_function_scopes(tree, fn_id)
-  use <- bool.guard(children == [], tree)
-  let capture_slots =
-    list.index_map(plan.name_captures.ordered, fn(c, i) { #(c.name, i) })
-    |> dict.from_list
-  use tree, child_id, view <- fold_child_functions(
-    tree,
-    children,
-    init: tree,
-    per_site: fn(tree, child_id) {
-      ParentView(
-        visible: visible_at_creation(tree, child_id),
-        capture_slots:,
-        inherited: plan.name_captures,
-        lexical_available: plan.layout.available,
-        lexical_boxed: plan.layout.lexical_boxed,
-      )
-    },
-  )
-  assign_captures(tree, analysis, child_id, view)
-}
-
-fn plan_captures(
-  tree: ScopeTree,
-  analysis: CaptureAnalysis,
-  fn_id: ScopeId,
-  parent: ParentView,
-) -> CapturePlan {
-  let own = own_facts(analysis.own_by_fn, fn_id)
-  let subtree = subtree_facts(analysis.subtree_by_fn, fn_id)
-  let name_captures = derive_name_captures(subtree, parent)
-  let layout =
-    derive_lexical_layout(
-      tree,
-      analysis,
-      fn_id,
-      parent,
-      list.length(name_captures.ordered),
-    )
-  let vars_to_box = derive_vars_to_box(tree, analysis, fn_id)
-  let fallthrough =
-    derive_fallthrough(
-      fn_id == root_scope_id,
-      function_info(tree, fn_id).fallthrough,
-      subtree,
-      own,
-    )
-  CapturePlan(name_captures:, layout:, vars_to_box:, fallthrough:)
-}
-
-fn write_captures(
-  tree: ScopeTree,
-  analysis: CaptureAnalysis,
-  fn_id: ScopeId,
-  parent: ParentView,
-  plan: CapturePlan,
-) -> ScopeTree {
-  let CapturePlan(name_captures:, layout:, vars_to_box:, fallthrough:) = plan
-  let subtree = subtree_facts(analysis.subtree_by_fn, fn_id)
-  let own_scope_ids = fn_member_scopes(analysis.scopes_by_fn, fn_id)
-  let tree = case fn_id == root_scope_id || layout.capture_slot_count == 0 {
-    True -> tree
+  let base = dict.size(opts.parent_names) + dict.size(opts.lexical_captures)
+  // owner iff base == 0, not merely empty lexical_captures
+  let owns_lexical =
+    opts.root_may_own_lexical && root_kind == Script && base == 0
+  let lexical = case owns_lexical {
+    True -> own_lexical(base, root_facts)
     False ->
-      insert_captures(
-        tree,
-        fn_id,
-        own_scope_ids,
-        layout.capture_slot_count,
-        name_captures,
+      captured_lexical(
+        opts.lexical_captures,
+        root_facts.eval_inside,
+        opts.lexical_captures_boxed,
+      )
+  }
+  let frame =
+    Frame(
+      fn_id: root_scope_id,
+      facts: root_facts,
+      is_strict:,
+      forced: set.fold(
+        opts.linker_seeded_exports,
+        forced_names(opts, root_facts),
+        fn(forced, name) { set.insert(forced, name_id.of(name)) },
+      ),
+      fixed_slots: !opts.share_sibling_slots,
+      lexical:,
+    )
+  // the vars of a sloppy direct eval are those of its caller, when it has them
+  let shares_vars = root_kind != Script || !opts.strict
+  let is_local = fn(name, kind) {
+    root_binding_is_local(root_kind, opts, kind)
+    && case root_kind, kind {
+      Script, LetBinding | Script, ConstBinding -> True
+      _, _ -> !shares_vars || !quick_dict.has_key(seeds, name)
+    }
+  }
+  let laid =
+    Laid(
+      opts:,
+      local_count: base
+        + case owns_lexical {
+        True -> lexical.owned_lexical_slot_count
+        False -> 0
+      },
+      inside: [],
+      scopes: [],
+      functions: [],
+    )
+  let twins =
+    list.filter(root_facts.twins, fn(twin) {
+      root_binding_is_local(root_kind, opts, VarBinding)
+      && !quick_dict.has_key(seeds, twin.name)
+    })
+  let laid =
+    lay_out_top(
+      laid,
+      frame,
+      root,
+      seeds,
+      twins,
+      is_local,
+      parent: None,
+      holders: opts.holders,
+    )
+  let info =
+    FunctionInfo(
+      local_count: laid.local_count,
+      lexical: lexical.slots,
+      lexical_boxed: lexical.boxed,
+      captures: [],
+      lexical_captures: lexical.captures,
+      vars_go_to: opts.vars_go_to,
+      contains_direct_eval: root_facts.own_eval,
+      eval_in_subtree: root_facts.eval_inside,
+      reads_home_object: reads_home_object(root_facts),
+      annexb_candidates: list.map(root_facts.hoisted, name_id.text),
+      is_strict: frame.is_strict,
+      functions: list.reverse(laid.inside),
+      waiting: None,
+      text: no_span,
+    )
+  ScopeTree(
+    scopes: dict.from_list(laid.scopes),
+    functions: dict.from_list([#(root_scope_id, info), ..laid.functions]),
+    top_lex: opts.top_lex,
+    linker_seeded_exports: opts.linker_seeded_exports,
+  )
+}
+
+// sloppy script root vars and repl lexicals get no local slot
+fn root_binding_is_local(
+  scope_kind: scope.ScopeKind,
+  opts: AnalyzeOpts,
+  kind: BindingKind,
+) -> Bool {
+  case scope_kind, kind {
+    Script, VarBinding -> opts.strict || opts.module_slot_globals
+    Script, LetBinding | Script, ConstBinding -> opts.top_lex == LocalLexical
+    _, _ -> True
+  }
+}
+
+fn forced_names(opts: AnalyzeOpts, facts: Facts) -> Set(NameId) {
+  case opts.box_try_writes {
+    True -> set.from_list(facts.guarded)
+    False -> set.new()
+  }
+}
+
+// non-arrow functions and a plain script root own all four slots
+fn own_lexical(base: Int, facts: Facts) -> LexicalFrame {
+  LexicalFrame(
+    slots: lexical.OwnedLexicalSlots(base:),
+    captures: dict.new(),
+    // eval boxes all; derived ctor this boxed if an arrow reads it
+    boxed: case facts.eval_inside {
+      True -> lexical.every_lexical_ref
+      False ->
+        lexical.LexicalRefs(
+          ..lexical.no_lexical_refs,
+          this: facts.is_derived_constructor && facts.lends_this,
+        )
+    },
+    available: lexical.every_lexical_ref,
+  )
+}
+
+fn captured_lexical(
+  captures: Dict(LexicalRef, Int),
+  eval_inside: Bool,
+  parent_boxed: LexicalRefs,
+) -> LexicalFrame {
+  let captured = fn(ref) { quick_dict.get(captures, ref) |> option.from_result }
+  let available = lexical.refs_present(captures)
+  LexicalFrame(
+    slots: lexical.captured_slots(
+      this: captured(ThisRef),
+      active_func: captured(ActiveFuncRef),
+      home_object: captured(HomeObjectRef),
+      new_target: captured(NewTargetRef),
+    ),
+    captures:,
+    boxed: case eval_inside {
+      True -> lexical.every_lexical_ref
+      False -> lexical.refs_and(available, parent_boxed)
+    },
+    available:,
+  )
+}
+
+// one slot for each lexical ref that an arrow needs and its parent can serve
+fn arrow_lexical(
+  base: Int,
+  refs: LexicalRefs,
+  eval_inside: Bool,
+  parent: LexicalFrame,
+) -> LexicalFrame {
+  let captures = {
+    use ref <- lexical.number_refs(from: base)
+    { eval_inside || lexical.refs_get(refs, ref) }
+    && lexical.refs_get(parent.available, ref)
+  }
+  captured_lexical(captures, eval_inside, parent.boxed)
+}
+
+fn lay_out_function(
+  laid: Laid,
+  function: Settled,
+  view: View,
+  parent: LexicalFrame,
+) -> Laid {
+  case function {
+    Settled(id:, is_strict:, ..) ->
+      lay_out_whole(
+        laid,
+        function,
+        id,
+        is_strict || view.is_strict,
+        view,
         parent,
       )
-  }
-  let tree = apply_boxing(tree, own_scope_ids, vars_to_box)
-  use info <- update_function_info(tree, fn_id)
-  // an owning script root keeps the lexical finalize seeded
-  let lexical = case layout.script_root_owns {
-    True -> info.lexical
-    False -> layout.lexical
-  }
-  FunctionInfo(
-    ..info,
-    captures: name_captures.ordered,
-    lexical:,
-    lexical_captures: layout.lexical_captures,
-    lexical_boxed: layout.lexical_boxed,
-    fallthrough:,
-    contains_direct_eval: subtree.own_eval,
-    eval_in_subtree: subtree.eval_in_subtree,
-    free: subtree.transitive_free,
-  )
-}
-
-fn derive_name_captures(
-  subtree: SubtreeFacts,
-  parent: ParentView,
-) -> NameCaptures {
-  let slots = case subtree.eval_in_subtree {
-    True -> {
-      use name <- list.map(set.to_list(parent_names(parent)))
-      let assert Some(slot) = parent_slot(parent, name)
-        as "scope_analysis.captures: captured name absent from parent view"
-      #(name, slot)
-    }
-    False -> {
-      use slots, name <- set.fold(subtree.transitive_free, [])
-      case parent_slot(parent, name) {
-        Some(slot) -> [#(name, slot), ..slots]
-        None -> slots
+    SettledLeft(id:, is_strict:, is_arrow:, lexical_refs:, free:, packed_at:) -> {
+      let seeds = {
+        use name <- list.map(free)
+        quick_dict.get(view.visible, name) |> option.from_result
       }
-    }
-  }
-  let ordered =
-    list.sort(slots, fn(a, b) { string.compare(a.0, b.0) })
-    |> list.map(fn(slot) { NameCapture(name: slot.0, parent_slot: slot.1) })
-  // by declared kind, not kind, so a captured const stays const
-  let none = set.new()
-  let #(consts, fn_names, lets) = {
-    use #(consts, fn_names, lets) as kinds, #(name, _slot) <- list.fold(
-      slots,
-      #(none, none, none),
-    )
-    case parent_declared_kind(parent, name) {
-      ConstBinding -> #(set.insert(consts, name), fn_names, lets)
-      FnNameBinding -> #(consts, set.insert(fn_names, name), lets)
-      LetBinding -> #(consts, fn_names, set.insert(lets, name))
-      VarBinding | ParamBinding | CaptureBinding -> kinds
-    }
-  }
-  NameCaptures(ordered:, consts:, fn_names:, lets:)
-}
-
-fn visible_binding(
-  visible: List(Dict(String, Binding)),
-  name: String,
-) -> Option(Binding) {
-  case visible {
-    [] -> None
-    [bindings, ..outer] ->
-      case dict.get(bindings, name) {
-        Ok(b) -> Some(b)
-        Error(Nil) -> visible_binding(outer, name)
-      }
-  }
-}
-
-fn parent_slot(parent: ParentView, name: String) -> Option(Int) {
-  case visible_binding(parent.visible, name) {
-    Some(b) -> Some(b.slot)
-    None -> dict.get(parent.capture_slots, name) |> option.from_result
-  }
-}
-
-fn parent_declared_kind(parent: ParentView, name: String) -> BindingKind {
-  case visible_binding(parent.visible, name) {
-    Some(b) -> b.declared_kind
-    None -> captured_declared_kind(parent.inherited, name)
-  }
-}
-
-fn parent_boxes(parent: ParentView, name: String) -> Bool {
-  visible_binding(parent.visible, name)
-  |> option.map(fn(b) { b.boxed })
-  |> option.unwrap(False)
-}
-
-fn parent_names(parent: ParentView) -> Set(String) {
-  use names, bindings <- list.fold(
-    parent.visible,
-    set.from_list(dict.keys(parent.capture_slots)),
-  )
-  dict.fold(bindings, names, fn(names, name, _b) { set.insert(names, name) })
-}
-
-fn derive_lexical_layout(
-  tree: ScopeTree,
-  analysis: CaptureAnalysis,
-  fn_id: ScopeId,
-  parent: ParentView,
-  name_capture_count: Int,
-) -> LexicalLayout {
-  let own = own_facts(analysis.own_by_fn, fn_id)
-  let subtree = subtree_facts(analysis.subtree_by_fn, fn_id)
-  let is_root = fn_id == root_scope_id
-  let kind = get(tree, fn_id).kind
-  let seeded = function_info(tree, fn_id)
-  let seeded_root_owns_lexical = case seeded.lexical {
-    lexical.OwnedLexicalSlots(_) -> True
-    lexical.TrimmedLexicalSlots(..)
-    | lexical.CapturedLexicalSlots(..)
-    | lexical.NoLexicalSlots -> False
-  }
-  let script_root_owns = is_root && kind == Script && seeded_root_owns_lexical
-  let #(lexical_captures, available) = case is_root, own.is_arrow {
-    True, _ -> {
-      let seeded_captures = seeded.lexical_captures
-      let available = case script_root_owns {
-        True -> lexical.every_lexical_ref
-        False -> lexical.refs_present(seeded_captures)
-      }
-      #(seeded_captures, available)
-    }
-    False, False -> #(dict.new(), lexical.every_lexical_ref)
-    False, True -> {
-      // one slot per lexical ref this arrow needs and the parent can serve
-      let slot_by_ref = {
-        use ref <- lexical.number_refs(from: name_capture_count)
-        let needed =
-          subtree.eval_in_subtree || lexical.refs_get(own.lexical_refs, ref)
-        needed && lexical.refs_get(parent.lexical_available, ref)
-      }
-      #(slot_by_ref, lexical.refs_present(slot_by_ref))
-    }
-  }
-
-  // non-arrow functions and a plain script root own all four slots
-  let lexical_base = name_capture_count + dict.size(lexical_captures)
-  let owns_lexical = case kind {
-    Function -> !own.is_arrow
-    ClassStaticBlock -> True
-    Script -> script_root_owns
-    Module | Block | Catch | With(_) | ClassBody -> False
-  }
-  let #(slots, own_lexical_count) = case owns_lexical {
-    False -> {
-      let captured = fn(ref) {
-        dict.get(lexical_captures, ref) |> option.from_result
-      }
-      #(
-        lexical.captured_slots(
-          this: captured(ThisRef),
-          active_func: captured(ActiveFuncRef),
-          home_object: captured(HomeObjectRef),
-          new_target: captured(NewTargetRef),
-        ),
-        0,
-      )
-    }
-    True -> #(
-      lexical.OwnedLexicalSlots(base: lexical_base),
-      lexical.owned_lexical_slot_count,
-    )
-  }
-
-  // eval boxes all; derived ctor this boxed if an arrow reads it
-  let lexical_boxed = case owns_lexical, subtree.eval_in_subtree {
-    _, True -> lexical.every_lexical_ref
-    True, False -> {
-      let this_captured =
-        seeded.is_derived_constructor
-        && list.any(child_function_scopes(tree, fn_id), fn(child_id) {
-          let child_own = own_facts(analysis.own_by_fn, child_id)
-          child_own.is_arrow && child_own.lexical_refs.this
+      let captures =
+        list.zip(free, seeds)
+        |> list.filter_map(fn(used) {
+          use held <- result.map(option.to_result(used.1, Nil))
+          NameCapture(name: used.0, parent_slot: held.slot)
         })
-      lexical.LexicalRefs(..lexical.no_lexical_refs, this: this_captured)
-    }
-    False, False ->
-      lexical.refs_and(
-        lexical.refs_present(lexical_captures),
-        parent.lexical_boxed,
-      )
-  }
-
-  LexicalLayout(
-    lexical: slots,
-    lexical_captures:,
-    lexical_boxed:,
-    capture_slot_count: lexical_base + own_lexical_count,
-    available:,
-    script_root_owns:,
-  )
-}
-
-fn derive_vars_to_box(
-  tree: ScopeTree,
-  analysis: CaptureAnalysis,
-  fn_id: ScopeId,
-) -> Set(Declared) {
-  let subtree = subtree_facts(analysis.subtree_by_fn, fn_id)
-  let children = child_function_scopes(tree, fn_id)
-  let declared = fn(keep: fn(String) -> Bool) {
-    use found, scope_id <- list.fold(
-      fn_member_scopes(analysis.scopes_by_fn, fn_id),
-      set.new(),
-    )
-    use found, name, _ <- dict.fold(get(tree, scope_id).bindings, found)
-    use <- bool.guard(!keep(name), found)
-    set.insert(found, #(scope_id, name))
-  }
-  use <- bool.lazy_guard(subtree.eval_in_subtree, fn() {
-    declared(fn(_) { True })
-  })
-  let forced =
-    case fn_id == root_scope_id {
-      True -> tree.linker_seeded_exports
-      False -> set.new()
-    }
-    |> set.union(
-      dict.get(analysis.try_assigned, fn_id) |> result.unwrap(set.new()),
-    )
-  let forced = case set.is_empty(forced) {
-    True -> set.new()
-    False -> declared(set.contains(forced, _))
-  }
-  use boxed, at, capture <- dict.fold(
-    captured_names(tree, analysis, fn_id, children),
-    forced,
-  )
-  case capture_can_copy(tree, analysis, fn_id, at, capture) {
-    True -> boxed
-    False -> set.insert(boxed, at)
-  }
-}
-
-// how the functions inside a function capture one of its names
-type Capture {
-  Capture(
-    // the first of them in the order of the text
-    first: ScopeId,
-    // one of them is a declaration, made when its scope is entered
-    hoisted: Bool,
-  )
-}
-
-fn captured_names(
-  tree: ScopeTree,
-  analysis: CaptureAnalysis,
-  fn_id: ScopeId,
-  children: List(ScopeId),
-) -> Dict(Declared, Capture) {
-  use found, child_id <- list.fold(children, dict.new())
-  let free = subtree_facts(analysis.subtree_by_fn, child_id).transitive_free
-  let hoisted = set.contains(analysis.fn_decls, child_id)
-  case get(tree, child_id).parent {
-    None -> found
-    Some(site) -> {
-      use found, name <- set.fold(free, found)
-      case declared_within(tree, site, name, fn_id) {
-        None -> found
-        Some(scope) -> {
-          use prev <- dict.upsert(found, #(scope.id, name))
-          case prev {
-            None -> Capture(first: child_id, hoisted:)
-            Some(Capture(first:, hoisted: before)) ->
-              Capture(
-                first: int.min(first, child_id),
-                hoisted: before || hoisted,
-              )
-          }
-        }
-      }
-    }
-  }
-}
-
-// A closure may hold the value of a name, and not the variable, when nothing
-// writes the name once the closure exists. What this can't tell is boxed.
-fn capture_can_copy(
-  tree: ScopeTree,
-  analysis: CaptureAnalysis,
-  fn_id: ScopeId,
-  at: Declared,
-  capture: Capture,
-) -> Bool {
-  let #(scope_id, name) = at
-  let last_write =
-    dict.get(analysis.assigned, fn_id)
-    |> result.try(dict.get(_, at))
-    |> option.from_result
-  // a name with no write on record may have one that the parser didn't see
-  let settled = case last_write {
-    Some(last_write) -> !capture.hoisted && capture.first >= last_write
-    None -> False
-  }
-  case dict.get(get(tree, scope_id).bindings, name) {
-    Ok(Binding(kind: ParamBinding, ..)) -> {
-      // sloppy code that uses arguments can write a parameter through it
-      let is_strict = own_facts(analysis.own_by_fn, fn_id).is_strict
-      { is_strict || !set.contains(analysis.refs_arguments, fn_id) }
-      && { last_write == None || settled }
-    }
-    Ok(Binding(kind: FnNameBinding, ..)) -> last_write == None
-    Ok(Binding(kind: ConstBinding, ..)) | Ok(Binding(kind: LetBinding, ..)) ->
-      settled
-    // annex B §B.3.2: a function in a block is copied out to its var
-    Ok(Binding(kind: VarBinding, ..)) ->
-      settled
-      && !list.contains(function_info(tree, fn_id).annexb_candidates, name)
-    Ok(Binding(kind: CaptureBinding, ..)) | Error(Nil) -> False
-  }
-}
-
-fn derive_fallthrough(
-  is_root: Bool,
-  seeded: GlobalFallthrough,
-  subtree: SubtreeFacts,
-  own: OwnFacts,
-) -> GlobalFallthrough {
-  use <- bool.guard(is_root, seeded)
-  case subtree.eval_in_subtree && !own.is_strict {
-    True -> ToEvalEnv
-    False -> ToGlobal
-  }
-}
-
-fn insert_captures(
-  tree: ScopeTree,
-  fn_id: ScopeId,
-  own_scope_ids: List(ScopeId),
-  capture_slot_count: Int,
-  name_captures: NameCaptures,
-  parent: ParentView,
-) -> ScopeTree {
-  let scopes =
-    list.fold(own_scope_ids, tree.scopes, fn(scopes, sid) {
-      let scope = scopes_get_or_panic(scopes, sid)
-      let bindings =
-        dict.map_values(scope.bindings, fn(_name, b) {
-          Binding(..b, slot: b.slot + capture_slot_count)
+        |> list.append({
+          use holder <- list.map(view.holders)
+          let held = see_holder(view, holder)
+          NameCapture(name: holder.variable, parent_slot: held.slot)
         })
-      dict.insert(scopes, sid, Scope(..scope, bindings:))
-    })
-  // an own binding shadows a capture; counts the var-boundary body block too
-  let scope_bindings = fn(sid) { scopes_get_or_panic(scopes, sid).bindings }
-  let root_bindings = scope_bindings(fn_id)
-  let root_shadowed = fn(name) { dict.has_key(root_bindings, name) }
-  let var_boundary_bindings =
-    own_scope_ids
-    |> list.filter(fn(sid) { scopes_get_or_panic(scopes, sid).is_var_boundary })
-    |> list.map(scope_bindings)
-  let names_shadowed = fn(name) {
-    root_shadowed(name)
-    || list.any(var_boundary_bindings, dict.has_key(_, name))
-  }
-  let root = scopes_get_or_panic(scopes, fn_id)
-  let scopes = {
-    let bindings = {
-      use bs, NameCapture(name:, ..), i <- list.index_fold(
-        name_captures.ordered,
-        root.bindings,
-      )
-      use <- bool.guard(root_shadowed(name), bs)
-      dict.insert(
-        bs,
-        name,
-        Binding(
-          slot: i,
-          kind: CaptureBinding,
-          boxed: parent_boxes(parent, name),
-          declared_kind: captured_declared_kind(name_captures, name),
-        ),
-      )
+      let base = list.length(captures)
+      let lexical = case is_arrow {
+        True -> arrow_lexical(base, lexical_refs, False, parent)
+        False ->
+          LexicalFrame(
+            slots: lexical.OwnedLexicalSlots(base:),
+            captures: dict.new(),
+            boxed: lexical.no_lexical_refs,
+            available: lexical.every_lexical_ref,
+          )
+      }
+      let info =
+        FunctionInfo(
+          local_count: 0,
+          lexical: lexical.slots,
+          lexical_boxed: lexical.boxed,
+          captures:,
+          lexical_captures: lexical.captures,
+          vars_go_to: ToGlobal,
+          contains_direct_eval: False,
+          eval_in_subtree: False,
+          reads_home_object: lexical_refs.home_object,
+          annexb_candidates: [],
+          is_strict: is_strict || view.is_strict,
+          functions: [],
+          waiting: Some(Waiting(
+            at: packed_at,
+            free: list.map(seeds, option.map(_, seed_of)),
+            holders: list.length(view.holders),
+          )),
+          // the packed syntax says where
+          text: no_span,
+        )
+      Laid(..laid, inside: [id, ..laid.inside], functions: [
+        #(id, info),
+        ..laid.functions
+      ])
     }
-    dict.insert(scopes, fn_id, Scope(..root, bindings:))
   }
-  let info = function_info(tree, fn_id)
-  let slot_by_name = {
-    let shifted =
-      dict.map_values(info.slot_by_name, fn(_n, slot) {
-        slot + capture_slot_count
-      })
-    use d, NameCapture(name:, ..), i <- list.index_fold(
-      name_captures.ordered,
-      shifted,
-    )
-    use <- bool.guard(names_shadowed(name), d)
-    dict.insert(d, name, i)
+}
+
+fn reads_home_object(facts: Facts) -> Bool {
+  facts.eval_inside || facts.lexical_refs.home_object
+}
+
+fn seed_of(held: Binding) -> scope.CaptureSeed {
+  CaptureSeed(
+    boxed: held.boxed,
+    once: held.once,
+    declared_kind: scope.captured_kind(held.declared_kind),
+    within: held.within,
+  )
+}
+
+fn see_holder(view: View, holder: Holder) -> Binding {
+  let assert Ok(held) = quick_dict.get(view.visible, holder.variable)
+    as "scope_analysis: a holder that the code in it doesn't see"
+  held
+}
+
+fn lay_out_whole(
+  laid: Laid,
+  function: Settled,
+  id: ScopeId,
+  is_strict: Bool,
+  view: View,
+  parent: LexicalFrame,
+) -> Laid {
+  let facts = facts_of(function)
+  // what it uses is known without the holders around it, which come last
+  let names = case facts.eval_inside {
+    True -> dict.keys(view.visible) |> name_id.sorted
+    False ->
+      list.filter(facts.free, quick_dict.has_key(view.visible, _))
+      |> list.append(list.map(view.holders, fn(holder) { holder.variable }))
   }
-  let functions =
-    dict.insert(
-      tree.functions,
-      fn_id,
-      FunctionInfo(
-        ..info,
-        local_count: info.local_count + capture_slot_count,
-        slot_by_name:,
+  let captured = {
+    use name, slot <- list.index_map(names)
+    let assert Ok(held) = quick_dict.get(view.visible, name)
+    let CaptureSeed(boxed:, once:, declared_kind:, within:) = seed_of(held)
+    #(
+      NameCapture(name:, parent_slot: held.slot),
+      Binding(
+        slot:,
+        kind: CaptureBinding,
+        boxed:,
+        once:,
+        declared_kind:,
+        within:,
       ),
     )
-  ScopeTree(..tree, scopes:, functions:)
-}
-
-fn captured_declared_kind(
-  name_captures: NameCaptures,
-  name: String,
-) -> BindingKind {
-  use <- bool.guard(set.contains(name_captures.consts, name), ConstBinding)
-  use <- bool.guard(set.contains(name_captures.fn_names, name), FnNameBinding)
-  case set.contains(name_captures.lets, name) {
-    True -> LetBinding
-    False -> CaptureBinding
   }
-}
-
-fn apply_boxing(
-  tree: ScopeTree,
-  own_scope_ids: List(ScopeId),
-  vars_to_box: Set(Declared),
-) -> ScopeTree {
-  use <- bool.guard(set.is_empty(vars_to_box), tree)
-  let scopes =
-    list.fold(own_scope_ids, tree.scopes, fn(scopes, sid) {
-      let scope = scopes_get_or_panic(scopes, sid)
-      let bindings =
-        dict.map_values(scope.bindings, fn(name, b) {
-          // a captured name stays held the way it arrived
-          case
-            b.kind != CaptureBinding && set.contains(vars_to_box, #(sid, name))
-          {
-            True -> Binding(..b, boxed: True)
-            False -> b
-          }
-        })
-      dict.insert(scopes, sid, Scope(..scope, bindings:))
-    })
-  ScopeTree(..tree, scopes:)
-}
-
-fn scopes_get_or_panic(scopes: Dict(ScopeId, Scope), sid: ScopeId) -> Scope {
-  let assert Ok(scope) = dict.get(scopes, sid)
-    as "scope_analysis.scopes_get_or_panic: unknown ScopeId"
-  scope
-}
-
-fn update_function_info(
-  tree: ScopeTree,
-  fn_id: ScopeId,
-  f: fn(FunctionInfo) -> FunctionInfo,
-) -> ScopeTree {
-  let info = function_info(tree, fn_id)
-  ScopeTree(..tree, functions: dict.insert(tree.functions, fn_id, f(info)))
-}
-
-fn own_facts(own_by_fn: Dict(ScopeId, OwnFacts), fn_id: ScopeId) -> OwnFacts {
-  let assert Ok(own) = dict.get(own_by_fn, fn_id)
-    as "scope_analysis.analyze_captures: no OwnFacts for function scope"
-  own
-}
-
-fn subtree_facts(
-  subtree_by_fn: Dict(ScopeId, SubtreeFacts),
-  fn_id: ScopeId,
-) -> SubtreeFacts {
-  let assert Ok(facts) = dict.get(subtree_by_fn, fn_id)
-    as "scope_analysis.analyze_captures: no SubtreeFacts for function scope"
-  facts
-}
-
-fn declared_in(scopes: List(Scope)) -> Set(String) {
-  use s, scope <- list.fold(scopes, set.new())
-  dict.fold(scope.bindings, s, fn(s, name, _b) { set.insert(s, name) })
-}
-
-fn fn_with_stack_free(
-  tree: ScopeTree,
-  fn_id: ScopeId,
-  own_scopes: List(Scope),
-) -> Set(String) {
-  let withs =
-    scope.fold_enclosing_withs(
-      tree,
-      get(tree, fn_id).parent,
-      set.new(),
-      set.insert,
+  let base = list.length(captured)
+  let lexical = case facts.is_arrow {
+    False -> own_lexical(base, facts)
+    True -> arrow_lexical(base, facts.lexical_refs, facts.eval_inside, parent)
+  }
+  let frame =
+    Frame(
+      fn_id: id,
+      facts:,
+      is_strict:,
+      forced: forced_names(laid.opts, facts),
+      fixed_slots: !laid.opts.share_sibling_slots,
+      lexical:,
     )
-  use <- bool.guard(set.is_empty(withs), withs)
-  set.difference(withs, declared_in(own_scopes))
+  let inner =
+    lay_out_top(
+      Laid(
+        ..laid,
+        local_count: base
+          + case facts.is_arrow {
+            False -> lexical.owned_lexical_slot_count
+            True -> dict.size(lexical.captures)
+          },
+        inside: [],
+      ),
+      frame,
+      function,
+      list.map(captured, fn(capture) { #({ capture.0 }.name, capture.1) })
+        |> dict.from_list,
+      facts.twins,
+      // a name that only its stack traces show needs no slot
+      fn(_name, kind) {
+        kind != FnNameBinding || facts.eval_inside || facts.uses_own_name
+      },
+      parent: view.parent,
+      holders: view.holders,
+    )
+  let info =
+    FunctionInfo(
+      local_count: inner.local_count,
+      lexical: lexical.slots,
+      lexical_boxed: lexical.boxed,
+      captures: list.map(captured, fn(capture) { capture.0 }),
+      lexical_captures: lexical.captures,
+      vars_go_to: ToGlobal,
+      contains_direct_eval: facts.own_eval,
+      eval_in_subtree: facts.eval_inside,
+      reads_home_object: reads_home_object(facts),
+      annexb_candidates: list.map(facts.hoisted, name_id.text),
+      is_strict:,
+      functions: list.reverse(inner.inside),
+      waiting: None,
+      text: facts.text,
+    )
+  Laid(
+    ..inner,
+    local_count: laid.local_count,
+    inside: [id, ..laid.inside],
+    functions: [#(id, info), ..inner.functions],
+  )
 }
 
-fn visible_at_creation(
-  tree: ScopeTree,
-  child_fn_id: ScopeId,
-) -> List(Dict(String, Binding)) {
-  case get(tree, child_fn_id).parent {
-    None -> []
-    Some(parent_id) ->
-      collect_visible(tree, parent_id, get(tree, parent_id).function_scope)
+// lays out the scope at the top of a function and everything inside it
+fn lay_out_top(
+  laid: Laid,
+  frame: Frame,
+  top: Settled,
+  // what its code finds that it does not declare itself
+  outer: Dict(NameId, Binding),
+  twins: List(Held),
+  is_local: fn(NameId, BindingKind) -> Bool,
+  parent parent: Option(ScopeId),
+  // those around it
+  holders holders: List(Holder),
+) -> Laid {
+  let assert Settled(inside:, ..) = top
+  let holders = holders_in(frame, top, holders)
+  let within = list.length(holders)
+  let #(declares, after) =
+    declared(frame, top)
+    |> place(frame, laid.local_count, [], _, within, is_local)
+  // the Annex B vars come last, past the slots of every block
+  let used = case twins {
+    [] -> after
+    _ ->
+      list.fold(inside, after, fn(used, child) {
+        slots_used(frame, child, after, used)
+      })
+  }
+  let twins =
+    list.index_map(list.reverse(twins), fn(twin, i) {
+      declaration(frame, twin, used + i, within)
+    })
+  let laid = Laid(..laid, local_count: after)
+  let declares = list.append(declares, twins)
+  let laid =
+    lay_out_scope(
+      laid,
+      frame,
+      top,
+      declares,
+      View(
+        parent:,
+        visible: see(outer, declares),
+        is_strict: frame.is_strict,
+        holders:,
+        top: after,
+      ),
+    )
+  Laid(..laid, local_count: laid.local_count + list.length(twins))
+}
+
+fn see(
+  outer: Dict(NameId, Binding),
+  declares: List(Declaration),
+) -> Dict(NameId, Binding) {
+  use visible, Declaration(name:, binding:, ..) <- list.fold(declares, outer)
+  dict.insert(visible, name, binding)
+}
+
+// how many slots a function has used once it has been through this child
+fn slots_used(frame: Frame, child: Settled, top: Int, used: Int) -> Int {
+  case child {
+    Settled(function: None, inside:, ..) -> {
+      let from = case frame.fixed_slots {
+        True -> used
+        False -> top
+      }
+      let top = from + list.length(declared(frame, child))
+      use used, child <- list.fold(inside, int.max(used, top))
+      slots_used(frame, child, top, used)
+    }
+    Settled(function: Some(_), ..) | SettledLeft(..) -> used
   }
 }
 
-fn collect_visible(
-  tree: ScopeTree,
-  scope_id: ScopeId,
-  stop_at_fn: ScopeId,
-) -> List(Dict(String, Binding)) {
-  let scope = get(tree, scope_id)
-  let outer = case scope_id == stop_at_fn, scope.parent {
-    True, _ | False, None -> []
-    False, Some(p) ->
-      case get(tree, p).function_scope == stop_at_fn {
-        True -> collect_visible(tree, p, stop_at_fn)
-        False -> []
+// §19.2.1.3 what a sloppy direct eval declares goes around what the function
+// declares itself. Evals in parameters have a place of their own (§10.2.11)
+fn holds_eval_vars(frame: Frame, settled: Settled) -> Bool {
+  case settled {
+    Settled(kind:, is_var_boundary:, ..) ->
+      frame.facts.own_eval
+      && !frame.is_strict
+      && { kind == Function || is_var_boundary }
+    SettledLeft(..) -> False
+  }
+}
+
+fn eval_vars(id: ScopeId) -> NameId {
+  name_id.of(scope.eval_vars_name(id))
+}
+
+// the holders that code right in the scope has around it
+fn holders_in(
+  frame: Frame,
+  settled: Settled,
+  around: List(Holder),
+) -> List(Holder) {
+  case settled, holds_eval_vars(frame, settled) {
+    _, True -> [
+      Holder(variable: eval_vars(settled.id), of_with: False),
+      ..around
+    ]
+    Settled(kind: With(holder:), ..), False -> [
+      Holder(variable: name_id.of(holder), of_with: True),
+      ..around
+    ]
+    _, False -> around
+  }
+}
+
+// what a scope declares, along with what it needs for evals
+fn declared(frame: Frame, settled: Settled) -> List(Held) {
+  let assert Settled(id:, declares:, ..) = settled
+    as "scope_analysis: a waiting function declares nothing here"
+  case holds_eval_vars(frame, settled) {
+    True ->
+      list.append(declares, [
+        Held(
+          name: eval_vars(id),
+          kind: VarBinding,
+          boxed: True,
+          once: False,
+          declared_before_use: False,
+        ),
+      ])
+    False -> declares
+  }
+}
+
+// gives the names a scope declares slots from `slot` on
+fn place(
+  frame: Frame,
+  slot: Int,
+  placed: List(Declaration),
+  declares: List(Held),
+  within: Int,
+  is_local: fn(NameId, BindingKind) -> Bool,
+) -> #(List(Declaration), Int) {
+  case declares {
+    [] -> #(list.reverse(placed), slot)
+    [held, ..declares] ->
+      case is_local(held.name, held.kind) {
+        False -> place(frame, slot, placed, declares, within, is_local)
+        True -> {
+          let placed = [declaration(frame, held, slot, within), ..placed]
+          place(frame, slot + 1, placed, declares, within, is_local)
+        }
       }
   }
-  [scope.bindings, ..outer]
+}
+
+fn declaration(
+  frame: Frame,
+  held: Held,
+  slot: Int,
+  within: Int,
+) -> Declaration {
+  let Held(name:, kind:, boxed:, once:, declared_before_use:) = held
+  let boxed =
+    boxed || frame.facts.eval_inside || set.contains(frame.forced, name)
+  Declaration(
+    name:,
+    binding: Binding(
+      slot:,
+      kind:,
+      boxed:,
+      once:,
+      declared_kind: kind,
+      within: case kind {
+        // the name a function expression has inside is around its evals' vars
+        FnNameBinding if frame.facts.own_eval && !frame.is_strict -> within - 1
+        _ -> within
+      },
+    ),
+    declared_before_use:,
+  )
+}
+
+// records a scope whose names have their slots, and goes into it. The view is
+// what its own code sees, with the scope around it as the parent
+fn lay_out_scope(
+  laid: Laid,
+  frame: Frame,
+  settled: Settled,
+  declares: List(Declaration),
+  view: View,
+) -> Laid {
+  let assert Settled(id:, kind:, is_var_boundary:, annexb_blocked:, inside:, ..) =
+    settled
+  let scope =
+    Scope(
+      id:,
+      parent: view.parent,
+      function_scope: frame.fn_id,
+      kind:,
+      declares:,
+      visible: view.visible,
+      blocks: list.filter_map(inside, fn(child) {
+        case child {
+          Settled(id:, function: None, ..) -> Ok(id)
+          Settled(function: Some(_), ..) | SettledLeft(..) -> Error(Nil)
+        }
+      }),
+      holders: view.holders,
+      annexb_blocked:,
+      is_strict: view.is_strict,
+      is_var_boundary:,
+    )
+  let laid = Laid(..laid, scopes: [#(id, scope), ..laid.scopes])
+  let inner = View(..view, parent: Some(id))
+  use laid, child <- list.fold(inside, laid)
+  case child {
+    Settled(is_strict:, function: None, ..) -> {
+      let from = case frame.fixed_slots {
+        True -> laid.local_count
+        False -> view.top
+      }
+      let holders = holders_in(frame, child, view.holders)
+      let #(declares, top) =
+        declared(frame, child)
+        |> place(frame, from, [], _, list.length(holders), fn(_, _) { True })
+      lay_out_scope(
+        Laid(..laid, local_count: int.max(laid.local_count, top)),
+        frame,
+        child,
+        declares,
+        View(
+          parent: inner.parent,
+          visible: see(view.visible, declares),
+          is_strict: view.is_strict || is_strict,
+          holders:,
+          top:,
+        ),
+      )
+    }
+    Settled(function: Some(_), ..) | SettledLeft(..) ->
+      lay_out_function(laid, child, inner, frame.lexical)
+  }
 }

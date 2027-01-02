@@ -1,8 +1,8 @@
-%% Methods of typed arrays, ArrayBuffer and DataView, for arguments that need no
+%% Methods of typed arrays and ArrayBuffer, for arguments that need no
 %% conversion and buffers that nobody else writes to. Each gives {value, agent}, or
 %% not_plain where the general method has to run
 -module(arc_rt_typed_calls_ffi).
--export([method/4]).
+-export([method/4, new/4]).
 
 -include("../arc_rt_layout.hrl").
 
@@ -11,44 +11,50 @@
 -define(BUFFER, 'arc@rt@buffer').
 -define(ELEMENTS, arc_rt_typed_elements_ffi).
 -define(SEARCH, arc_rt_typed_search_ffi).
-%% the playground's vm has no integers for much bigger numbers
--define(MOST_WRAPPED, 9007199254740992).
+%% the most that a new array copies here
+-define(QUICK_BYTES, 65536).
+-define(QUICK_ZEROS, 128).
 %% a typed array whose length is right, and the storage of its buffer
 -record(view, {id, buffer, storage, kind, size, offset, len, tracks}).
 
-method(St, {data_view_n, {data_view_get, Element}}, {?HANDLE_TAG, Id}, [At | More])
-  when is_integer(At), At >= 0 ->
-    Little = flag(More),
-    Size = element_size(Element),
-    case place(St, Id, At, Size) of
-        {_, Storage, Pos} -> value(Element, Little, read(Storage, Pos, Size), St);
-        _ -> not_plain
-    end;
-method(St, {data_view_n, {data_view_set, Element}}, {?HANDLE_TAG, Id}, [At, V | More])
-  when is_integer(At), At >= 0 ->
-    Little = flag(More),
-    case chunk(Element, V) of
-        miss -> not_plain;
-        Chunk ->
-            case place(St, Id, At, byte_size(Chunk)) of
-                {Buffer, Storage, Pos} ->
-                    Ordered = case Little of true -> Chunk; false -> turned(Chunk) end,
-                    {undefined, written(St, Buffer, Storage, Pos, Ordered)};
-                _ -> not_plain
-            end
-    end;
-method(St, {typed_array_n, Which}, {?HANDLE_TAG, Id} = This, Args)
-  when Which =:= typed_array_prototype_set; Which =:= typed_array_prototype_subarray;
-       Which =:= typed_array_prototype_slice; Which =:= typed_array_prototype_fill;
-       Which =:= typed_array_prototype_index_of; Which =:= typed_array_prototype_includes;
-       Which =:= typed_array_prototype_last_index_of; Which =:= typed_array_prototype_at;
-       Which =:= typed_array_prototype_join; Which =:= typed_array_prototype_copy_within;
-       Which =:= typed_array_prototype_reverse ->
+method(St, {typed_array_n, Which}, Id = This, Args)
+  when ?IS_HANDLE(Id),
+       (Which =:= typed_array_prototype_set orelse
+        Which =:= typed_array_prototype_subarray orelse
+        Which =:= typed_array_prototype_slice orelse
+        Which =:= typed_array_prototype_fill orelse
+        Which =:= typed_array_prototype_index_of orelse
+        Which =:= typed_array_prototype_includes orelse
+        Which =:= typed_array_prototype_last_index_of orelse
+        Which =:= typed_array_prototype_at orelse
+        Which =:= typed_array_prototype_join orelse
+        Which =:= typed_array_prototype_copy_within orelse
+        Which =:= typed_array_prototype_reverse) ->
     case view(St, Id) of
         #view{} = View -> typed(Which, St, View, This, Args);
         _ -> not_plain
     end;
-method(St, {array_buffer_n, array_buffer_slice}, {?HANDLE_TAG, Id}, Args) ->
+method(St, {typed_array_n, Which}, Id, _)
+  when ?IS_HANDLE(Id),
+       (Which =:= typed_array_get_buffer orelse
+        Which =:= typed_array_get_byte_length orelse
+        Which =:= typed_array_get_byte_offset) ->
+    case view(St, Id) of
+        #view{buffer = Buffer} when Which =:= typed_array_get_buffer -> {Buffer, St};
+        #view{offset = Offset} when Which =:= typed_array_get_byte_offset -> {Offset, St};
+        #view{len = Len, size = Size} -> {Len * Size, St};
+        not_plain -> not_plain
+    end;
+method(St, {array_buffer_n, array_buffer_get_byte_length}, Id, _) when ?IS_HANDLE(Id) ->
+    case kind(element(?AGENT_CELLS, St), Id) of
+        {?ARRAYBUFFEROBJ_TAG, Storage} when element(1, Storage) =/= shared ->
+            case total(Storage) of
+                miss -> not_plain;
+                Len -> {Len, St}
+            end;
+        _ -> not_plain
+    end;
+method(St, {array_buffer_n, array_buffer_slice}, Id, Args) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     Pair = element(?REALM_ARRAY_BUFFER, element(?AGENT_REALM, St)),
     case kind(Cells, Id) of
@@ -70,27 +76,82 @@ method(St, {array_buffer_n, array_buffer_slice}, {?HANDLE_TAG, Id}, Args) ->
     end;
 method(_, _, _, _) -> not_plain.
 
-flag([]) -> false;
-flag([V | _]) -> arc_rt_val_ffi:to_boolean(V).
+%% §23.2.5.1 for the constructor Fn of Kind by itself: with a few zeros, over a
+%% buffer, or with the elements of another typed array
+new(St, Kind, Fn, [Of | More]) when Of =< ?QUICK_ZEROS, ?IS_INT(Of), Of >= 0; ?IS_HANDLE(Of) ->
+    Realm = element(?AGENT_REALM, St),
+    {_, ByKind} = element(?REALM_TYPED_ARRAYS, Realm),
+    case ByKind of
+        #{Kind := {?BUILTINPAIR_TAG, _, Fn} = Pair} when ?IS_HANDLE(Of) ->
+            case kind(element(?AGENT_CELLS, St), Of) of
+                {?ARRAYBUFFEROBJ_TAG, Storage} -> over(St, Kind, Pair, Of, Storage, More);
+                {?TYPEDARRAYOBJ_TAG, _, _, _, _} ->
+                    case source(St, Of, Kind) of
+                        {?SOME, Bytes} when is_binary(Bytes), byte_size(Bytes) =< ?QUICK_BYTES ->
+                            holding(St, Realm, Kind, Pair, Bytes);
+                        _ -> not_plain
+                    end;
+                _ -> not_plain
+            end;
+        #{Kind := {?BUILTINPAIR_TAG, _, Fn} = Pair} ->
+            holding(St, Realm, Kind, Pair, <<0:(Of * ?ELEMENTS:size_of(Kind))/unit:8>>);
+        _ -> not_plain
+    end;
+new(_, _, _, _) -> not_plain.
+
+holding(St, Realm, Kind, Pair, Bytes) ->
+    {Buffer, St1} = new_buffer(St, element(?REALM_ARRAY_BUFFER, Realm), Bytes),
+    Count = byte_size(Bytes) div ?ELEMENTS:size_of(Kind),
+    new_object(St1, {?TYPEDARRAYOBJ_TAG, Buffer, Kind, 0, {?SOME, Count}}, Pair).
+
+over(St, Kind, Pair, Buffer, Storage, More) ->
+    {From, Count} = case More of
+        [] -> {0, undefined};
+        [undefined] -> {0, undefined};
+        [At] -> {At, undefined};
+        [undefined, N | _] -> {0, N};
+        [At, N | _] -> {At, N}
+    end,
+    Size = ?ELEMENTS:size_of(Kind),
+    case not resizable(Storage) andalso total(Storage) of
+        Total when is_integer(Total), ?IS_INT(From), From >= 0, From rem Size =:= 0 ->
+            Len = case Count of
+                undefined when Total rem Size =:= 0 -> (Total - From) div Size;
+                _ when ?IS_INT(Count) -> Count;
+                _ -> -1
+            end,
+            case Len >= 0 andalso From + Len * Size =< Total of
+                true ->
+                    new_object(St, {?TYPEDARRAYOBJ_TAG, Buffer, Kind, From, {?SOME, Len}}, Pair);
+                false -> not_plain
+            end;
+        _ -> not_plain
+    end.
+
+resizable({bytes, _, Max}) -> Max =/= ?NONE;
+resizable(Storage) when element(1, Storage) =:= chunked -> element(4, Storage) =/= ?NONE;
+resizable(_) -> true.
 
 %% the views
 
 kind(Cells, Id) ->
-    Cell = arc_rt_arena_ffi:get(Id, Cells),
-    case element(1, Cell) of
-        ?SOBJECT_TAG -> element(?SOBJECT_KIND, Cell);
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?STYPEDARRAY_TAG, Buffer, Kind, Offset, Len, _} ->
+            {?TYPEDARRAYOBJ_TAG, Buffer, Kind, Offset, {?SOME, Len}};
+        {?SBUFFER_TAG, Bytes, _} -> {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, ?NONE}};
+        {?SOBJECT_TAG, Kind, _, _, _, _} -> Kind;
         _ -> none
     end.
 
 %% the bytes of a buffer, or miss where it is shared, immutable or detached
-total({bytes, Bin, _}) -> byte_size(Bin);
+total({bytes, Bin, _}) when is_binary(Bin) -> byte_size(Bin);
 total(Storage) when element(1, Storage) =:= chunked -> element(3, Storage);
 total(_) -> miss.
 
 view(St, Id) ->
     Cells = element(?AGENT_CELLS, St),
     case kind(Cells, Id) of
-        {?TYPEDARRAYOBJ_TAG, {?HANDLE_TAG, Buffer}, Kind, Offset, Declared} ->
+        {?TYPEDARRAYOBJ_TAG, Buffer, Kind, Offset, Declared} ->
             {_, Storage} = kind(Cells, Buffer),
             Size = ?ELEMENTS:size_of(Kind),
             case {total(Storage), Declared} of
@@ -105,41 +166,22 @@ view(St, Id) ->
         _ -> not_plain
     end.
 
-%% where a DataView's element is
-place(St, Id, At, Size) ->
-    Cells = element(?AGENT_CELLS, St),
-    case kind(Cells, Id) of
-        {?DATAVIEWOBJ_TAG, {?HANDLE_TAG, Buffer}, Offset, Declared} ->
-            {_, Storage} = kind(Cells, Buffer),
-            case {total(Storage), Declared} of
-                {Total, {?SOME, Len}}
-                  when is_integer(Total), Offset + Len =< Total, At + Size =< Len ->
-                    {Buffer, Storage, Offset + At};
-                {Total, ?NONE} when is_integer(Total), Offset + At + Size =< Total ->
-                    {Buffer, Storage, Offset + At};
-                _ -> not_plain
-            end;
-        _ -> not_plain
-    end.
-
 read(_, _, 0) -> <<>>;
 read({bytes, Bin, _}, From, Count) -> binary:part(Bin, From, Count);
 read(Storage, From, Count) ->
-    {Bin, At} = arc_rt_buffer_ffi:locate(element(2, Storage), From, Count),
+    {Bin, At} = arc_rt_buffer_ffi:locate(Storage, From, Count),
     binary:part(Bin, At, Count).
 
 written(St, _, _, _, <<>>) -> St;
 written(St, Buffer, Storage, At, Bytes) ->
     {?SOME, Storage1} = ?BUFFER:region_written(Storage, At, Bytes),
-    Cell = arc_rt_arena_ffi:get(Buffer, element(?AGENT_CELLS, St)),
-    Cell1 = setelement(?SOBJECT_KIND, Cell, {?ARRAYBUFFEROBJ_TAG, Storage1}),
-    arc_rt_store_ffi:cell_set(St, {?HANDLE_TAG, Buffer}, Cell1).
+    arc_rt_buffer_ffi:stored(St, Buffer, Storage1).
 
 new_object(St, Kind, Pair) ->
     'arc@rt@builtins@realm_ops':alloc_object(St, Kind, element(?BUILTINPAIR_PROTOTYPE, Pair)).
 
 new_buffer(St, Pair, Bytes) ->
-    Storage = {bytes, ?BUFFER:kept(Bytes), ?NONE},
+    Storage = {bytes, arc_bytes_ffi:kept(Bytes), ?NONE},
     new_object(St, {?ARRAYBUFFEROBJ_TAG, Storage}, Pair).
 
 %% the arguments
@@ -154,8 +196,8 @@ range([From, To | _], Len) ->
     end.
 
 relative(undefined, Default, _) -> Default;
-relative(I, _, Len) when is_integer(I), I >= 0 -> min(I, Len);
-relative(I, _, Len) when is_integer(I) -> max(I + Len, 0);
+relative(I, _, Len) when ?IS_INT(I), I >= 0 -> min(I, Len);
+relative(I, _, Len) when ?IS_INT(I) -> max(I + Len, 0);
 relative(_, _, _) -> miss.
 
 ends_with_the_array([_, To | _]) -> To =:= undefined;
@@ -163,12 +205,12 @@ ends_with_the_array(_) -> true.
 
 %% the methods of typed arrays
 
-typed(typed_array_prototype_set, St, View, _, [{?HANDLE_TAG, Id} | More]) ->
+typed(typed_array_prototype_set, St, View, _, [Id | More]) when ?IS_HANDLE(Id) ->
     Start = case More of [] -> 0; [undefined | _] -> 0; [I | _] -> I end,
     #view{buffer = Buffer, storage = Storage, kind = Kind, size = Size, offset = Offset,
           len = Len} = View,
-    case is_integer(Start) andalso Start >= 0 andalso source(St, Id, Kind) of
-        {?SOME, Bytes} when Start * Size + byte_size(Bytes) =< Len * Size ->
+    case ?IS_INT(Start) andalso Start >= 0 andalso source(St, Id, Kind) of
+        {?SOME, Bytes} when is_binary(Bytes), Start * Size + byte_size(Bytes) =< Len * Size ->
             {undefined, written(St, Buffer, Storage, Offset + Start * Size, Bytes)};
         _ -> not_plain
     end;
@@ -184,7 +226,7 @@ typed(typed_array_prototype_subarray, St, View, _, Args) ->
                         true -> ?NONE;
                         false -> {?SOME, Count}
                     end,
-                    new_object(St, {?TYPEDARRAYOBJ_TAG, {?HANDLE_TAG, Buffer}, Kind,
+                    new_object(St, {?TYPEDARRAYOBJ_TAG, Buffer, Kind,
                                     Offset + From * Size, Length}, Pair)
             end;
         _ -> not_plain
@@ -210,7 +252,7 @@ typed(typed_array_prototype_fill, St, View, This, [V | Args]) ->
         {From, Count} ->
             case ?ELEMENTS:encode(Kind, [V]) of
                 {?SOME, Bytes} ->
-                    Filled = binary:copy(Bytes, Count),
+                    Filled = arc_rt_utf8_ffi:repeat(Bytes, Count),
                     {This, written(St, Buffer, Storage, Offset + From * Size, Filled)};
                 ?NONE -> not_plain
             end;
@@ -229,7 +271,7 @@ typed(typed_array_prototype_includes, St, View, _, [V | More]) ->
 typed(typed_array_prototype_last_index_of, St, View, _, [V]) ->
     #view{storage = Storage, kind = Kind, offset = Offset, len = Len} = View,
     {?SEARCH:find_last(Kind, Storage, Offset, Len, V), St};
-typed(typed_array_prototype_at, St, View, _, [I | _]) when is_integer(I) ->
+typed(typed_array_prototype_at, St, View, _, [I | _]) when ?IS_INT(I) ->
     #view{storage = Storage, kind = Kind, size = Size, offset = Offset, len = Len} = View,
     case if I < 0 -> Len + I; true -> I end of
         Idx when Idx >= 0, Idx < Len ->
@@ -278,7 +320,9 @@ source(St, Id, Kind) ->
 
 plain_array(Cells, Id, Kind) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, _, Els, _} when map_size(Props) =:= 0 ->
+        {?SARRAY_TAG, Items, _} ->
+            ?ELEMENTS:encode_elements(Kind, {?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when map_size(Props) =:= 0 ->
             ?ELEMENTS:encode_elements(Kind, Els, Len);
         _ -> ?NONE
     end.
@@ -294,73 +338,3 @@ usual_class(St, #view{id = Id, kind = Kind}) ->
         true -> Pair;
         false -> none
     end.
-
-%% the elements of a DataView
-
-element_size({view_num, Element}) ->
-    case Element of
-        view_float64 -> 8;
-        view_int32 -> 4;
-        view_uint32 -> 4;
-        view_float32 -> 4;
-        view_int8 -> 1;
-        view_uint8 -> 1;
-        _ -> 2
-    end;
-element_size({view_big, _}) -> 8.
-
--define(READ(Segment, LittleSegment),
-        case Little of
-            true -> <<V:LittleSegment>> = Bytes, {V, St};
-            false -> <<V:Segment>> = Bytes, {V, St}
-        end).
-
-value({view_num, Element}, Little, Bytes, St) ->
-    case Element of
-        view_uint8 -> ?READ(8, 8);
-        view_int8 -> ?READ(8/signed, 8/signed);
-        view_uint16 -> ?READ(16, 16/little);
-        view_int16 -> ?READ(16/signed, 16/little-signed);
-        view_uint32 -> ?READ(32, 32/little);
-        view_int32 -> ?READ(32/signed, 32/little-signed);
-        view_float64 -> float_value(ordered(Bytes, Little), St);
-        view_float32 -> float_value(ordered(Bytes, Little), St);
-        view_float16 -> not_plain
-    end;
-value({view_big, view_big_int64}, Little, Bytes, St) ->
-    <<V:64/signed>> = ordered(Bytes, Little),
-    {{js_bigint, V}, St};
-value(_, Little, Bytes, St) ->
-    <<V:64>> = ordered(Bytes, Little),
-    {{js_bigint, V}, St}.
-
-%% nan and the infinities are no floats to erlang
-float_value(<<V:64/float>>, St) -> {V, St};
-float_value(<<V:32/float>>, St) -> {V, St};
-float_value(_, _) -> not_plain.
-
-ordered(Bytes, false) -> Bytes;
-ordered(Bytes, true) -> turned(Bytes).
-
-turned(<<V:64>>) -> <<V:64/little>>;
-turned(<<V:32>>) -> <<V:32/little>>;
-turned(<<V:16>>) -> <<V:16/little>>;
-turned(Byte) -> Byte.
-
-%% V as little-endian bytes, or miss. A segment keeps the low bits, as the
-%% conversions wrap
-chunk({view_num, Element}, V) when is_number(V) ->
-    case Element of
-        view_float64 -> <<V:64/little-float>>;
-        view_float32 when abs(V) < 3.0e38 -> <<V:32/little-float>>;
-        view_float32 -> miss;
-        view_float16 -> miss;
-        _ when abs(V) < ?MOST_WRAPPED -> integer_chunk(element_size({view_num, Element}), trunc(V));
-        _ -> miss
-    end;
-chunk({view_big, _}, {js_bigint, N}) -> <<N:64/little>>;
-chunk(_, _) -> miss.
-
-integer_chunk(1, V) -> <<V:8>>;
-integer_chunk(2, V) -> <<V:16/little>>;
-integer_chunk(4, V) -> <<V:32/little>>.

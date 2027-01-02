@@ -10,7 +10,7 @@ import arc/rt/snapshot.{
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, HostJob, JInt, KBool, KHandle, KNum, KStr, RegExpObj, SObject,
-  StringKey, classify, mk_int, mk_string,
+  classify, mk_int, mk_string,
 }
 import gleam/dict
 import rt_helpers
@@ -26,11 +26,10 @@ pub fn roundtrip_keeps_globals_and_properties_test() {
   let st = rt_lang.global_set(st, <<"n">>, mk_int(42))
   let st = rt_lang.global_set(st, <<"s">>, mk_string("hello"))
   let #(obj, st) = rt_obj.new_object_literal(st)
-  let #(_, st) = rt_obj.set_prop(st, obj, StringKey(named("a")), mk_int(1))
+  let #(_, st) = rt_obj.set_prop(st, obj, named("a"), mk_int(1))
   let #(inner, st) = rt_obj.new_object_literal(st)
-  let #(_, st) =
-    rt_obj.set_prop(st, inner, StringKey(named("c")), mk_string("deep"))
-  let #(_, st) = rt_obj.set_prop(st, obj, StringKey(named("b")), inner)
+  let #(_, st) = rt_obj.set_prop(st, inner, named("c"), mk_string("deep"))
+  let #(_, st) = rt_obj.set_prop(st, obj, named("b"), inner)
   let st = rt_lang.global_set(st, <<"obj">>, obj)
 
   let st = roundtrip(st)
@@ -163,20 +162,12 @@ pub fn garbage_is_malformed_test() {
     == Error(MalformedBinary)
 }
 
-pub fn other_version_is_incompatible_test() {
-  let hooks = rt_helpers.quiet_hooks()
-  assert snapshot.deserialize(
-      <<"arc-engine":utf8, 999_999:32, 131, 106>>,
-      hooks,
-    )
-    == Error(IncompatibleSnapshot)
-}
-
 pub fn corrupt_payload_behind_header_is_incompatible_test() {
   let hooks = rt_helpers.quiet_hooks()
-  let v = snapshot.abi_version
-  assert snapshot.deserialize(<<"arc-engine":utf8, v:32, 1, 2, 3>>, hooks)
+  let assert Ok(<<header:bytes-size(26), _:bits>>) =
+    snapshot.serialize(rt_helpers.agent())
+  assert snapshot.deserialize(<<header:bits, 1, 2, 3>>, hooks)
     == Error(IncompatibleSnapshot)
-  assert snapshot.deserialize(<<"arc-engine":utf8, v:32, 131, 106>>, hooks)
+  assert snapshot.deserialize(<<header:bits, 131, 106>>, hooks)
     == Error(IncompatibleSnapshot)
 }

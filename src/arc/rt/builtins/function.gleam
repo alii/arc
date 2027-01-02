@@ -15,8 +15,8 @@ import arc/rt/types.{
   BoundFn, BytecodeFn, CompiledFn, DataProperty, DynamicFunction, FunctionApply,
   FunctionBind, FunctionCall, FunctionConstructor, FunctionHasInstance,
   FunctionN, FunctionPrototypeCall, FunctionToString, KHandle, KNull, KStr,
-  KUndef, NativeFn, NoElements, ProxyObj, SObject, StringKey, ThrowTypeErrorFn,
-  classify, mk_bool, mk_int, mk_object, mk_string, mk_undefined,
+  KUndef, NativeFn, NoElements, ProxyObj, SObject, ThrowTypeErrorFn, classify,
+  mk_bool, mk_int, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -26,7 +26,7 @@ import gleam/string
 pub fn init(
   st: Agent,
   object_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(#(BuiltinPair, Handle), Agent) {
   let #(func_proto, st) =
     common.alloc_proto(st, Some(object_proto), prop_map.new())
@@ -49,15 +49,14 @@ pub fn init(
           name: "",
           length: 0,
           constructible: False,
+          birth: types.BirthSettled,
         ),
         proto: Some(func_proto),
         props: common.named_props([#("length", len_p), #("name", name_p)]),
-        symbol_props: [],
         elements: NoElements,
         extensible: integrity.False,
       ),
     )
-  let st = rt_store.pin_root(st, thrower_h)
   // §10.2.4 caller and arguments share the one thrower
   let #(restricted, st) =
     common.accessor_property(
@@ -84,7 +83,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       func_proto,
-      types.symbol_has_instance,
+      names.symbol_has_instance,
       has_instance_prop,
     )
   let #(proto_len, st) = common.fn_length_property(st, 0)
@@ -117,6 +116,7 @@ pub fn init(
               name: "",
               length: 0,
               constructible: False,
+              birth: types.BirthSettled,
             ),
           )
         other -> other
@@ -211,7 +211,7 @@ pub type DynamicFunctionKind {
 // §20.2.1.1.1. there's no self name, and a newline before ) guards against line comments
 pub fn create_dynamic_function(
   st: Agent,
-  realm: Int,
+  realm: Handle,
   args: List(JsVal),
   kind: DynamicFunctionKind,
   new_target: JsVal,
@@ -253,7 +253,7 @@ pub fn create_dynamic_function(
         rt_obj.define_own_data(
           st,
           h,
-          StringKey(names.name),
+          names.name,
           mk_string("anonymous"),
           writable: False,
           enumerable: False,
@@ -294,8 +294,8 @@ fn function_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case classify(this) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
-        SObject(kind: BytecodeFn(template:, env:, unit_id:, ..), ..) ->
-          case function_text.find(st, template, env, unit_id) {
+        SObject(kind: BytecodeFn(template:, env:, unit:, ..), ..) ->
+          case function_text.find(st, template, env, unit.id) {
             Some(text) -> #(mk_string(text), st)
             None -> #(mk_string(native_text(st, h)), st)
           }
@@ -319,7 +319,7 @@ fn function_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 }
 
 fn native_text(st: Agent, h: Handle) -> String {
-  let name = case rt_obj.ordinary_own_property(st, h, StringKey(names.name)) {
+  let name = case rt_obj.ordinary_own_property(st, h, names.name) {
     Some(DataProperty(value: v, ..)) ->
       case classify(v) {
         KStr(n) -> n
@@ -342,9 +342,10 @@ fn restricted_function_property(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let is_legacy = case classify(this) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
-        SObject(kind: CompiledFn(flags:, ..), ..)
-        | SObject(kind: BytecodeFn(flags:, ..), ..) ->
+        SObject(kind: CompiledFn(flags:, ..), ..) ->
           flags.is_constructor && !flags.is_strict
+        SObject(kind: BytecodeFn(template:, ..), ..) ->
+          template.is_constructor && !template.is_strict
         _ -> False
       }
     _ -> False

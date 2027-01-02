@@ -38,7 +38,7 @@ pub fn find(
 }
 
 fn waiting_span(packed: BitArray, record: BitArray) -> Span {
-  let assert Ok(#(at, _slots)) = lazy.creation(record)
+  let assert Ok(at) = lazy.position(record)
     as "a lazy function's record does not read back"
   packed_syntax.text(packed, at)
 }

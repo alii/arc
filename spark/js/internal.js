@@ -653,6 +653,7 @@ const bindings = {
     crypto: {},
     zlib: zlibConstants,
     trace: {},
+    internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
@@ -783,7 +784,8 @@ const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
-// then this port, then other ports' stand-ins
+// then this port, then other ports' stand-ins. A port gives undefined for a
+// file it doesn't have
 const fileLoaders = (loop.fileLoaders ??= []);
 const standInLoaders = [];
 
@@ -803,7 +805,8 @@ const asking = new Set();
 function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
     try {
-      return fileLoaders[i](id);
+      const found = fileLoaders[i](id);
+      if (found !== undefined) return found;
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -1028,7 +1031,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     "internal/util/debuglog": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -1276,6 +1279,9 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional("node:process");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error(`${name} was read before the program started`);
+    }
     const fromEnv = real?.env?.NODE_OPTIONS?.match(/\S+/g) ?? [];
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
@@ -8829,10 +8835,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error("no module " + name + " in this port");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -8887,10 +8890,7 @@ function port(require, files, standIns = {}) {
   }
 
   function shared(name) {
-    if (!Object.hasOwn(files, name)) {
-      throw new Error("no module " + name + " in this port");
-    }
-    return own(name);
+    return Object.hasOwn(files, name) ? own(name) : undefined;
   }
 
   function load(name) {

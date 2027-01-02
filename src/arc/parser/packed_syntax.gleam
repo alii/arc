@@ -3,20 +3,16 @@
 //// and its first call compiles it from that, so no text is parsed twice.
 
 import arc/bytecode/lexical
-import arc/compiler/scope.{type BindingKind, type FnSource, type ScopeId}
-import arc/compiler/scope_analysis.{type Inside}
-import arc/compiler/scope_builder.{
-  type RawFunctionInfo, type RawScope, type ScopeBuilder, AssignRef, NameRef,
-  RawBinding, RawFunctionInfo, RawScope, ScopeBuilder,
+import arc/compiler/name_id.{type NameId}
+import arc/compiler/scope.{type FnSource, type ScopeId}
+import arc/compiler/scope_analysis.{
+  type Held, type Settled, Facts, Held, Settled, SettledLeft,
 }
 import arc/parser/ast
 import gleam/bit_array
-import gleam/bool
-import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/set
 
 /// the functions packed so far
 pub opaque type Packer {
@@ -35,63 +31,63 @@ pub type Unpacked {
     function: ast.FunctionLiteral,
     // every outer name that it or a function inside it uses, in order
     free: List(String),
-    scopes: ScopeBuilder,
+    scopes: Settled,
   )
 }
 
 // arc_packed_syntax_ffi packs these and the nodes in a function, all of which it
 // has in its tables. One that is new or changed has to be changed there too
 
-type PackedFunction {
+type PackedFunction(name) {
   PackedFunction(
-    outline: Outline,
+    outline: Outline(name),
     function: ast.FunctionLiteral,
-    facts: List(Fact),
-    inside: List(ScopeNode),
+    top: ScopeNode,
   )
 }
 
 // all that the code around a function has to know of it
-type Outline {
+type Outline(name) {
   Outline(
-    // its form, flags and lexical refs in one number
+    // its form, and what scope_number gives
     info: Int,
-    free: List(String),
+    free: List(name),
   )
 }
 
-// A scope's id was given out after that of the one around it, and `by` is how
-// far it is from that
 type ScopeNode {
   ScopeNode(
-    // `by` above the flags
-    by_and_flags: Int,
+    number: Int,
     kind: scope.ScopeKind,
-    facts: List(Fact),
+    notes: List(Note),
     inside: List(ScopeNode),
   )
   // the scope of a function packed at `at`
-  WaitingScope(by: Int, at: Int)
+  WaitingScope(at: Int)
 }
 
-// what the parser noted about a scope
-type Fact {
-  DeclaredVar(name: String)
-  DeclaredParam(name: String)
-  DeclaredLet(name: String)
-  DeclaredConst(name: String)
-  DeclaredFnName(name: String)
+// what is known of a scope
+type Note {
+  DeclaredVar(name: NameId)
+  DeclaredParam(name: NameId)
+  DeclaredLet(name: NameId)
+  DeclaredConst(name: NameId)
+  DeclaredFnName(name: NameId)
   // ahead of any use of it
-  EarlyLet(name: String)
-  EarlyConst(name: String)
-  Shims(count: Int)
-  Reads(name: String)
-  Written(name: String, order_stamp: ScopeId)
-  // these are about the function that the scope is
-  Lexical(refs: Int)
+  EarlyLet(name: NameId)
+  EarlyConst(name: NameId)
+  // the name it comes right after is boxed
+  Boxed
+  // and keeps the one value it gets
+  BoxedOnce
+  Blocked(name: NameId)
+  // these are about the function that the scope is the top of
+  Uses(name: NameId)
+  Hoisted(name: NameId)
+  // one of the hoisted that nothing else declares
+  Twin(name: NameId)
   // where its text is, counted from the start of the packed function's
   TextAt(from: Int, size: Int)
-  Hoisted(block: ScopeId, name: String)
 }
 
 // the flags of a scope
@@ -99,67 +95,54 @@ const strict_flag = 1
 
 const var_boundary_flag = 2
 
-const simple_catch_flag = 4
+const function_flag = 4
 
-const declaration_flag = 8
+const arrow_flag = 8
 
-const arrow_flag = 16
+const derived_flag = 16
 
-const derived_flag = 32
+const own_name_flag = 32
 
-const above_flags = 64
+const lends_this_flag = 64
+
+// its lexical refs come above them
+const first_lexical = 128
 
 // where the parts of an outline's info are, above its form
 const strict_around = 4
 
-const first_flag = 8
-
-const first_lexical = 512
+const first_number = 8
 
 pub fn new() -> Packer {
   // the first four bytes will say where the table of names is
   Packer(functions: [], size: 4, names: no_names())
 }
 
-/// Packs the function `fn_id`, whose parse has just ended, and says where in the
-/// binary it is. `scopes` still has all that is inside it.
+/// Packs a function whose parse has just ended, with its scopes, and says where
+/// in the binary it is.
 pub fn add(
   packer: Packer,
   source: FnSource,
   text: ast.Span,
   function: ast.FunctionLiteral,
-  scopes: ScopeBuilder,
-  fn_id: ScopeId,
-  inside: Inside,
+  scopes: Settled,
 ) -> #(Packer, Int) {
-  let text_start = ast.span_start(text)
-  let within =
-    Within(
-      scopes:,
-      inside:,
-      top: fn_id,
-      text_start:,
-      reads_arguments: False,
-      writes: dict.new(),
-    )
-  let raw = scope_builder.scope_at(scopes, fn_id)
-  let info = scope_builder.fn_info_at(scopes, fn_id)
+  let assert Settled(function: Some(facts), ..) = scopes
+    as "packed_syntax.add: not a whole function"
   let outline =
     Outline(
       info: form_number(source.form)
         + flag(source.strict, strict_around)
-        + { scope_flags(raw) + function_flags(info) }
-        * first_flag
-        + lexical_number(scope_analysis.lexical_refs(inside))
-        * first_lexical,
-      free: scope_analysis.outer_names(inside),
+        + scope_number(scopes)
+        * first_number,
+      free: facts.free,
     )
-  let within = within_function(within, fn_id)
-  let facts = scope_facts(within, raw, hoisted(within, info))
-  let inside = nodes_inside(within, fn_id)
+  let start = ast.span_start(text)
   let #(packed, names) =
-    PackedFunction(outline:, function:, facts:, inside:)
-    |> pack(text_start, ast.span_end(text) - text_start, packer.names)
+    PackedFunction(outline:, function:, top: {
+      scope_node(scopes, uses: [], text_start: start)
+    })
+    |> pack(start, ast.span_end(text) - start, packer.names)
   let at = packer.size
   #(
     Packer(
@@ -181,17 +164,30 @@ pub fn finish(packer: Packer) -> Option(BitArray) {
 
 /// reads back the function at `at`
 pub fn unpack(packed: BitArray, at: Int) -> Unpacked {
-  let PackedFunction(outline:, function:, facts:, inside:) =
-    unpack_function(packed, at)
+  let PackedFunction(outline:, function:, top:) = unpack_function(packed, at)
   let Outline(info:, free:) = outline
   let root = scope.root_scope_id
-  let #(raw, scopes) =
-    scope_builder.init(scope.Script)
-    |> open_waiting(outline, root + 1, outer: root)
+  let text = text(packed, at)
+  let #(_, top) =
+    read_scope(
+      packed,
+      root + 1,
+      top,
+      free: list.map(free, name_id.of),
+      text:,
+      text_start: ast.span_start(text),
+    )
   let scopes =
-    close_scope(packed, raw, scopes, facts, inside)
-    |> set_children(root, [root + 1])
-    |> move_texts(text(packed, at), of: root + 1)
+    Settled(
+      id: root,
+      kind: scope.Script,
+      is_strict: False,
+      is_var_boundary: False,
+      declares: [],
+      annexb_blocked: [],
+      function: Some(scope_analysis.no_facts),
+      inside: [top],
+    )
   Unpacked(
     form: numbered_form(int.bitwise_and(info, strict_around - 1)),
     strict: int.bitwise_and(info, strict_around) != 0,
@@ -199,22 +195,6 @@ pub fn unpack(packed: BitArray, at: Int) -> Unpacked {
     free:,
     scopes:,
   )
-}
-
-// gives the function `top`, which was packed, its text, and those inside it
-// theirs, which are counted from where that starts
-fn move_texts(read: ScopeBuilder, text: ast.Span, of top: ScopeId) {
-  let start = ast.span_start(text)
-  let functions = {
-    use id, info <- dict.map_values(read.functions)
-    let text = case info.text == ast.no_span {
-      _ if id == top -> text
-      True -> ast.no_span
-      False -> ast.move_span(info.text, by: start)
-    }
-    RawFunctionInfo(..info, text:)
-  }
-  ScopeBuilder(..read, functions:)
 }
 
 /// where the text of the function at `at` is
@@ -230,7 +210,7 @@ fn no_names() -> Names
 
 @external(erlang, "arc_packed_syntax_ffi", "pack")
 fn pack(
-  function: PackedFunction,
+  function: PackedFunction(NameId),
   text_start: Int,
   text_size: Int,
   names: Names,
@@ -240,117 +220,78 @@ fn pack(
 fn joined(functions: List(BitArray), size: Int, names: Names) -> BitArray
 
 @external(erlang, "arc_packed_syntax_ffi", "outline")
-fn outline_at(packed: BitArray, at: Int) -> Outline
+fn outline_at(packed: BitArray, at: Int) -> Outline(NameId)
 
 @external(erlang, "arc_packed_syntax_ffi", "unpack")
-fn unpack_function(packed: BitArray, at: Int) -> PackedFunction
+fn unpack_function(packed: BitArray, at: Int) -> PackedFunction(String)
 
-// the function being packed, and what is known of the one around a scope
-type Within {
-  Within(
-    scopes: ScopeBuilder,
-    inside: Inside,
-    top: ScopeId,
-    // where the text of the function being packed starts
-    text_start: Int,
-    reads_arguments: Bool,
-    // the latest write to each name that a function in it captures
-    writes: Dict(scope_analysis.Declared, ScopeId),
-  )
-}
-
-fn within_function(within: Within, id: ScopeId) -> Within {
-  Within(
-    ..within,
-    reads_arguments: scope_analysis.reads_arguments(within.inside, id),
-    writes: scope_analysis.captured_writes(within.inside, id),
-  )
-}
-
-fn nodes_inside(within: Within, id: ScopeId) -> List(ScopeNode) {
-  use inner <- list.map(scope_builder.children_newest_first(within.scopes, id))
-  let raw = scope_builder.scope_at(within.scopes, inner)
-  let node = fn(within, flags, facts) {
-    ScopeNode(
-      by_and_flags: { inner - id } * above_flags + scope_flags(raw) + flags,
-      kind: raw.kind,
-      facts: scope_facts(within, raw, facts),
-      inside: nodes_inside(within, inner),
-    )
-  }
-  use <- bool.lazy_guard(!scope.is_function_kind(raw.kind), fn() {
-    node(within, 0, [])
-  })
-  let info = scope_builder.fn_info_at(within.scopes, inner)
-  case info.packed_at {
-    Some(at) -> WaitingScope(by: inner - id, at:)
-    None ->
-      node(
-        within_function(within, inner),
-        function_flags(info),
-        function_facts(within, info, inner),
-      )
-  }
-}
-
-fn scope_flags(raw: RawScope) -> Int {
-  flag(raw.is_strict, strict_flag)
-  + flag(raw.is_var_boundary, var_boundary_flag)
-  + flag(raw.catch_param_simple, simple_catch_flag)
-  + flag(raw.source_tag == scope_builder.FnDeclSource, declaration_flag)
-}
-
-fn function_flags(info: RawFunctionInfo) -> Int {
-  flag(info.is_arrow, arrow_flag)
-  + flag(info.is_derived_constructor, derived_flag)
-}
-
-fn flag(on: Bool, flag: Int) -> Int {
-  case on {
-    True -> flag
-    False -> 0
-  }
-}
-
-// puts what is noted about the scope itself ahead of `facts`
-fn scope_facts(within: Within, raw: RawScope, facts: List(Fact)) -> List(Fact) {
-  use <- bool.guard(dict.is_empty(raw.bindings), facts)
-  let facts = case
-    within.reads_arguments && dict.has_key(raw.bindings, "arguments")
-  {
-    True -> [Reads("arguments"), ..facts]
-    False -> facts
-  }
-  let declared =
-    dict.to_list(raw.bindings)
-    |> list.sort(fn(a, b) { int.compare(a.1.decl_order, b.1.decl_order) })
-    // the shims come first, and how many there are says what they are
-    |> list.drop(raw.non_simple_shim_count)
-  let facts = case dict.is_empty(within.writes) {
-    True -> facts
-    False -> {
-      use facts, #(name, _) <- list.fold(declared, facts)
-      case dict.get(within.writes, #(raw.id, name)) {
-        Ok(stamp) -> [Written(name, moved(stamp, within.top)), ..facts]
-        Error(Nil) -> facts
+fn scope_node(
+  scope: Settled,
+  uses uses: List(Note),
+  // where the text of the function that is packed starts
+  text_start text_start: Int,
+) -> ScopeNode {
+  case scope {
+    SettledLeft(packed_at:, ..) -> WaitingScope(at: packed_at)
+    Settled(kind:, declares:, annexb_blocked:, function:, inside:, ..) -> {
+      let notes = case function {
+        None -> uses
+        Some(Facts(hoisted:, twins:, ..)) ->
+          list.fold_right(twins, uses, fn(notes, twin) {
+            [Twin(twin.name), ..boxed(twin, notes)]
+          })
+          |> noted(hoisted, Hoisted)
       }
+      let notes =
+        noted(notes, annexb_blocked, Blocked)
+        |> list.fold_right(declares, _, fn(notes, held) {
+          [declared(held), ..boxed(held, notes)]
+        })
+      ScopeNode(number: scope_number(scope), kind:, notes:, inside: {
+        use inner <- list.map(inside)
+        case inner {
+          Settled(function: Some(facts), ..) -> {
+            let uses = noted([], facts.free, Uses)
+            let notes = case facts.text == ast.no_span {
+              True -> uses
+              False -> {
+                let start = ast.span_start(facts.text)
+                let size = ast.span_end(facts.text) - start
+                [TextAt(from: start - text_start, size:), ..uses]
+              }
+            }
+            scope_node(inner, uses: notes, text_start:)
+          }
+          _ -> scope_node(inner, uses: [], text_start:)
+        }
+      })
     }
   }
-  let facts = {
-    use facts, #(name, binding) <- list.fold_right(declared, facts)
-    let early = set.contains(raw.declared_before_use, name)
-    [declared_fact(name, binding.kind, early), ..facts]
-  }
-  case raw.non_simple_shim_count {
-    0 -> facts
-    count -> [Shims(count), ..facts]
+}
+
+// puts one for each name ahead of `notes`
+fn noted(
+  notes: List(Note),
+  names: List(NameId),
+  note: fn(NameId) -> Note,
+) -> List(Note) {
+  use notes, name <- list.fold_right(names, notes)
+  [note(name), ..notes]
+}
+
+fn boxed(held: Held, notes: List(Note)) -> List(Note) {
+  case held.boxed {
+    True if held.once -> [BoxedOnce, ..notes]
+    True -> [Boxed, ..notes]
+    False -> notes
   }
 }
 
-fn declared_fact(name: String, kind: BindingKind, early: Bool) -> Fact {
-  case kind {
-    scope.LetBinding if early -> EarlyLet(name)
-    scope.ConstBinding if early -> EarlyConst(name)
+fn declared(held: Held) -> Note {
+  let name = held.name
+  case held.kind {
+    scope.LetBinding if held.declared_before_use -> EarlyLet(name)
+    scope.ConstBinding if held.declared_before_use -> EarlyConst(name)
     scope.VarBinding -> DeclaredVar(name)
     scope.ParamBinding -> DeclaredParam(name)
     scope.LetBinding -> DeclaredLet(name)
@@ -361,58 +302,53 @@ fn declared_fact(name: String, kind: BindingKind, early: Bool) -> Fact {
   }
 }
 
-fn function_facts(
-  within: Within,
-  info: RawFunctionInfo,
-  id: ScopeId,
-) -> List(Fact) {
-  let facts = case dict.get(within.scopes.own_lexical_refs, id) {
-    Error(Nil) -> hoisted(within, info)
-    Ok(refs) -> [Lexical(lexical_number(refs)), ..hoisted(within, info)]
-  }
-  let facts = case info.text == ast.no_span {
-    True -> facts
-    False -> {
-      let start = ast.span_start(info.text)
-      let size = ast.span_end(info.text) - start
-      [TextAt(from: start - within.text_start, size:), ..facts]
+// its flags and lexical refs
+fn scope_number(scope: Settled) -> Int {
+  let flags =
+    flag(scope.is_strict, strict_flag)
+    + case scope {
+      Settled(is_var_boundary: True, ..) -> var_boundary_flag
+      _ -> 0
     }
+  case scope {
+    Settled(function: Some(facts), ..) -> {
+      let refs = facts.lexical_refs
+      flags
+      + function_flag
+      + flag(facts.is_arrow, arrow_flag)
+      + flag(facts.is_derived_constructor, derived_flag)
+      + flag(facts.uses_own_name, own_name_flag)
+      + flag(facts.lends_this, lends_this_flag)
+      + {
+        flag(refs.this, 1)
+        + flag(refs.active_func, 2)
+        + flag(refs.home_object, 4)
+        + flag(refs.new_target, 8)
+      }
+      * first_lexical
+    }
+    _ -> flags
   }
-  use facts, name <- list.fold(
-    scope_analysis.own_free_names(within.inside, id),
-    facts,
-  )
-  [Reads(name), ..facts]
 }
 
-fn hoisted(within: Within, info: RawFunctionInfo) -> List(Fact) {
-  use #(block, name) <- list.map(info.annexb_candidates)
-  Hoisted(moved(block, within.top), name)
-}
-
-// an order stamp for a tree whose function at `top` has id 1. Stamp 0 is ahead
-// of every scope, whatever their ids
-fn moved(stamp: ScopeId, top: ScopeId) -> ScopeId {
-  case stamp {
-    0 -> 0
-    _ -> stamp - top + 1
+fn flag(on: Bool, flag: Int) -> Int {
+  case on {
+    True -> flag
+    False -> 0
   }
 }
 
-fn lexical_number(refs: lexical.LexicalRefs) -> Int {
-  flag(refs.this, 1)
-  + flag(refs.active_func, 2)
-  + flag(refs.home_object, 4)
-  + flag(refs.new_target, 8)
+fn has(number: Int, flag: Int) -> Bool {
+  int.bitwise_and(number, flag) != 0
 }
 
 fn numbered_lexical(number: Int) -> lexical.LexicalRefs {
-  let on = fn(bit: Int) { int.bitwise_and(number, bit) != 0 }
+  let refs = number / first_lexical
   lexical.LexicalRefs(
-    this: on(1),
-    active_func: on(2),
-    home_object: on(4),
-    new_target: on(8),
+    this: has(refs, 1),
+    active_func: has(refs, 2),
+    home_object: has(refs, 4),
+    new_target: has(refs, 8),
   )
 }
 
@@ -434,195 +370,165 @@ fn numbered_form(number: Int) -> scope.FnForm {
   }
 }
 
-fn add_node(
+// Gives the scope the id `id`, and the ones inside it those after it. Says
+// which id comes next
+fn read_scope(
   packed: BitArray,
-  read: ScopeBuilder,
+  id: ScopeId,
   node: ScopeNode,
-  outer outer: ScopeId,
-  in function: ScopeId,
-) -> ScopeBuilder {
+  free free: List(NameId),
+  // where its text is, for a function that has no note of it
+  text text: ast.Span,
+  // where the text of the function that was packed starts
+  text_start text_start: Int,
+) -> #(ScopeId, Settled) {
   case node {
-    WaitingScope(by:, at:) -> {
-      let id = outer + by
-      let #(raw, read) = open_waiting(read, outline_at(packed, at), id, outer:)
-      close_scope(packed, raw, read, [], [])
-      |> scope_builder.set_fn_packed(id, at)
+    WaitingScope(at:) -> {
+      let Outline(info:, free:) = outline_at(packed, at)
+      let number = info / first_number
+      let settled =
+        SettledLeft(
+          id:,
+          is_strict: has(number, strict_flag),
+          is_arrow: has(number, arrow_flag),
+          lexical_refs: numbered_lexical(number),
+          free:,
+          packed_at: at,
+        )
+      #(id + 1, settled)
     }
-    ScopeNode(by_and_flags:, kind:, facts:, inside:) -> {
-      let id = outer + by_and_flags / above_flags
-      let flags = by_and_flags % above_flags
-      let #(raw, read) = case scope.is_function_kind(kind) {
-        True -> open_function(read, id, outer:, flags:)
-        False -> #(new_scope(id, outer, function, kind, flags), read)
+    ScopeNode(number:, kind:, notes:, inside:) -> {
+      let read =
+        read_notes(
+          list.reverse(notes),
+          NotBoxed,
+          Read(
+            declares: [],
+            blocked: [],
+            free:,
+            hoisted: [],
+            twins: [],
+            text: ast.no_span,
+          ),
+        )
+      let #(next_id, inside) =
+        list.map_fold(inside, id + 1, fn(next_id, inner) {
+          read_scope(
+            packed,
+            next_id,
+            inner,
+            free: [],
+            text: ast.no_span,
+            text_start:,
+          )
+        })
+      let function = case has(number, function_flag) {
+        False -> None
+        True ->
+          Some(
+            Facts(
+              ..scope_analysis.no_facts,
+              is_arrow: has(number, arrow_flag),
+              is_derived_constructor: has(number, derived_flag),
+              free: read.free,
+              uses_own_name: has(number, own_name_flag),
+              lexical_refs: numbered_lexical(number),
+              lends_this: has(number, lends_this_flag),
+              hoisted: read.hoisted,
+              twins: read.twins,
+              text: case read.text == ast.no_span {
+                True -> text
+                False -> ast.move_span(read.text, by: text_start)
+              },
+            ),
+          )
       }
-      close_scope(packed, raw, read, facts, inside)
+      let settled =
+        Settled(
+          id:,
+          kind:,
+          is_strict: has(number, strict_flag),
+          is_var_boundary: has(number, var_boundary_flag),
+          declares: read.declares,
+          annexb_blocked: read.blocked,
+          function:,
+          inside:,
+        )
+      #(next_id, settled)
     }
   }
 }
 
-fn open_waiting(
-  read: ScopeBuilder,
-  outline: Outline,
-  id: ScopeId,
-  outer outer: ScopeId,
-) -> #(RawScope, ScopeBuilder) {
-  let Outline(info:, free:) = outline
-  let flags = info / first_flag % above_flags
-  let #(raw, read) = open_function(read, id, outer:, flags:)
-  // the function reads each of them, or one inside it does
-  let raw_refs =
-    list.fold(free, read.raw_refs, fn(refs, name) {
-      [NameRef(scope: id, name:), ..refs]
-    })
-  let read = ScopeBuilder(..read, raw_refs:)
-  case info / first_lexical {
-    0 -> #(raw, read)
-    refs -> add_fact(#(raw, read), Lexical(refs))
-  }
-}
-
-fn open_function(
-  read: ScopeBuilder,
-  id: ScopeId,
-  outer outer: ScopeId,
-  flags flags: Int,
-) -> #(RawScope, ScopeBuilder) {
-  let info =
-    RawFunctionInfo(
-      ..scope_builder.blank_raw_fn_info,
-      is_arrow: int.bitwise_and(flags, arrow_flag) != 0,
-      is_derived_constructor: int.bitwise_and(flags, derived_flag) != 0,
-    )
-  let functions = dict.insert(read.functions, id, info)
-  #(
-    new_scope(id, outer, id, scope.Function, flags),
-    ScopeBuilder(..read, functions:),
+type Read {
+  Read(
+    declares: List(Held),
+    blocked: List(NameId),
+    free: List(NameId),
+    hoisted: List(NameId),
+    twins: List(Held),
+    text: ast.Span,
   )
 }
 
-fn new_scope(
-  id: ScopeId,
-  outer: ScopeId,
-  function: ScopeId,
-  kind: scope.ScopeKind,
-  flags: Int,
-) -> RawScope {
-  let on = fn(flag: Int) { int.bitwise_and(flags, flag) != 0 }
-  RawScope(
-    ..scope_builder.new_raw_scope(
-      id,
-      Some(outer),
-      function,
-      kind,
-      is_strict: on(strict_flag),
-      opened_at_ref: 0,
-    ),
-    catch_param_simple: on(simple_catch_flag),
-    source_tag: case on(declaration_flag) {
-      True -> scope_builder.FnDeclSource
-      False -> scope_builder.OtherSource
-    },
-    is_var_boundary: on(var_boundary_flag),
-  )
+type InBox {
+  NotBoxed
+  InBox
+  InBoxOnce
 }
 
-// adds the scope with what was noted about it, and the ones inside it
-fn close_scope(
-  packed: BitArray,
-  raw: RawScope,
-  read: ScopeBuilder,
-  facts: List(Fact),
-  inside: List(ScopeNode),
-) -> ScopeBuilder {
-  let #(raw, read) = list.fold(facts, #(raw, read), add_fact)
-  let id = raw.id
-  let children = {
-    use node <- list.map(inside)
-    case node {
-      WaitingScope(by:, ..) -> id + by
-      ScopeNode(by_and_flags:, ..) -> id + by_and_flags / above_flags
-    }
-  }
-  let read =
-    ScopeBuilder(
-      ..set_children(read, id, children),
-      scopes: dict.insert(read.scopes, id, raw),
-      next_id: int.max(read.next_id, id + 1),
-    )
-  use read, node <- list.fold(inside, read)
-  add_node(packed, read, node, outer: id, in: raw.function_scope)
-}
-
-fn set_children(
-  read: ScopeBuilder,
-  id: ScopeId,
-  children: List(ScopeId),
-) -> ScopeBuilder {
-  ScopeBuilder(..read, children_at: dict.insert(read.children_at, id, children))
-}
-
-fn add_fact(
-  to: #(RawScope, ScopeBuilder),
-  fact: Fact,
-) -> #(RawScope, ScopeBuilder) {
-  let #(raw, read) = to
-  let RawScope(id:, function_scope: function, ..) = raw
-  case fact {
-    DeclaredVar(name:) -> #(declare(raw, name, scope.VarBinding), read)
-    DeclaredParam(name:) -> #(declare(raw, name, scope.ParamBinding), read)
-    DeclaredLet(name:) -> #(declare(raw, name, scope.LetBinding), read)
-    DeclaredConst(name:) -> #(declare(raw, name, scope.ConstBinding), read)
-    DeclaredFnName(name:) -> #(declare(raw, name, scope.FnNameBinding), read)
-    EarlyLet(name:) -> #(declare_early(raw, name, scope.LetBinding), read)
-    EarlyConst(name:) -> #(declare_early(raw, name, scope.ConstBinding), read)
-    Shims(count:) -> #(
-      RawScope(
-        ..raw,
-        bindings: dict.from_list(scope_builder.param_shims(count)),
-        next_decl_order: count,
-        non_simple_shim_count: count,
-      ),
-      read,
-    )
-    Reads(name:) -> {
-      let raw_refs = [NameRef(scope: id, name:), ..read.raw_refs]
-      #(raw, ScopeBuilder(..read, raw_refs:))
-    }
-    Written(name:, order_stamp:) -> {
-      let write = AssignRef(scope: id, name:, order_stamp:, region: 0)
-      #(raw, ScopeBuilder(..read, assign_refs: [write, ..read.assign_refs]))
-    }
-    Lexical(refs:) -> {
-      let own_lexical_refs =
-        dict.insert(read.own_lexical_refs, function, numbered_lexical(refs))
-      #(raw, ScopeBuilder(..read, own_lexical_refs:))
-    }
-    TextAt(from:, size:) -> {
-      let text = ast.new_span(from, from + size)
-      #(raw, scope_builder.set_fn_text(read, function, text))
-    }
-    Hoisted(block:, name:) -> {
-      let info = scope_builder.fn_info_at(read, function)
-      let annexb_candidates =
-        list.append(info.annexb_candidates, [#(block, name)])
-      let info = RawFunctionInfo(..info, annexb_candidates:)
-      let functions = dict.insert(read.functions, function, info)
-      #(raw, ScopeBuilder(..read, functions:))
-    }
+// takes the last note first
+fn read_notes(notes: List(Note), boxed: InBox, read: Read) -> Read {
+  case notes {
+    [] -> read
+    [Boxed, ..notes] -> read_notes(notes, InBox, read)
+    [BoxedOnce, ..notes] -> read_notes(notes, InBoxOnce, read)
+    [note, ..notes] ->
+      read_notes(notes, NotBoxed, case note {
+        DeclaredVar(name:) -> holds(read, name, scope.VarBinding, boxed, False)
+        DeclaredParam(name:) ->
+          holds(read, name, scope.ParamBinding, boxed, False)
+        DeclaredLet(name:) -> holds(read, name, scope.LetBinding, boxed, False)
+        DeclaredConst(name:) ->
+          holds(read, name, scope.ConstBinding, boxed, False)
+        DeclaredFnName(name:) ->
+          holds(read, name, scope.FnNameBinding, boxed, False)
+        EarlyLet(name:) -> holds(read, name, scope.LetBinding, boxed, True)
+        EarlyConst(name:) -> holds(read, name, scope.ConstBinding, boxed, True)
+        Blocked(name:) -> Read(..read, blocked: [name, ..read.blocked])
+        Uses(name:) -> Read(..read, free: [name, ..read.free])
+        Hoisted(name:) -> Read(..read, hoisted: [name, ..read.hoisted])
+        Twin(name:) -> {
+          let twin =
+            Held(
+              name:,
+              kind: scope.VarBinding,
+              boxed: boxed != NotBoxed,
+              once: boxed == InBoxOnce,
+              declared_before_use: False,
+            )
+          Read(..read, twins: [twin, ..read.twins])
+        }
+        TextAt(from:, size:) ->
+          Read(..read, text: ast.new_span(from, from + size))
+        Boxed | BoxedOnce -> read
+      })
   }
 }
 
-fn declare(raw: RawScope, name: String, kind: BindingKind) -> RawScope {
-  let decl_order = raw.next_decl_order
-  let binding = RawBinding(kind:, synthetic: False, decl_order:)
-  RawScope(
-    ..raw,
-    bindings: dict.insert(raw.bindings, name, binding),
-    next_decl_order: decl_order + 1,
-  )
-}
-
-fn declare_early(raw: RawScope, name: String, kind: BindingKind) -> RawScope {
-  let declared_before_use = set.insert(raw.declared_before_use, name)
-  RawScope(..declare(raw, name, kind), declared_before_use:)
+fn holds(
+  read: Read,
+  name: NameId,
+  kind: scope.BindingKind,
+  boxed: InBox,
+  declared_before_use: Bool,
+) -> Read {
+  let held =
+    Held(
+      name:,
+      kind:,
+      boxed: boxed != NotBoxed,
+      once: boxed == InBoxOnce,
+      declared_before_use:,
+    )
+  Read(..read, declares: [held, ..read.declares])
 }

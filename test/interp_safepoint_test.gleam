@@ -1,21 +1,22 @@
 import arc/bytecode/lexical
 import arc/bytecode/line_table
+import arc/bytecode/packed_ops
 import arc/internal/tuple_array
 import arc/interp/safepoint
-import arc/interp/state.{type State, Frame, Outermost, SavedFrame, State}
+import arc/interp/state.{
+  type State, AnyValue, Frame, Outermost, SavedFrame, State,
+}
 import arc/parser/ast
 import arc/rt/async as rt_async
-import arc/rt/bytecode.{
-  type FuncTemplate, FnFlags, FuncTemplate, ParkedOp, SuspendedFrame,
-}
+import arc/rt/bytecode.{type FuncTemplate, FuncTemplate, ParkedOp}
 import arc/rt/gc as rt_gc
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, Agent, BirthSettled, BytecodeFn,
-  GenSuspendedYield, HostJob, KHandle, ResumeFrame, SGenerator, classify,
+  type Agent, type Handle, type JsVal, Agent, BirthSettled, BodyWaits,
+  BytecodeFn, GeneratorObj, HostJob, KHandle, SuspendedFrame, classify,
   mk_object, mk_undefined, plain_object,
 }
 import gleam/option.{None, Some}
@@ -51,7 +52,7 @@ fn empty_template() -> FuncTemplate {
     arity: 0,
     length: 0,
     local_count: 1,
-    bytecode: tuple_array.from_list([]),
+    bytecode: packed_ops.from_list([]),
     lines: line_table.from_list([]),
     functions: tuple_array.from_list([]),
     env_descriptors: [],
@@ -62,7 +63,7 @@ fn empty_template() -> FuncTemplate {
     is_async: False,
     is_constructor: False,
     is_class_constructor: False,
-    local_names: None,
+    has_direct_eval: False,
     lexical: lexical.NoLexicalSlots,
     code_kind: lexical.ScriptCode,
     regs: bytecode.NoRegs,
@@ -82,14 +83,12 @@ fn root_state(st: Agent, locals: List(JsVal), stack: List(JsVal)) -> State {
     locals: tuple_array.from_list(locals),
     frame: Frame(
       func:,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
       return_to: Outermost,
       began: rt_gc.began(st),
       depth: st.call_depth,
       try_stack: [],
       call_args: [],
-      eval_env: None,
-      realm: st.realm.id,
     ),
   )
 }
@@ -149,7 +148,7 @@ fn with_caller_frame(state: State, held: JsVal) -> State {
       pc: 1,
       stack: [held],
       locals: state.locals,
-      constructor_this: None,
+      expects: AnyValue,
     )
   State(
     ..state,
@@ -225,7 +224,7 @@ pub fn end_turn_keeps_completion_value_across_drain_test() {
   assert rt_gc.is_live(st, kept_h)
   assert !rt_gc.is_live(st, dead_h)
   assert rt_gc.stats(st).live_count <= base + 2 * threshold
-  assert !set.contains(st.store.pinned_roots, kept_h.id)
+  assert !set.contains(st.store.roots.pinned, kept_h)
 }
 
 pub fn end_turn_leaves_permanent_pins_alone_test() {
@@ -233,7 +232,7 @@ pub fn end_turn_leaves_permanent_pins_alone_test() {
   let #(pinned_h, pinned, st) = new_object(st)
   let st = rt_store.pin_root(st, pinned_h)
   let st = rt_helpers.end_turn(st, [pinned])
-  assert set.contains(st.store.pinned_roots, pinned_h.id)
+  assert set.contains(st.store.roots.pinned, pinned_h)
 }
 
 pub fn parked_frame_roots_its_registers_test() {
@@ -241,31 +240,33 @@ pub fn parked_frame_roots_its_registers_test() {
   let #(local_h, local, st) = new_object(st)
   let #(stacked_h, stacked, st) = new_object(st)
   let #(arg_h, arg, st) = new_object(st)
-  let #(env_h, _, st) = new_object(st)
   let #(dead_h, _, st) = new_object(st)
-  let frame =
+  let #(proto_h, _, st) = new_object(st)
+  let resume =
     SuspendedFrame(
       template: empty_template(),
       pc: 3,
       locals: tuple_array.from_list([mk_undefined(), local]),
       stack: [stacked],
       try_stack: [],
-      eval_env: Some(mk_object(env_h)),
       parked: ParkedOp,
       call_args: [arg],
-      realm: st.realm.id,
-      unit_id: 0,
+      unit: rt_helpers.unit(st),
     )
   let #(gen_h, st) =
     rt_store.cell_new(
       st,
-      SGenerator(state: GenSuspendedYield, resume: ResumeFrame(frame)),
+      plain_object(
+        GeneratorObj(BodyWaits(resume:)),
+        Some(proto_h),
+        prop_map.new(),
+      ),
     )
   let st = rt_gc.collect(st, [gen_h])
   assert rt_gc.is_live(st, local_h)
   assert rt_gc.is_live(st, stacked_h)
   assert rt_gc.is_live(st, arg_h)
-  assert rt_gc.is_live(st, env_h)
+  assert rt_gc.is_live(st, proto_h)
   assert !rt_gc.is_live(st, dead_h)
   let st = rt_gc.collect(st, [])
   assert !rt_gc.is_live(st, local_h)
@@ -277,16 +278,6 @@ pub fn closure_environment_is_traced_test() {
   let #(captured_h, captured, st) = new_object(st)
   let #(dead_h, _, st) = new_object(st)
   let template = empty_template()
-  let flags =
-    FnFlags(
-      is_constructor: False,
-      is_class_constructor: False,
-      is_derived_constructor: False,
-      is_arrow: True,
-      is_generator: False,
-      is_async: False,
-      is_strict: True,
-    )
   let #(fn_h, st) =
     rt_store.cell_new(
       st,
@@ -295,10 +286,8 @@ pub fn closure_environment_is_traced_test() {
           template:,
           env: bytecode.env_from_list([captured]),
           home_object: None,
-          flags:,
           fields_init: None,
-          realm: 0,
-          unit_id: 0,
+          unit: rt_helpers.unit(st),
           birth: BirthSettled,
         ),
         None,

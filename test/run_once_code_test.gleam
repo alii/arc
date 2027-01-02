@@ -123,6 +123,40 @@ pub fn functions_that_are_gone_are_forgotten_test() {
   assert dict.size(engine.agent(eng).store.meta.ran_before) < 5000
 }
 
+fn collect(eng: Engine(Nil), times: Int) -> Engine(Nil) {
+  case times {
+    0 -> eng
+    _ -> {
+      // does nothing when nothing was made since the last time
+      let #(_, eng) = run(eng, "for (let i = 0; i < 3000; i++) ({ i }); 0")
+      collect(engine.collect_garbage(eng), times - 1)
+    }
+  }
+}
+
+pub fn code_that_was_built_again_stays_for_longer_test() {
+  let eng: Engine(Nil) = engine.new()
+  let source =
+    "function make() { return (n) => ({ n }).n + 1 }
+     make()(1); make()(2); make()(3); var f = make(); 0"
+  let #(_, eng) = run(eng, source)
+  let id = template(eng, "f").id
+  let has_code = fn(eng: Engine(Nil)) {
+    let meta = engine.agent(eng).store.meta
+    dict.has_key(meta.threaded, id) || dict.has_key(meta.threaded_before, id)
+  }
+  assert has_code(eng)
+  let eng = collect(eng, 2)
+  assert !has_code(eng)
+  let #(_, eng) = run(eng, "f(1); make()(2); f = make(); 0")
+  assert template(eng, "f").id == id
+  let eng = collect(eng, 9)
+  assert has_code(eng)
+  let #(seen, eng) = run(eng, "f(4)")
+  assert seen == "5"
+  assert !has_code(collect(eng, 11))
+}
+
 // how many functions of a script have code that one function object ran, that
 // went with the object, and that stays
 fn codes(eng: Engine(Nil)) -> #(Int, Int, Int) {
@@ -167,4 +201,33 @@ pub fn code_made_on_a_first_call_goes_with_its_only_function_test() {
   assert codes(eng) == #(2, 0, 2)
   let #(seen, _) = run(eng, "[adder(20)(3), counted()]")
   assert seen == "[ 23, 3 ]"
+}
+
+pub fn a_function_with_code_built_twice_goes_as_soon_as_others_test() {
+  let assert Ok(#(Returned(_), _script, eng)) =
+    engine.eval_script(
+      engine.new(),
+      "function f(a) { /* long enough to be worth leaving for later */ return a + 1 }
+       f(1) + f(2)",
+      called: "script",
+      compile_functions: OnFirstCall(hints.none()),
+      function_text: engine.TextShown,
+      drain: rt_async.drain,
+    )
+  let built = fn(eng: Engine(Nil)) {
+    dict.size(engine.agent(eng).store.meta.threaded_before)
+  }
+  let eng = collect(eng, 2)
+  assert codes(eng) == #(1, 0, 0)
+  // it has to be built again
+  let #(seen, eng) = run(eng, "f(4) + f(5)")
+  assert seen == "11"
+  let eng = collect(eng, 3)
+  assert codes(eng) == #(1, 0, 0)
+  let eng = collect(eng, 1)
+  assert codes(eng) == #(0, 1, 0)
+  assert built(eng) == 0
+  let #(seen, eng) = run(eng, "f(6)")
+  assert seen == "7"
+  assert codes(eng) == #(0, 0, 1)
 }

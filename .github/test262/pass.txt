@@ -53293,6 +53293,7 @@ staging/sm/statements/arrow-function-at-end-of-for-statement-head.js
 staging/sm/statements/arrow-function-in-for-statement-head.js
 staging/sm/statements/for-in-with-declaration.js
 staging/sm/statements/for-in-with-gc-and-unvisited-deletion.js
+staging/sm/statements/for-inof-finally.js
 staging/sm/statements/for-inof-loop-const-declaration.js
 staging/sm/statements/for-inof-name-iteration-expression-contains-index-string.js
 staging/sm/statements/for-loop-declaration-contains-computed-name.js
