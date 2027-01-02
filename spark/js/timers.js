@@ -1352,6 +1352,7 @@ const hasImmediates = () =>
   immediateInfo[kHasOutstanding] !== 0 || immediateInfo[kCount] > 0;
 
 loop.addSource({
+  isTimers: true,
   step() {
     // other sources may never run out of things to do
     if (phase === answers && ++steps > 1000) phase = setImmediates;

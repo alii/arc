@@ -13,7 +13,9 @@
 
   const loop = {
     addSource(source) {
-      sources.push(source);
+      // the timers count what the others do, so that they get their turn too
+      if (source.isTimers) sources.unshift(source);
+      else sources.push(source);
     },
     // for what depends on the program. Modules can be loaded before there is one,
     // and nothing may be asked of the host until then, but what its machine is
@@ -55,9 +57,16 @@
     },
   };
 
+  // after an error that something took, the ticks and promise jobs that are left
+  // wait for the loop's next callback, as in node, unless `goesOn` says otherwise
+  let held = false;
+  let goesOn = false;
+
   // one tick per call, so a throwing tick leaves the rest queued
   function runTick() {
+    if (held) return undefined;
     if (ticks.length === 0) return false;
+    goesOn = false;
     const tick = ticks.shift();
     if (typeof tick === "function") tick();
     else loop.runTick(tick);
@@ -159,6 +168,7 @@
   }
 
   function runMain() {
+    goesOn = true;
     load("node:module");
     return loop.runMain();
   }
@@ -177,7 +187,11 @@
       return true;
     }
     for (let i = 0; i < sources.length; i++) {
-      if (sources[i].step()) return true;
+      goesOn = sources[i].isTimers === true;
+      if (sources[i].step()) {
+        held = false;
+        return true;
+      }
     }
     going = alive();
     return false;
@@ -285,8 +299,10 @@
     wait,
     alive,
     installGlobals,
-    uncaught: withProcess((error, fromPromise) => {
-      return left(loop.uncaught(error, fromPromise));
+    uncaught: withProcess((error, fromPromise, holds) => {
+      const answer = loop.uncaught(error, fromPromise);
+      held = answer.taken && holds && !goesOn;
+      return left(answer);
     }),
     rejected: withProcess((promise, reason) => {
       return left(loop.rejected(promise, reason) ?? { taken: true });

@@ -16,7 +16,9 @@ pub fn bootstrap() -> String {
 
   const loop = {
     addSource(source) {
-      sources.push(source);
+      // the timers count what the others do, so that they get their turn too
+      if (source.isTimers) sources.unshift(source);
+      else sources.push(source);
     },
     // for what depends on the program. Modules can be loaded before there is one,
     // and nothing may be asked of the host until then, but what its machine is
@@ -58,9 +60,16 @@ pub fn bootstrap() -> String {
     },
   };
 
+  // after an error that something took, the ticks and promise jobs that are left
+  // wait for the loop's next callback, as in node, unless `goesOn` says otherwise
+  let held = false;
+  let goesOn = false;
+
   // one tick per call, so a throwing tick leaves the rest queued
   function runTick() {
+    if (held) return undefined;
     if (ticks.length === 0) return false;
+    goesOn = false;
     const tick = ticks.shift();
     if (typeof tick === \"function\") tick();
     else loop.runTick(tick);
@@ -162,6 +171,7 @@ pub fn bootstrap() -> String {
   }
 
   function runMain() {
+    goesOn = true;
     load(\"node:module\");
     return loop.runMain();
   }
@@ -180,7 +190,11 @@ pub fn bootstrap() -> String {
       return true;
     }
     for (let i = 0; i < sources.length; i++) {
-      if (sources[i].step()) return true;
+      goesOn = sources[i].isTimers === true;
+      if (sources[i].step()) {
+        held = false;
+        return true;
+      }
     }
     going = alive();
     return false;
@@ -288,8 +302,10 @@ pub fn bootstrap() -> String {
     wait,
     alive,
     installGlobals,
-    uncaught: withProcess((error, fromPromise) => {
-      return left(loop.uncaught(error, fromPromise));
+    uncaught: withProcess((error, fromPromise, holds) => {
+      const answer = loop.uncaught(error, fromPromise);
+      held = answer.taken && holds && !goesOn;
+      return left(answer);
     }),
     rejected: withProcess((promise, reason) => {
       return left(loop.rejected(promise, reason) ?? { taken: true });
@@ -11228,6 +11244,7 @@ const hasImmediates = () =>
   immediateInfo[kHasOutstanding] !== 0 || immediateInfo[kCount] > 0;
 
 loop.addSource({
+  isTimers: true,
   step() {
     // other sources may never run out of things to do
     if (phase === answers && ++steps > 1000) phase = setImmediates;
@@ -24002,7 +24019,7 @@ const variables = {
   },
 };
 process.env = undefined;
-process.title = \"node\";
+process.title = undefined;
 process.argv = undefined;
 process.execArgv = undefined;
 fixed(\"pid\", undefined);
@@ -24044,6 +24061,7 @@ loop.atStart(() => {
   given = native.facts();
   startedAt = native.now();
   process.env = new Proxy(given.env, variables);
+  process.title = given.argv0;
   process.argv = given.argv;
   process.execArgv = given.execArgv;
   fixed(\"pid\", given.pid);
@@ -25232,7 +25250,11 @@ function reportFatal(error) {
 loop.uncaught = (error, fromPromise) => {
   let code;
   try {
-    if (process._fatalException(error, fromPromise)) return { taken: true };
+    if (process._fatalException(error, fromPromise)) {
+      // there has to be a next callback, for what waits for it
+      loop.modules.load(\"node:timers\").setImmediate(() => {});
+      return { taken: true };
+    }
   } catch (thrown) {
     // a listener for the error threw one of its own
     error = thrown;
@@ -85251,13 +85273,13 @@ loop.runMain = () => {
 
 // only says whether a file is valid
 function check(file) {
-  const found = Module._findPath(file, null, true) || file;
+  const found = Module._resolveFilename(file);
   const source = fs.readFileSync(found, \"utf8\");
   const isModule = found.endsWith(\".mjs\")
     || (found.endsWith(\".js\") && nearestPackage(found)?.[2] === \"module\")
     || compiler.containsModuleSyntax(source);
   if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
-  else wraps.compileFunction(source, found, parameters);
+  else loader.wrapSafe(found, source, undefined, \"commonjs\");
 }
 
 const packages = load(\"internal/modules/package_json_reader\");
@@ -114154,13 +114176,17 @@ class LibuvStreamWrap extends HandleWrap {
   }
   // sends an open socket along with some bytes
   pass(req, bytes, handle) {
-    streamBaseState[kBytesWritten] = bytes.byteLength;
+    const size = bytes.byteLength;
+    streamBaseState[kBytesWritten] = size;
     streamBaseState[kLastWriteWasAsync] = 0;
     streamBaseState[kLastWriteErr] = 0;
     if (this.fd < 0) return UV_EBADF;
+    let taken = 0;
     if (this.sending === undefined) {
-      const { status } = attempt(\"pass\", this.fd, bytes, handle.fd, 0);
-      if (status !== errnoOf(\"ETIMEDOUT\")) return status;
+      const { answer, status } = attempt(\"pass\", this.fd, bytes, handle.fd, 0);
+      if (status !== 0) return status;
+      taken = answer;
+      if (taken === size) return 0;
     }
     streamBaseState[kLastWriteWasAsync] = 1;
     this.queue((done) => {
@@ -114168,7 +114194,9 @@ class LibuvStreamWrap extends HandleWrap {
         done();
         req.oncomplete(status, this, undefined);
       };
-      request(req.frame, finish, \"pass\", this.fd, bytes, handle.fd, -1);
+      // the socket went with the first of the bytes
+      if (taken > 0) request(req.frame, finish, \"send\", this.fd, bytes.subarray(taken));
+      else request(req.frame, finish, \"pass\", this.fd, bytes, handle.fd, -1);
     });
     return 0;
   }
