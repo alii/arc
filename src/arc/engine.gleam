@@ -79,7 +79,7 @@ pub type EvaluatedModule {
 /// the process that runs the engine.
 ///
 /// While it runs code, an engine raises its process's `min_heap_size` to
-/// about 370KB, and puts it back after. Then it also collects the process's
+/// about 1MB, and puts it back after. Then it also collects the process's
 /// garbage if there is much, no message waits and it last did so some time ago,
 /// since a process that waits keeps its heap as it is. The builtins are made
 /// once for the whole VM and kept in `persistent_term`, where every engine

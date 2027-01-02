@@ -1,4 +1,6 @@
 import arc/engine.{Returned}
+import gleam/int
+import gleam/list
 
 fn run(source: String) -> String {
   let eng = engine.new()
@@ -77,8 +79,13 @@ fn cost(setup: String, loop: String) -> Int {
   let eng = engine.new()
   let assert Ok(#(Returned(_), eng)) = engine.eval(eng, setup)
   let assert Ok(#(Returned(_), eng)) = engine.eval(eng, loop)
-  use <- reductions
-  engine.eval(eng, loop)
+  // some of them have a collection, which walks the whole array
+  let #(_, costs) = {
+    use eng, loop <- list.map_fold(list.repeat(loop, 4), eng)
+    let assert Ok(#(Returned(_), later)) = engine.eval(eng, loop)
+    #(later, reductions(fn() { engine.eval(eng, loop) }))
+  }
+  list.fold(costs, 1_000_000_000, int.min)
 }
 
 // the few elements in front move instead of all the others

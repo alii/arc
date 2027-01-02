@@ -2500,7 +2500,7 @@ pub type StoreMeta {
     young_start: Int,
     // live_count right after the last major gc
     major_live: Int,
-    // one put off for longer counts for more
+    // each counts for as many eighths of gc_threshold as come between it and the next
     minors_since_major: Int,
     // the protos whose chain takes plain index writes, see arc_rt_obj_ffi
     plain_index_protos: Dict(Int, IndexMemo),

@@ -15,11 +15,9 @@
 -compile({inline, [opened/1, compact_shaped/1, compact_view/1, compact_buffer/1, made/2,
                    put_cell/3, set_stored/3]}).
 
-%% in words
--define(ROOM, 46422).
-%% and how much it is for a run that the engine has collected in so many times
--define(MORE_ROOM, 121536).
--define(MANY_COLLECTIONS, 4).
+%% in words, for what a run makes, and as much again for its binaries
+-define(ROOM, 121536).
+%% how many small collections the VM had by the engine's last one in this run, or none
 -define(COLLECTIONS, arc_collections).
 -define(ROOM_FOR_BINARIES, arc_room_for_binaries).
 %% when the next rest after a run may come, and how many words there must be for it. It
@@ -352,38 +350,24 @@ versions(Modules) -> [erlang:module_loaded(M) andalso M:module_info(md5) || M <-
 with_room(CollectAfter, Run) ->
     case get(?COLLECTIONS) of
         undefined -> given_room(CollectAfter, Run);
-        %% one within another has the room already, and only gives back what more it got
-        Outer ->
-            put(?COLLECTIONS, 0),
-            try Run()
-            after
-                case put(?COLLECTIONS, Outer) of
-                    {minor_gcs, _, Words} -> process_flag(min_heap_size, Words);
-                    _ -> ok
-                end
-            end
+        %% one within another has the room already
+        _ -> Run()
     end.
 
 given_room(CollectAfter, Run) ->
     try process_flag(min_heap_size, ?ROOM) of
         Words ->
             Words > ?ROOM andalso process_flag(min_heap_size, Words),
-            case get(?ROOM_FOR_BINARIES) of
-                %% what every process starts with
-                ?ROOM -> in_room(CollectAfter, Run, Words);
-                Known ->
-                    Binaries = process_flag(min_bin_vheap_size, ?ROOM),
-                    case max(Binaries, case Known of undefined -> ?ROOM; _ -> Known end) of
-                        ?ROOM -> ok;
-                        Room -> process_flag(min_bin_vheap_size, Room)
-                    end,
-                    %% finding out goes through every message that waits for the process, so
-                    %% only the first run does, and the others go by the last collection
-                    Known =:= undefined andalso binaries_piled_up(),
-                    try in_room(CollectAfter, Run, Words)
-                    after
-                        process_flag(min_bin_vheap_size, Binaries)
-                    end
+            Known = get(?ROOM_FOR_BINARIES),
+            Needed = case Known of undefined -> ?ROOM; _ -> Known end,
+            Binaries = process_flag(min_bin_vheap_size, Needed),
+            Binaries > Needed andalso process_flag(min_bin_vheap_size, Binaries),
+            %% finding out goes through every message that waits for the process, so only the
+            %% first run does, and the others go by the last collection
+            Known =:= undefined andalso binaries_piled_up(),
+            try in_room(CollectAfter, Run, Words)
+            after
+                process_flag(min_bin_vheap_size, Binaries)
             end
     catch
         %% not flags atomvm has
@@ -391,7 +375,7 @@ given_room(CollectAfter, Run) ->
     end.
 
 in_room(CollectAfter, Run, Words) ->
-    put(?COLLECTIONS, 0),
+    put(?COLLECTIONS, none),
     Result =
         try Run()
         after
@@ -442,26 +426,21 @@ without_garbage(Kept) ->
     erlang:garbage_collect(),
     Kept.
 
-%% A run that goes on making objects gets more room. Most of them are garbage when the
-%% engine next collects, and with room for all until then the VM needn't copy them once
+%% Most of what a run makes is garbage when the engine next collects. Where there was room
+%% for all of it since the last time, or nearly, this is when the VM has the least to copy
 collected() ->
     get(?BINARIES) =:= freeing andalso free_binaries(),
     case get(?COLLECTIONS) of
         undefined -> nil;
-        N when is_integer(N), N < ?MANY_COLLECTIONS -> put(?COLLECTIONS, N + 1);
-        N when is_integer(N) ->
-            Words = process_flag(min_heap_size, ?MORE_ROOM),
-            Words > ?MORE_ROOM andalso process_flag(min_heap_size, Words),
-            put(?COLLECTIONS, {minor_gcs, minor_gcs(), Words});
-        {minor_gcs, Before, Words} ->
+        none -> put(?COLLECTIONS, minor_gcs());
+        Before ->
             Now = case minor_gcs() of
-                %% all had room, and this is the time to drop them
                 N when N =:= Before; N =:= Before + 1 ->
                     erlang:garbage_collect(self(), [{type, minor}]),
                     minor_gcs();
                 N -> N
             end,
-            put(?COLLECTIONS, {minor_gcs, Now, Words})
+            put(?COLLECTIONS, Now)
     end,
     nil.
 

@@ -742,7 +742,7 @@ pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
 fn is_major_due(meta: StoreMeta, live: Int, minors: Int) -> Bool {
   let floor = live / 2
   meta.live_count - live >= int.max(2 * meta.gc_threshold, floor)
-  || minors * meta.gc_threshold
+  || minors * meta.gc_threshold / 8
   >= int.max(minors_per_major * meta.gc_threshold, floor)
 }
 
@@ -1008,12 +1008,21 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
       False,
       fn(_) { None },
     )
-  // the next one will likely walk as much, so as much has to be made first
-  let thresholds = int.max(1, walked / { 2 * meta.gc_threshold })
+  // Where little stays alive the next one comes so soon that the VM's own collector,
+  // which follows it, still has room for all that was made, and most of it is dead.
+  // Where much does, it gets time to die. And as much has to be made as the next one
+  // will likely walk
+  let made_first =
+    int.clamp(
+      survivors * 16,
+      min: meta.gc_threshold * 5 / 8,
+      max: meta.gc_threshold * 2,
+    )
+    |> int.max(walked / 2)
   Agent(
     ..st,
     cells:,
-    gc_at: st.next_id + thresholds * meta.gc_threshold,
+    gc_at: st.next_id + made_first,
     store: Store(
       ..store,
       roots: roots_seen(st),
@@ -1028,7 +1037,8 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
         realms: list.filter(meta.realms, is_cell(_, cells)),
         old_gen: cells,
         young_start: st.next_id,
-        minors_since_major: meta.minors_since_major + thresholds,
+        minors_since_major: meta.minors_since_major
+          + int.max(1, made_first * 8 / meta.gc_threshold),
         times_put_off: 0,
         ran_once: dict.new(),
         ran_before: ran(meta),
