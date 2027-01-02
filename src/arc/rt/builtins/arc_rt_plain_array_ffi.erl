@@ -4,6 +4,7 @@
 -export([call/4, species/2]).
 
 -include("../arc_rt_layout.hrl").
+-compile({inline, [at/5]}).
 
 -define(TREE, arc_tree_array_ffi).
 %% more than this many are shared or added to, where fewer are copied
@@ -158,15 +159,7 @@ method(array_prototype_join, St, _, Items, _, Args) ->
             end;
         _ -> miss
     end;
-method(array_prototype_at, St, _, Items, _, [I | _]) when ?IS_INT(I) ->
-    case ?ITEM_COUNT(Items) of
-        Len when I >= Len; I < -Len -> {done, undefined, St};
-        Len ->
-            case ?TREE:get_or_hole(if I < 0 -> Len + I; true -> I end, Items) of
-                ?ELEMS_HOLE -> miss;
-                V -> {done, V, St}
-            end
-    end;
+method(array_prototype_at, St, _, Items, _, Args) -> at(St, ?ITEM_COUNT(Items), 0, Items, Args);
 method(array_prototype_fill, St, This, Items, Proto, Args) ->
     Len = ?ITEM_COUNT(Items),
     fill(St, This, Len, Len, {?ELEMS_DENSE, Items}, Proto, Args);
@@ -176,41 +169,84 @@ method(array_prototype_shift, St, This, Items, Proto, _) ->
 method(array_prototype_unshift, St, This, Items, Proto, [_ | _] = Args) ->
     unshift(St, This, ?ITEM_COUNT(Items), 0, Items, Proto, Args);
 method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args) ->
-    Len = ?ITEM_COUNT(Items),
+    splice(St, This, ?ITEM_COUNT(Items), 0, Items, Proto, Args);
+method(_, _, _, _, _, _) -> miss.
+
+splice(St, This, Len, Off, Slots, Proto, Args) ->
     {At, Count, New} = case Args of
         [A] -> {place(A, Len, 0), Len, []};
         [A, C | More] -> {place(A, Len, 0), C, More}
     end,
-    case ?IS_INT(At) andalso ?IS_INT(Count) andalso ?TREE:is_whole_from(Items, At)
+    case ?IS_INT(At) andalso ?IS_INT(Count) andalso moves_freely(St, Len, Off, Slots, Proto)
          andalso species(St, Proto) of
         St1 when is_tuple(St1) ->
-            splice(St1, This, Items, Proto, Len, At, max(0, min(Count, Len - At)), New);
+            splice(St1, This, Len, Off, Slots, Proto, At, max(0, min(Count, Len - At)), New);
         _ -> miss
-    end;
-method(_, _, _, _, _, _) -> miss.
+    end.
 
-splice(St, This, Items, Proto, Len, At, Count, New) ->
+splice(St, This, Len, Off, Slots, Proto, At, Count, New) ->
     Len1 = Len + length(New) - Count,
-    case Len1 =< Len
-         orelse Len1 < ?MAX_DENSE_INDEX
-             andalso arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len,
-                                                 Len1 - Len) of
-        false -> miss;
-        Free ->
-            {Off, Slots, Gone} = spliced(Items, At, Count, New),
+    Free = Len1 =< Len
+        orelse Len1 < ?MAX_DENSE_INDEX
+            andalso arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len,
+                                                Len1 - Len),
+    case Free =/= false andalso spliced(Off, Slots, At, Count, New) of
+        {Off1, Slots1, Gone} ->
             St1 = arc_rt_obj_ffi:remembering(Free, St),
-            made(with(St1, This, cell_at(Off, Slots, Len1, Proto)), Gone, Proto)
+            made(with(St1, This, cell_at(Off1, Slots1, Len1, Proto)), Gone, Proto);
+        _ -> miss
     end.
 
 %% of an array that has more length than items, or begins after some empty slots
 loosely(array_prototype_fill, St, This, Len, ?ELEMS_NONE, Proto, Args) ->
     fill(St, This, Len, 0, ?ELEMS_NONE, Proto, Args);
-loosely(array_prototype_shift, St, This, Len, {?ELEMS_SHIFTED, Off, Slots}, Proto, _) ->
-    shift(St, This, Len, Off, Slots, Proto);
-loosely(array_prototype_unshift, St, This, Len, {?ELEMS_SHIFTED, Off, Slots}, Proto,
-        [_ | _] = Args) ->
-    unshift(St, This, Len, Off, Slots, Proto, Args);
+loosely(Which, St, This, Len, {?ELEMS_SHIFTED, Off, Slots} = Els, Proto, Args) ->
+    case Which of
+        array_prototype_shift -> shift(St, This, Len, Off, Slots, Proto);
+        array_prototype_unshift when Args =/= [] ->
+            unshift(St, This, Len, Off, Slots, Proto, Args);
+        array_prototype_splice when Args =/= [] ->
+            splice(St, This, Len, Off, Slots, Proto, Args);
+        array_prototype_at -> at(St, Len, Off, Slots, Args);
+        array_prototype_fill -> fill(St, This, Len, Len, Els, Proto, Args);
+        array_prototype_slice ->
+            case between(Args, Len) of
+                {From, To} when To - From < Len -> few_of(St, Off + From, Off + To, Slots, Proto);
+                {_, _} -> from_first(Which, St, This, Args);
+                miss -> miss
+            end;
+        _ when Which =:= array_prototype_reverse; Which =:= array_prototype_concat;
+               Which =:= array_prototype_flat ->
+            from_first(Which, St, This, Args);
+        _ -> miss
+    end;
 loosely(_, _, _, _, _, _, _) -> miss.
+
+%% for a method that goes through the whole of an array
+from_first(Which, St, This, Args) ->
+    Cell = {?SOBJECT_TAG, _, Proto, _, _, _} = arc_rt_arena_ffi:get(This, element(?AGENT_CELLS, St)),
+    case arc_rt_elements_ffi:settled(St, This, Cell) of
+        {Items, St1} -> method(Which, St1, This, Items, Proto, Args);
+        none -> miss
+    end.
+
+few_of(St, From, To, Slots, Proto) ->
+    case species(St, Proto) of
+        no -> miss;
+        St1 ->
+            case ?TREE:range_list(Slots, From, max(0, To - From)) of
+                {?SOME, Values} -> made(St1, ?TREE:from_list(Values), Proto);
+                ?NONE -> miss
+            end
+    end.
+
+at(St, Len, Off, Slots, [I | _]) when ?IS_INT(I), I < Len, I >= -Len ->
+    case ?TREE:get_or_hole(Off + if I < 0 -> Len + I; true -> I end, Slots) of
+        ?ELEMS_HOLE -> miss;
+        V -> {done, V, St}
+    end;
+at(St, _, _, _, [I | _]) when ?IS_INT(I) -> {done, undefined, St};
+at(_, _, _, _, _) -> miss.
 
 %% the whole of it, or any part of one with few items
 fill(St, This, Len, Was, Els, Proto, Args) ->
@@ -306,22 +342,25 @@ part(_, _, Items, _, From, To) ->
         ?NONE -> false
     end.
 
-%% with New in place of the Count items from At on, and those
-spliced({?VEC_TAG, _, _, _, _, _} = Items, At, Count, New) ->
-    {?SOME, Gone} = ?TREE:range_list(Items, At, Count),
-    {Off, Slots} = case New of
-        [] when At =:= 0 -> ?TREE:drop_first(0, Items, Count);
-        _ when At =:= 0, Count =:= 0 -> ?TREE:prepend(0, Items, New);
-        _ when length(New) =:= Count -> {0, put_from(New, At, Items)};
-        _ -> ?TREE:splice(0, Items, At, Count, New)
-    end,
-    {Off, Slots, ?TREE:from_list(Gone)};
-spliced(Items, At, 1, []) ->
+%% with New in place of the Count items from At on, and those, or miss where one is a hole
+spliced(Off, Items, At, Count, New) when Off > 0; element(1, Items) =:= ?VEC_TAG ->
+    case ?TREE:range_list(Items, Off + At, Count) of
+        {?SOME, Gone} ->
+            {Off1, Slots} = case New of
+                [] when At =:= 0 -> ?TREE:drop_first(Off, Items, Count);
+                _ when At =:= 0, Count =:= 0 -> ?TREE:prepend(Off, Items, New);
+                _ when length(New) =:= Count -> {Off, put_from(New, Off + At, Items)};
+                _ -> ?TREE:splice(Off, Items, At, Count, New)
+            end,
+            {Off1, Slots, ?TREE:from_list(Gone)};
+        ?NONE -> miss
+    end;
+spliced(_, Items, At, 1, []) ->
     {0, erlang:delete_element(At + 1, Items), {element(At + 1, Items)}};
-spliced(Items, At, 1, [V]) ->
+spliced(_, Items, At, 1, [V]) ->
     {0, setelement(At + 1, Items, V), {element(At + 1, Items)}};
-spliced(Items, At, 0, [V]) -> {0, ?TREE:inserted(At, V, Items), {}};
-spliced(Items, At, Count, New) ->
+spliced(_, Items, At, 0, [V]) -> {0, ?TREE:inserted(At, V, Items), {}};
+spliced(_, Items, At, Count, New) ->
     {Before, Rest} = lists:split(At, tuple_to_list(Items)),
     {Gone, After} = lists:split(Count, Rest),
     {0, ?TREE:from_list(Before ++ New ++ After), list_to_tuple(Gone)}.

@@ -564,6 +564,8 @@ items(What, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) ->
         true when Props =:= #{} ->
             case Elems of
                 {?ELEMS_DENSE, Items} -> in_slots(arc_tree_array_ffi:to_list(Items), 0, What);
+                {?ELEMS_SHIFTED, Off, Items} ->
+                    in_slots(arc_tree_array_ffi:list_from(Off, Items), 0, What);
                 _ -> [item(What, I, V) || {I, V} <- arc_rt_elements_ffi:numbered(Elems)]
             end;
         true when map_size(Props) >= ?LARGE_DICTIONARY ->
@@ -790,6 +792,13 @@ loop(St, Obj) ->
                 true -> {[{for_in, Obj, ?ITEM_COUNT(Items)} | 0], St};
                 false -> loop_over(Obj, for_in(St, Obj))
             end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Items}, _}
+          when Props =:= #{} ->
+            case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS)
+                 andalso arc_tree_array_ffi:range_list(Items, Off, Len) =/= ?NONE of
+                true -> {[{for_in, Obj, Len} | 0], St};
+                false -> loop_over(Obj, for_in(St, Obj))
+            end;
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
             case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS) andalso places(Props, Elems) of
                 false -> loop_over(Obj, for_in(St, Obj));
@@ -889,6 +898,8 @@ next_listed(Cells, [{_, Obj, Size} = Who | I]) when is_integer(I), I < Size ->
     Cell = arc_rt_arena_ffi:get(Obj, Cells),
     Has = case Cell of
         {?SARRAY_TAG, Items, _} -> arc_tree_array_ffi:get_or_hole(I, Items) =/= ?ELEMS_HOLE;
+        {?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, Off, Items}, _} ->
+            arc_tree_array_ffi:get_or_hole(Off + I, Items) =/= ?ELEMS_HOLE;
         _ -> false
     end orelse may_have(Cells, Cell, {?KEY_INDEX, I}, ?MAX_PROTO_HOPS),
     case Has of
