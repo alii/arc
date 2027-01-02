@@ -728,6 +728,23 @@
 %% shapes shared with emitted code
 %% the js exception as it is raised and caught, fixed by carder rt_exn
 -define(JS_THROW(St, E), {wasm_exn, 0, [St, E]}).
+%% what Call gives, where its agent is the variable Deeper, and it counts towards the depth
+%% of calls, so that one without an end is a RangeError. Only once in a function
+-define(COUNTED(St, Deeper, Call),
+        case element(?AGENT_CALL_DEPTH, St) of
+            Depth when Depth < ?MAX_CALL_DEPTH, tuple_size(St) =:= ?AGENT_SIZE ->
+                Deeper = setelement(?AGENT_CALL_DEPTH, St, Depth + 1),
+                try Call of
+                    {Given, After} when tuple_size(After) =:= ?AGENT_SIZE ->
+                        {Given, setelement(?AGENT_CALL_DEPTH, After, Depth)};
+                    miss -> miss
+                catch
+                    error:?JS_THROW(After, Thrown) ->
+                        arc_rt_store_ffi:throw(setelement(?AGENT_CALL_DEPTH, After, Depth),
+                                               Thrown)
+                end;
+            _ -> 'arc@rt@store':stack_overflow(St)
+        end).
 %% call frame handed to compiled code
 -define(FRAME(This, Fn, Home, NewTarget), {This, Fn, Home, NewTarget}).
 

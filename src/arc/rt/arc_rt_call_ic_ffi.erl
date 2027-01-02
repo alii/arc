@@ -1,7 +1,7 @@
 %% aot call site ics and direct entry; exports may answer {miss, St}
 -module(arc_rt_call_ic_ffi).
 -export([call_by_kind/4, call_by_kind0/3, call_by_kind1/4, call_by_kind2/5,
-         call_by_kind3/6,
+         call_by_kind3/6, getter/3, setter/4,
          call_method_ic/6, call_method_ic0/5,
          call_method_ic1/6, call_method_ic2/7, call_method_ic3/8,
          new_direct/3, prepare_compiled_call/4]).
@@ -25,6 +25,12 @@ call_by_kind2(St, F, This, A, B) ->
     dispatch_kind(St, F, This, 2, A, B, undefined).
 call_by_kind3(St, F, This, A, B, C) ->
     dispatch_kind(St, F, This, 3, A, B, C).
+
+%% these count, as they aren't seen to be calls
+getter(St, F, This) ->
+    ?COUNTED(St, St1, dispatch_kind(St1, F, This, 0, undefined, undefined, undefined)).
+setter(St, F, This, V) ->
+    ?COUNTED(St, St1, dispatch_kind(St1, F, This, 1, V, undefined, undefined)).
 
 dispatch_kind(St, F, This, N, A, B, C) when ?IS_HANDLE(F) ->
     case arena_get(F, element(?AGENT_CELLS, St)) of
@@ -54,12 +60,15 @@ dispatch_kind(St, F, This, N, A, B, C) when ?IS_HANDLE(F) ->
                     end;
                 {?BOUNDFN_TAG, Target, Bound, First, _, _, _} ->
                     Args = First ++ arg_list(N, A, B, C),
-                    dispatch_kind(St, Target, Bound, Args, undefined, undefined, undefined);
+                    bound(St, Target, Bound, Args);
                 _ -> call_general(St, F, This, N, A, B, C)
             end;
         _ -> call_general(St, F, This, N, A, B, C)
     end;
 dispatch_kind(St, F, This, N, A, B, C) -> call_general(St, F, This, N, A, B, C).
+
+bound(St, F, This, Args) ->
+    ?COUNTED(St, St1, dispatch_kind(St1, F, This, Args, undefined, undefined, undefined)).
 
 call_general(St, F, This, N, A, B, C) ->
     'arc@rt@call':call(St, F, This, arg_list(N, A, B, C)).
@@ -495,7 +504,8 @@ new_direct(St, Ctor, Args) when ?IS_HANDLE(Ctor) ->
                element(?FNFLAGS_IS_GENERATOR, Flags) =:= false,
                element(?FNFLAGS_IS_ASYNC, Flags) =:= false, ?IS_HANDLE(Proto) ->
             new_direct_apply(St, Cells, Ctor, Kind, Proto, Args);
-        {?SOBJECT_TAG, Kind, _, _, _, _} -> arc_rt_construct_ffi:new(St, Ctor, Kind, Args, Ctor);
+        {?SOBJECT_TAG, Kind, _, _, _, _} ->
+            ?COUNTED(St, St1, arc_rt_construct_ffi:new(St1, Ctor, Kind, Args, Ctor));
         _ -> {miss, St}
     end;
 new_direct(St, _, _) -> {miss, St}.
