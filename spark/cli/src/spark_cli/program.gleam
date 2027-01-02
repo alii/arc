@@ -17,13 +17,14 @@ import spark/io.{
   Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
   CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io, Kill,
   KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
-  NameOf, NameServers, Names, NamesOf, NextSignal, Number, Offer, OfferTo, Open,
-  ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
-  Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
-  Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
-  Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout, Sync, Text,
-  TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink,
-  WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
+  NameOf, NameServers, Names, NamesOf, NextChanges, NextSignal, Number, Offer,
+  OfferTo, Open, ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile,
+  Readdir, Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename,
+  Reset, Rmdir, Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode,
+  SetTimes, Shutdown, Spawn, StartZlib, Stat, StatFs, StatOpen, Stderr, Stdout,
+  Sync, Text, TimeOfDay, TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots,
+  Unlink, WaitFor, Watch, WatchSignal, WindowSize, Write, WriteAt, Zone,
+  ZoneRules,
 }
 import spark/platform.{type Platform}
 import spark_cli/files.{type Files}
@@ -31,6 +32,7 @@ import spark_cli/handles.{type Handles, type Vm, Vm}
 import spark_cli/load
 import spark_cli/machine
 import spark_cli/terminal
+import spark_cli/watch
 
 /// what to run and what it runs with
 pub type Program {
@@ -265,6 +267,8 @@ fn perform(
     WatchSignal(signal:) ->
       handles.watch_signal(handles, signal, program.owns_vm)
     NextSignal(fd:) -> handles.next_signal(handles, fd)
+    Watch(path:) -> watch.start(handles, path)
+    NextChanges(fd:) -> watch.next(handles, fd)
     CpuTime -> cpu_time()
     Memory -> memory()
     Clock -> clock()
@@ -323,7 +327,8 @@ fn perform(
     ReceiveFrom(fd:) -> handles.receive_from(handles, fd)
     Lookup(host:, family:) -> handles.lookup(host, family)
     StartZlib(stream:) -> handles.start_zlib(handles, stream)
-    FeedZlib(fd:, data:, flush:) -> handles.feed_zlib(handles, fd, data, flush)
+    FeedZlib(fd:, data:, is_last:) ->
+      handles.feed_zlib(handles, fd, data, is_last)
     Exit(code:) -> {
       case program.owns_vm {
         True -> {

@@ -24,6 +24,14 @@ const schemeOnly = new Set([
   "vfs",
 ]);
 
+// modules that are only there when an option asks for them
+const gated = {
+  __proto__: null,
+  "stream/iter": "--experimental-stream-iter",
+  "zlib/iter": "--experimental-stream-iter",
+};
+const isOpen = (id) => gated[id] === undefined || getOptionValue(gated[id]);
+
 const bare = (name) => (name.startsWith("node:") ? name.slice(5) : name);
 
 // node's own files are only in here once a test has asked for one
@@ -45,6 +53,7 @@ class BuiltinModule {
     loop.modules
       .names()
       .filter((name) => name.startsWith("node:"))
+      .filter((name) => isOpen(bare(name)))
       .map((name) => [bare(name), new BuiltinModule(bare(name))]),
   );
   constructor(id) {
@@ -163,6 +172,8 @@ const homes = {
   "node:querystring": ["internal/querystring"],
   "node:readline": ["internal/readline"],
   "node:stream": ["internal/streams"],
+  "node:stream/iter": ["internal/streams/iter"],
+  "node:zlib/iter": ["internal/streams/iter/transform"],
   "node:stream/web": ["internal/webstreams"],
   "node:test": ["internal/test_runner", "internal/error_serdes", "internal/watch_mode"],
   "node:timers": ["internal/timers", "internal/linkedlist", "internal/priority_queue"],
