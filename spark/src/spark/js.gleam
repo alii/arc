@@ -903,8 +903,17 @@ function isArrayIndex(key) {
   );
 }
 
+// node's constants can't be changed
+function fixed(constants) {
+  for (const name in constants) {
+    Object.defineProperty(constants, name, { writable: false, configurable: false });
+  }
+  return constants;
+}
+
 // node's zlib constants, by name
-const zlibConstants = {
+const zlibConstants = fixed({
+  __proto__: null,
   Z_NO_FLUSH: 0,
   Z_PARTIAL_FLUSH: 1,
   Z_SYNC_FLUSH: 2,
@@ -1075,11 +1084,11 @@ const zlibConstants = {
   ZSTD_error_dstBuffer_null: 74,
   ZSTD_error_noForwardProgress_destFull: 80,
   ZSTD_error_noForwardProgress_inputEmpty: 82,
-};
+});
 
 // node's fs constants, with linux's numbers, which are also what an Open want
 // carries
-const fsConstants = {
+const fsConstants = fixed({
   __proto__: null,
   UV_FS_SYMLINK_DIR: 1,
   UV_FS_SYMLINK_JUNCTION: 2,
@@ -1141,7 +1150,7 @@ const fsConstants = {
   COPYFILE_FICLONE: 2,
   UV_FS_COPYFILE_FICLONE_FORCE: 4,
   COPYFILE_FICLONE_FORCE: 4,
-};
+});
 
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
@@ -25801,6 +25810,15 @@ const constantsFor = {
 };
 
 const constants = constantsFor[given.platform];
+// node's can't be changed, other than the objects they're in
+Object.freeze(constants.signals);
+for (const object of [constants, ...Object.values(constants)]) {
+  for (const name in object) {
+    if (typeof object[name] === \"number\") {
+      Object.defineProperty(object, name, { writable: false, configurable: false });
+    }
+  }
+}
 
 // node lets these be used where a string is wanted: `${os.platform}`
 function reader(read) {
@@ -51744,6 +51762,32 @@ const constants = internal.internalBinding(\"constants\").zlib;
 const owner_symbol = Symbol(\"owner_symbol\");
 const EMPTY = new Uint8Array(0);
 
+// a program can give a typed array a length of its own, so we ask for the real one
+function lengthOf(view) {
+  const { DataViewPrototypeGetByteLength, TypedArrayPrototypeGetByteLength } =
+    internal.primordials;
+  return view instanceof DataView
+    ? DataViewPrototypeGetByteLength(view)
+    : TypedArrayPrototypeGetByteLength(view);
+}
+
+// a write's callback gets a turn of the loop to itself, as in node, so what
+// reads the stream runs before the next piece is made
+const finished = [];
+loop.addSource({
+  step() {
+    const next = finished.shift();
+    if (next === undefined) return false;
+    const prior = native.setContext(next.frame);
+    next.handle.written();
+    native.setContext(prior);
+    return true;
+  },
+  wait: () => (finished.length > 0 ? 0 : -1),
+  alive: () => finished.length > 0,
+  resources: () => finished.map(() => \"ZLIB\"),
+});
+
 // one compression or decompression in progress. Node's javascript gives it
 // input and a buffer for output, and what doesn't fit waits for the next call
 class Handle {
@@ -51751,35 +51795,58 @@ class Handle {
   // set when the last call filled its output buffer, so the next one only
   // collects
   #draining = false;
+  #writing = false;
+  // for one that doesn't give all its output at once: whether it has more, and how
+  // much of its last input came after the end
+  hasMore = false;
+  unread = 0;
+  // the arguments for onerror once the output before it is gone
+  failure;
   writeState;
   processCallback;
 
-  // returns every byte of new output from this write, or undefined after
-  // reporting an error through onerror
-  produce(chunk, flush) {
+  // returns the new output from this write, or undefined after reporting an
+  // error through onerror
+  produce(chunk, flush, room) {
     throw new Error(\"not a real handle\");
   }
 
+  // back to before the first write, or false after reporting why not
+  restart() {}
+
   #step(flush, input, inOff, inLen, out, outOff, outLen) {
-    if (!this.#draining) {
-      const chunk =
-        inLen > 0
-          ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
-          : EMPTY;
-      const produced = this.produce(chunk, flush);
-      if (produced === undefined) return false;
-      this.#pending = produced;
+    if (inLen > 0 && inOff + inLen > lengthOf(input)) throw outOfBounds(\"input\");
+    if (outLen < 0 || outOff + outLen > lengthOf(out)) throw outOfBounds(\"output\");
+    let chunk =
+      inLen > 0 && !this.#draining
+        ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
+        : EMPTY;
+    let isNew = !this.#draining;
+    let count = 0;
+    do {
+      if (this.#pending.length === 0 && (isNew || this.hasMore)) {
+        const produced = this.produce(chunk, flush, outLen - count);
+        if (produced === undefined) return false;
+        this.#pending = produced;
+        chunk = EMPTY;
+        isNew = false;
+      }
+      const size = Math.min(outLen - count, this.#pending.length);
+      if (size > 0) {
+        new Uint8Array(out.buffer, out.byteOffset + outOff + count, size).set(
+          this.#pending.subarray(0, size),
+        );
+        this.#pending = this.#pending.subarray(size);
+        count += size;
+      }
+    } while (count < outLen && this.hasMore);
+    this.#draining = count === outLen;
+    if (this.failure !== undefined && !this.#draining) {
+      this.onerror(...this.failure);
+      return false;
     }
-    const count = Math.min(outLen, this.#pending.length);
-    if (count > 0) {
-      new Uint8Array(out.buffer, out.byteOffset + outOff, count).set(
-        this.#pending.subarray(0, count),
-      );
-      this.#pending = this.#pending.subarray(count);
-    }
-    this.#draining = outLen - count === 0;
     this.writeState[0] = outLen - count;
-    this.writeState[1] = 0;
+    this.writeState[1] = this.unread;
     return true;
   }
 
@@ -51789,17 +51856,43 @@ class Handle {
 
   write(flush, input, inOff, inLen, out, outOff, outLen) {
     if (this.#step(flush, input, inOff, inLen, out, outOff, outLen)) {
-      loop.nextTick(() => this.processCallback());
+      this.#writing = true;
+      finished.push({ handle: this, frame: native.getContext() });
     }
   }
 
-  cleared() {
+  written() {
+    this.#writing = false;
+    this.processCallback();
+  }
+
+  reset() {
+    if (this.#writing) {
+      throw new Error(\"Cannot reset zlib stream while a write is in progress\");
+    }
+    if (this.restart() === false) return;
     this.#pending = EMPTY;
     this.#draining = false;
+    this.hasMore = false;
+    this.unread = 0;
+    this.failure = undefined;
   }
 
   close() {}
 }
+
+function outOfBounds(what) {
+  return Object.assign(new RangeError(what + \" buffer is out of bounds\"), {
+    code: \"ERR_OUT_OF_RANGE\",
+  });
+}
+
+const ended = [\"unexpected end of file\", constants.Z_BUF_ERROR, \"Z_BUF_ERROR\"];
+const junk = [
+  \"Trailing junk found after the end of the compressed stream\",
+  1,
+  \"ERR_TRAILING_JUNK_AFTER_STREAM_END\",
+];
 
 const formats = {
   __proto__: null,
@@ -51812,93 +51905,104 @@ const formats = {
   [constants.UNZIP]: \"either\",
 };
 
-// zlib gives a reason with each failure, but the natives only give the code.
-// So we work out the reason from where the data went wrong
-function reasonFor(code, format, input) {
-  if (code === \"trailing\") return [\"incorrect header check\", constants.Z_DATA_ERROR, \"Z_DATA_ERROR\"];
-  if (code === \"Z_NEED_DICT\") return [\"Missing dictionary\", constants.Z_NEED_DICT, code];
-  if (code === \"Z_BUF_ERROR\") return [\"unexpected end of file\", constants.Z_BUF_ERROR, code];
-  if (code !== \"Z_DATA_ERROR\") return [code, constants[code] ?? constants.Z_STREAM_ERROR, code];
-  const gzip = input[0] === 0x1f && input[1] === 0x8b;
-  const zlib = (input[0] & 0x0f) === 8 && ((input[0] << 8) | input[1]) % 31 === 0;
-  let first;
-  if (format === \"raw\") first = 0;
-  else if (format === \"gzip\" && gzip) first = 10;
-  else if (format === \"deflate\" && zlib) first = 2;
-  else if (format === \"either\" && (gzip || zlib)) first = gzip ? 10 : 2;
-  else return [\"incorrect header check\", constants.Z_DATA_ERROR, code];
-  // the first block's type is in its first byte
-  const message = [
-    \"invalid stored block lengths\",
-    \"invalid distance too far back\",
-    \"invalid code lengths set\",
-    \"invalid block type\",
-  ][(input[first] >> 1) & 3];
-  return [message, constants.Z_DATA_ERROR, code];
-}
-
-// how many bytes a stream is given before the embedder is asked to go on with it
+// how many bytes an inflating stream keeps, or gives at once, before the embedder is
+// asked to go on with it
 const KEPT = 262144;
+// with more output than this it takes too long to find out what exactly is wrong
+const MANY = 16777216;
 
 // a program may let go of a stream without closing it
 const forgotten = new FinalizationRegistry((stream) => native.hangup(stream));
 
+// what's wrong with a stream that the embedder has, which only says so by a code
+const reasons = {
+  __proto__: null,
+  Z_DATA_ERROR: \"invalid distance too far back\",
+  Z_NEED_DICT: \"Missing dictionary\",
+  Z_BUF_ERROR: \"unexpected end of file\",
+};
+
 class Zlib extends Handle {
   #mode;
-  #format;
   #compresses;
-  #windowBits;
+  #settings;
   #level;
-  #memLevel;
   #strategy;
-  #dictionary;
-  // when compressing, every write so far as bytes, flush, bytes, flush, ...
-  #writes = [];
-  // when decompressing, every chunk so far
+  #deflater;
+  // whether it's in the middle of writing a member
+  #isOpen = false;
+  // what it was given to inflate so far, and how much of the output is out
   #chunks = [];
   #kept = 0;
-  // how much of what they give is out already
   #emitted = 0;
-  // the embedder's number for the stream, once it has that
-  #stream;
   #ended = false;
+  // the embedder's number for the stream, once it has that, and how much it still
+  // gives of what is out
+  #stream;
+  #again = 0;
+  // the input, as long as the embedder got all of it at once, and whether that was
+  // with the last of it
+  #whole;
+  #wasLast = false;
 
   constructor(mode) {
     super();
     this.#mode = mode;
-    this.#format = formats[mode];
     this.#compresses =
       mode === constants.DEFLATE ||
       mode === constants.GZIP ||
       mode === constants.DEFLATERAW;
   }
 
-  init(windowBits, level, memLevel, strategy, writeState, processCallback, dictionary) {
-    this.#windowBits = windowBits;
+  init(
+    windowBits,
+    level,
+    memLevel,
+    strategy,
+    writeState,
+    processCallback,
+    dictionary,
+    rejectGarbageAfterEnd,
+  ) {
+    const format = formats[this.#mode];
+    this.#settings = this.#compresses
+      ? [format, windowBits, memLevel, dictionary]
+      : [format, windowBits, dictionary, rejectGarbageAfterEnd === true];
     this.#level = level;
-    this.#memLevel = memLevel;
     this.#strategy = strategy;
-    this.#dictionary = dictionary;
     this.writeState = writeState;
     this.processCallback = processCallback;
+    this.restart();
   }
 
   params(level, strategy) {
-    // what's out already came of the old ones, and wouldn't come of these
-    if (this.#emitted > 0 && this.#stream === undefined) this.#handOver();
+    // node leaves gzip as it is
+    if (this.#mode === constants.GZIP) return;
     this.#level = level;
     this.#strategy = strategy;
-    if (this.#stream !== undefined) native.tune(this.#stream, level, strategy);
   }
 
-  reset() {
-    this.#writes = [];
+  restart() {
+    if (this.#isOpen && this.#mode === constants.GZIP) {
+      this.onerror(
+        \"Cannot reset a gzip stream with an incomplete member; end the stream or start a new gzip compressor\",
+        constants.Z_STREAM_ERROR,
+        \"ERR_ZLIB_INCOMPLETE_FRAME\",
+      );
+      return false;
+    }
+    this.#isOpen = false;
+    if (this.#compresses) this.#deflater = native.deflater(...this.#settings);
+    else this.#startOver();
+  }
+
+  #startOver(ended = false) {
     this.#chunks = [];
     this.#kept = 0;
     this.#emitted = 0;
-    this.#ended = false;
+    this.#ended = ended;
+    this.#whole = undefined;
     this.close();
-    this.cleared();
   }
 
   close() {
@@ -51908,221 +52012,416 @@ class Zlib extends Handle {
     this.#stream = undefined;
   }
 
-  // has the embedder go on with the stream. Gives what comes out of it that wasn't
-  // out yet, or undefined if the embedder can't
-  #handOver() {
+  produce(chunk, flush) {
+    return this.#compresses ? this.#deflate(chunk, flush) : this.#inflate(chunk, flush);
+  }
+
+  #deflate(chunk, flush) {
+    const [deflater, output] = native.deflate(
+      this.#deflater,
+      chunk,
+      flush,
+      this.#level,
+      this.#strategy,
+    );
+    this.#deflater = deflater;
+    this.#isOpen = flush !== constants.Z_FINISH;
+    return new Uint8Array(output);
+  }
+
+  #inflate(chunk, flush) {
+    const isLast = flush === constants.Z_FINISH;
+    if (this.#stream !== undefined) return this.#feed(chunk, isLast);
+    if (this.#ended) {
+      // only gzip data can go on after its end, with another member. Zeros there
+      // are padding
+      const [format, , , isSingle] = this.#settings;
+      if (chunk.length === 0 || isSingle || format === \"deflate\" || format === \"raw\" || chunk[0] === 0) {
+        this.unread = chunk.length;
+        return EMPTY;
+      }
+      this.#ended = false;
+    }
+    if (chunk.length > 0) this.#chunks.push(chunk);
+    this.#kept += chunk.length;
+    if (this.#kept > KEPT && !isLast && this.#handOver(false)) {
+      return this.#feed(this.#whole, false);
+    }
+    return this.#read(isLast, this.#kept < 0 ? 0 : KEPT);
+  }
+
+  // reads it all from the beginning
+  #read(isLast, most) {
+    const [buffer, left, code] = native.inflate(
+      ...this.#settings,
+      this.#emitted,
+      most,
+      ...this.#chunks,
+    );
+    if (left === -2) {
+      return this.#handOver(isLast)
+        ? this.#feed(this.#whole, isLast)
+        : this.#read(isLast, 0);
+    }
+    const output = new Uint8Array(buffer);
+    this.#emitted += output.length;
+    if (code !== undefined) {
+      this.failure = [left, constants[code], code];
+    } else if (left >= 0) {
+      this.unread = left;
+      this.#startOver(true);
+    } else if (isLast) {
+      this.failure = ended;
+    }
+    return output;
+  }
+
+  // has the embedder go on with the stream, if it can
+  #handOver(isLast) {
+    const [format, windowBits, dictionary, isSingle] = this.#settings;
+    const [first] = this.#chunks;
+    const isGzip = format === \"gzip\" || (format === \"either\" && first[0] === 0x1f);
+    const kind = isGzip ? \"gzip\" : format === \"raw\" ? \"raw\" : \"deflate\";
+    // how much comes after the end of other formats only shows when that's wrong
+    const isOne = isSingle || (isLast && !isGzip);
     try {
-      this.#stream = this.#compresses
-        ? native.startPacking(
-            this.#format,
-            this.#level,
-            this.#windowBits,
-            this.#memLevel,
-            this.#strategy,
-            this.#dictionary,
-          )
-        : native.startUnpacking(this.#format, this.#windowBits, this.#dictionary);
+      this.#stream = native.startUnpacking(kind, windowBits, dictionary, isOne);
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
       // there's no use in asking again
       this.#kept = -Infinity;
-      return undefined;
+      return false;
     }
     forgotten.register(this, this.#stream, this);
-    const writes = this.#writes;
-    const outputs = [];
-    for (let i = 0; i < writes.length; i += 2) {
-      outputs.push(this.#feed(writes[i], writes[i + 1]));
+    this.#again = this.#emitted;
+    this.#whole = joined(this.#chunks.splice(0));
+    this.#wasLast = isLast;
+    return true;
+  }
+
+  // the next piece of what the embedder has
+  #piece(chunk) {
+    return new Uint8Array(native.feed(this.#stream, chunk, false));
+  }
+
+  #feed(chunk, isLast) {
+    if (chunk.length > 0 && chunk !== this.#whole) this.#whole = undefined;
+    try {
+      let output = this.#piece(chunk);
+      while (this.#again > 0 && output.length > 0) {
+        const count = Math.min(this.#again, output.length);
+        this.#again -= count;
+        output = count < output.length ? output.subarray(count) : this.#piece(EMPTY);
+      }
+      this.#emitted += output.length;
+      this.hasMore = output.length > 0;
+      if (isLast && !this.hasMore) {
+        this.unread = native.feed(this.#stream, EMPTY, true);
+        this.#startOver(true);
+      }
+      return output;
+    } catch (thrown) {
+      if (typeof thrown !== \"string\") throw thrown;
+      this.hasMore = false;
+      if (this.#whole !== undefined && (this.#wasLast || this.#emitted < MANY)) {
+        // with all of the input we can say what's wrong exactly
+        this.#chunks = [this.#whole];
+        this.close();
+        return this.#read(isLast, 0);
+      }
+      this.#fail(thrown);
+      return undefined;
     }
-    for (const chunk of this.#chunks) outputs.push(this.#feed(chunk, constants.Z_NO_FLUSH));
-    this.#writes = [];
-    return Buffer.concat(outputs).subarray(this.#emitted);
   }
 
-  #feed(chunk, flush) {
-    return new Uint8Array(native.feed(this.#stream, chunk, flush));
-  }
-
-  #goOn(chunk, flush) {
-    const fresh = this.#feed(chunk, flush);
-    if (flush === constants.Z_FINISH && !this.#compresses) {
-      this.reset();
-      this.#ended = true;
+  #fail(why) {
+    if (why === \"trailing\" && this.#settings[3]) {
+      this.onerror(...junk);
+    } else if (why === \"trailing\") {
+      this.onerror(\"incorrect header check\", constants.Z_DATA_ERROR, \"Z_DATA_ERROR\");
+    } else {
+      this.onerror(reasons[why] ?? why, constants[why] ?? constants.Z_STREAM_ERROR, why);
     }
-    return fresh;
+  }
+}
+
+// what a param of node's is when the program didn't set it
+const UNSET = 0xffffffff;
+
+// what zstd says of each failure, with node's code and number for it
+const zstdErrors = {
+  __proto__: null,
+  \"Unknown frame descriptor\": [\"prefix_unknown\", 10],
+  \"Version not supported\": [\"version_unsupported\", 12],
+  \"Unsupported frame parameter\": [\"frameParameter_unsupported\", 14],
+  \"Frame requires too much memory for decoding\": [\"frameParameter_windowTooLarge\", 16],
+  \"Data corruption detected\": [\"corruption_detected\", 20],
+  \"Restored data doesn't match checksum\": [\"checksum_wrong\", 22],
+  \"Header of Literals' block doesn't respect format specification\": [
+    \"literals_headerWrong\",
+    24,
+  ],
+  \"Dictionary is corrupted\": [\"dictionary_corrupted\", 30],
+  \"Dictionary mismatch\": [\"dictionary_wrong\", 32],
+  \"Src size is incorrect\": [\"srcSize_wrong\", 72],
+};
+
+function failZstd(handle, message) {
+  const [name, errno] = zstdErrors[message] ?? [\"GENERIC\", 1];
+  handle.onerror(message, errno, \"ZSTD_error_\" + name);
+}
+
+function initFailed(message) {
+  return Object.assign(new Error(message), { code: \"ERR_ZLIB_INITIALIZATION_FAILED\" });
+}
+
+// the params that the program set, as number, value, number, value, ...
+function paramsSet(params) {
+  const set = [];
+  params.forEach((value, number) => {
+    if (value !== UNSET) set.push(number, value);
+  });
+  return set;
+}
+
+function joined(chunks) {
+  if (chunks.length === 1) return chunks[0];
+  const all = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.length;
+  }
+  return all;
+}
+
+// each flush ends a frame, as what comes after one is read on from there
+class ZstdCompress extends Handle {
+  #settings;
+  #pledged;
+  #held = [];
+  #size = 0;
+  #hasWritten = false;
+
+  init(params, pledged, writeState, processCallback, dictionary) {
+    if (pledged !== undefined) {
+      if (typeof pledged !== \"number\") {
+        throw Object.assign(new TypeError(\"pledgedSrcSize must be a number\"), {
+          code: \"ERR_INVALID_ARG_TYPE\",
+        });
+      }
+      if (!Number.isSafeInteger(pledged) || pledged < 0) {
+        throw Object.assign(
+          new RangeError(\"pledgedSrcSize must be a safe integer that isn't negative\"),
+          { code: \"ERR_OUT_OF_RANGE\" },
+        );
+      }
+    }
+    this.#pledged = pledged;
+    this.#settings = [dictionary, ...paramsSet(params)];
+    this.writeState = writeState;
+    this.processCallback = processCallback;
+    if (this.#settings.length > 1) {
+      try {
+        native.zstdCompress(EMPTY, ...this.#settings);
+      } catch (thrown) {
+        if (typeof thrown !== \"string\") throw thrown;
+        throw initFailed(\"Setting parameter failed\");
+      }
+    }
   }
 
-  #fresh(output) {
-    const fresh = new Uint8Array(output);
-    this.#emitted += fresh.length;
-    return fresh;
+  params() {}
+
+  restart() {
+    this.#held = [];
+    this.#size = 0;
+    this.#hasWritten = false;
   }
 
   produce(chunk, flush) {
+    if (chunk.length > 0) {
+      this.#held.push(chunk);
+      this.#size += chunk.length;
+    }
+    if (flush === constants.ZSTD_e_continue) return EMPTY;
+    const isEnd = flush === constants.ZSTD_e_end;
+    if (isEnd && this.#pledged !== undefined && this.#size !== this.#pledged) {
+      failZstd(this, \"Src size is incorrect\");
+      return undefined;
+    }
+    if (this.#held.length === 0 && (this.#hasWritten || !isEnd)) return EMPTY;
+    const input = joined(this.#held);
+    this.#held = [];
+    // zstd puts the size in front only where it knows that from the start
+    const knowsSize = isEnd && (this.#pledged !== undefined || this.#size === chunk.length);
+    const settings = knowsSize
+      ? this.#settings
+      : [...this.#settings, constants.ZSTD_c_contentSizeFlag, 0];
+    this.#hasWritten = true;
     try {
-      if (this.#stream !== undefined) return this.#goOn(chunk, flush);
-      if (this.#ended) {
-        // only gzip data can go on after its end, with another member
-        if (chunk.length === 0 || this.#format === \"raw\" || this.#format === \"deflate\") {
-          return EMPTY;
-        }
-        this.#ended = false;
-      }
-      this.#kept += chunk.length;
-      if (this.#kept > KEPT && flush !== constants.Z_FINISH) {
-        const fresh = this.#handOver();
-        if (fresh !== undefined) return Buffer.concat([fresh, this.#goOn(chunk, flush)]);
-      }
-      if (this.#compresses) {
-        this.#writes.push(chunk, flush);
-        if (flush === constants.Z_NO_FLUSH || flush === constants.Z_BLOCK) {
-          return EMPTY;
-        }
-        return this.#fresh(
-          native.deflate(
-            this.#format,
-            this.#level,
-            this.#windowBits,
-            this.#memLevel,
-            this.#strategy,
-            this.#dictionary,
-            this.#emitted,
-            ...this.#writes,
-          ),
-        );
-      }
-      if (chunk.length > 0) this.#chunks.push(chunk);
-      const [output, finished] = native.inflate(
-        this.#format,
-        this.#windowBits,
-        this.#dictionary,
-        this.#emitted,
-        ...this.#chunks,
-      );
-      if (flush === constants.Z_FINISH && !finished) {
-        this.onerror(\"unexpected end of file\", constants.Z_BUF_ERROR, \"Z_BUF_ERROR\");
-        return undefined;
-      }
-      return this.#fresh(output);
+      return new Uint8Array(native.zstdCompress(input, ...settings));
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
-      const input = Buffer.concat(this.#chunks);
-      const [message, errno, code] = reasonFor(thrown, this.#format, input);
-      this.onerror(message, errno, code);
+      failZstd(this, thrown);
       return undefined;
     }
   }
 }
 
-// the zstd failures the natives can name, with node's code and number for each
-const zstdErrors = {
-  __proto__: null,
-  \"Unknown frame descriptor\": [\"ZSTD_error_prefix_unknown\", 10],
-  \"Version not supported\": [\"ZSTD_error_version_unsupported\", 12],
-  \"Unsupported frame parameter\": [\"ZSTD_error_frameParameter_unsupported\", 14],
-  \"Data corruption detected\": [\"ZSTD_error_corruption_detected\", 20],
-  \"Restored data doesn't match checksum\": [\"ZSTD_error_checksum_wrong\", 22],
-  \"Dictionary mismatch\": [\"ZSTD_error_dictionary_wrong\", 32],
-};
-
-class Zstd extends Handle {
-  #compresses;
-  #level;
+class ZstdDecompress extends Handle {
+  #settings;
+  #rejects;
+  // the start of a frame that isn't all here
   #input = EMPTY;
-  #emitted = 0;
+  #hasRead = false;
+  #isOver = false;
 
-  constructor(compresses) {
-    super();
-    this.#compresses = compresses;
-  }
-
-  init(params, pledgedSrcSize, writeState, processCallback) {
-    const level = params[constants.ZSTD_c_compressionLevel] | 0;
-    this.#level = this.#compresses && level !== -1 ? level : undefined;
+  init(params, pledged, writeState, processCallback, dictionary, rejectGarbageAfterEnd) {
+    const largest = params[constants.ZSTD_d_windowLogMax];
+    if (largest !== UNSET && largest !== 0 && (largest < 10 || largest > 31)) {
+      throw initFailed(\"Setting parameter failed\");
+    }
+    this.#settings = [dictionary, ...paramsSet(params)];
+    this.#rejects = rejectGarbageAfterEnd === true;
     this.writeState = writeState;
     this.processCallback = processCallback;
   }
 
   params() {}
 
-  reset() {
+  restart() {
     this.#input = EMPTY;
-    this.#emitted = 0;
-    this.cleared();
+    this.#hasRead = false;
+    this.#isOver = false;
   }
 
   produce(chunk, flush) {
-    if (chunk.length > 0) {
-      const all = new Uint8Array(this.#input.length + chunk.length);
-      all.set(this.#input);
-      all.set(chunk, this.#input.length);
-      this.#input = all;
+    if (this.#isOver) {
+      this.unread = chunk.length;
+      return EMPTY;
     }
+    const input = this.#input.length === 0 ? chunk : joined([this.#input, chunk]);
+    let answer;
     try {
-      let total;
-      if (this.#compresses) {
-        if (flush !== constants.ZSTD_e_end) return EMPTY;
-        total = native.zstdCompress(this.#input, this.#level);
-      } else {
-        let finished;
-        [total, finished] = native.zstdDecompress(this.#input);
-        if (flush === constants.ZSTD_e_end && !finished) {
-          this.onerror(\"unexpected end of file\", constants.Z_BUF_ERROR, \"Z_BUF_ERROR\");
-          return undefined;
-        }
-      }
-      const bytes = new Uint8Array(total);
-      const fresh = bytes.subarray(this.#emitted);
-      this.#emitted = bytes.length;
-      return fresh;
+      answer = native.zstdDecompress(input, this.#hasRead, ...this.#settings);
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
-      const [code, errno] = zstdErrors[thrown] ?? [\"ZSTD_error_GENERIC\", 1];
-      this.onerror(thrown, errno, code);
+      failZstd(this, thrown);
       return undefined;
     }
+    const [output, left, isJunk] = answer;
+    this.#hasRead ||= left < input.length;
+    this.#input = input.subarray(input.length - left);
+    const isEnd = flush === constants.ZSTD_e_end;
+    // too little to say whether it's another frame
+    const isJunkAtEnd = isEnd && this.#hasRead && left > 0 && left < 4;
+    if (this.#rejects && (isJunk || isJunkAtEnd)) {
+      this.onerror(...junk);
+      return undefined;
+    }
+    if (isJunk) {
+      this.#isOver = true;
+      this.#input = EMPTY;
+      this.unread = left;
+    } else if (isEnd && !isJunkAtEnd && (left > 0 || !this.#hasRead)) {
+      this.failure = ended;
+    }
+    return new Uint8Array(output);
   }
 }
 
-class ZstdCompress extends Zstd {
-  constructor() {
-    super(true);
+class BrotliDecoder extends Handle {
+  #dictionary;
+  #isLarge;
+  #decoder;
+
+  init(params, writeState, processCallback, dictionary) {
+    const isLarge = params[constants.BROTLI_DECODER_PARAM_LARGE_WINDOW];
+    this.#isLarge = isLarge !== UNSET && isLarge !== 0;
+    this.#dictionary = dictionary;
+    this.writeState = writeState;
+    this.processCallback = processCallback;
+    this.restart();
+  }
+
+  params() {}
+
+  restart() {
+    this.#decoder = native.brotliDecoder(this.#dictionary, this.#isLarge);
+  }
+
+  produce(chunk, flush, room) {
+    const answer = native.brotliRead(this.#decoder, chunk, room);
+    if (answer.length === 2) {
+      this.onerror(\"Decompression failed\", answer[1], \"ERR_\" + answer[0]);
+      return undefined;
+    }
+    const [decoder, output, what] = answer;
+    if (what === -1 && flush === constants.BROTLI_OPERATION_FINISH) {
+      this.onerror(...ended);
+      return undefined;
+    }
+    this.#decoder = decoder;
+    this.hasMore = what === -2;
+    this.unread = Math.max(what, 0);
+    return new Uint8Array(output);
   }
 }
 
-class ZstdDecompress extends Zstd {
-  constructor() {
-    super(false);
+class BrotliEncoder extends Handle {
+  #settings;
+  #encoder;
+
+  init(params, writeState, processCallback, dictionary) {
+    const param = (name, otherwise) => {
+      const value = params[constants[\"BROTLI_PARAM_\" + name]];
+      return value === UNSET ? otherwise : value;
+    };
+    if (param(\"DISABLE_LITERAL_CONTEXT_MODELING\", 0) > 1) {
+      throw initFailed(\"Initialization failed\");
+    }
+    this.#settings = [
+      param(\"QUALITY\", constants.BROTLI_DEFAULT_QUALITY),
+      param(\"LGWIN\", constants.BROTLI_DEFAULT_WINDOW),
+      param(\"LARGE_WINDOW\", 0) !== 0,
+      dictionary,
+    ];
+    this.writeState = writeState;
+    this.processCallback = processCallback;
+    this.restart();
   }
-}
 
-function notHere(what) {
-  const { codes } = internal.load(\"internal/errors\");
-  return new codes.ERR_METHOD_NOT_IMPLEMENTED(what);
-}
+  params() {}
 
-class Brotli {
-  constructor() {
-    throw notHere(\"brotli\");
+  restart() {
+    this.#encoder = native.brotliEncoder(...this.#settings);
   }
-}
 
-class Zip {
-  constructor() {
-    throw notHere(\"zip\");
+  produce(chunk, flush) {
+    const [encoder, output] = native.brotliWrite(this.#encoder, chunk, flush);
+    this.#encoder = encoder;
+    return new Uint8Array(output);
   }
 }
 
 function noZip() {
-  throw notHere(\"zip\");
+  const { codes } = internal.load(\"internal/errors\");
+  throw new codes.ERR_METHOD_NOT_IMPLEMENTED(\"zip\");
+}
+
+class Zip {
+  constructor() {
+    noZip();
+  }
 }
 
 const binding = {
   Zlib,
   ZstdCompress,
   ZstdDecompress,
-  BrotliEncoder: Brotli,
-  BrotliDecoder: Brotli,
+  BrotliEncoder,
+  BrotliDecoder,
   crc32(data, value) {
     return native.crc32(typeof data === \"string\" ? Buffer.from(data) : data, value);
   },
