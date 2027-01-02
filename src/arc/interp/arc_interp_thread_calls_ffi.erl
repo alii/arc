@@ -782,6 +782,11 @@ of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                 miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
                 A1 -> ?GO(?NEXT, true, St, A1)
             end;
+        [Target, This1, List | _] when Which =:= reflect_apply, ?IS_HANDLE(Target) ->
+            case arc_interp_ffi:list_from_array_like(A, List) of
+                miss -> call_general(Fn, St, ?ENV, Site, Args, This);
+                Args1 -> call(Target, St, ?ENV, Site, Args1, This1)
+            end;
         %% it finds what it calls before a frame for it is there
         _ when Which =:= reflect_apply -> call_general(Fn, St, ?ENV, Site, Args, This);
         _ -> ?IF_DONE(arc_rt_object_calls_ffi:reflect(Which, A, Args))

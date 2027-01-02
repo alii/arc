@@ -7,7 +7,7 @@ fn run(source: String) -> String {
 }
 
 // a direct call may be answered without the full call; the same function
-// reached through Reflect.apply never is, so the two must agree
+// reached with arguments that are no array never is, so the two must agree
 pub fn short_answers_agree_with_the_full_call_test() {
   assert run(
       "
@@ -25,6 +25,7 @@ pub fn short_answers_agree_with_the_full_call_test() {
     { valueOf() { return 1; } }];
   var lengthGetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get;
   var wrong = [];
+  function fully(f, self, args) { return Reflect.apply(f, self, { length: args.length, ...args }); }
   function same(name, direct, full) {
     var a, b;
     try { a = direct(); } catch (e) { a = e.constructor.name; }
@@ -39,11 +40,11 @@ pub fn short_answers_agree_with_the_full_call_test() {
         for (var a = 0; a < args.length; a++) {
           let recv = receivers[r], f = methods[i][0][methods[i][1]], arg = args[a];
           let holder = { f: f };
-          same(methods[i][1] + ':' + r + ':' + a, function () { return f.call(recv, arg); }, function () { return Reflect.apply(f, recv, [arg]); });
+          same(methods[i][1] + ':' + r + ':' + a, function () { return f.call(recv, arg); }, function () { return fully(f, recv, [arg]); });
         }
       }
       let recv = receivers[r];
-      same('isArray:' + r, function () { return Array.isArray(recv); }, function () { return Reflect.apply(Array.isArray, null, [recv]); });
+      same('isArray:' + r, function () { return Array.isArray(recv); }, function () { return fully(Array.isArray, null, [recv]); });
       if (recv != null) same('size:' + r, function () { return recv.size; }, function () { return Reflect.get(Object(recv), 'size', recv); });
       if (recv != null) same('size<:' + r, function () { var x = recv; return 1 < x.size; }, function () { return 1 < Reflect.get(Object(recv), 'size', recv); });
       if (recv != null) same('length<:' + r, function () { var x = recv; return 1 < x.length; }, function () { return 1 < Reflect.get(Object(recv), 'length', recv); });
@@ -66,6 +67,7 @@ const compare =
   "
   var wrong = [], answers = 0;
   function outcome(f) { try { return f(); } catch (e) { return e.constructor.name; } }
+  function fully(f, self, args) { return Reflect.apply(f, self, { length: args.length, ...args }); }
   function same(name, direct, full) {
     var a = outcome(direct), b = outcome(full);
     answers++;
@@ -82,11 +84,11 @@ pub fn number_builtins_agree_with_the_full_call_test() {
   var radixes = [undefined, 10, 16, 0, 2, 36, 1, 37, '16', 16.5, null, NaN];
   for (let v of values) {
     for (let f of [parseInt, parseFloat, isNaN, isFinite, Number, Number.isNaN, Number.isFinite, Number.isInteger, Number.isSafeInteger])
-      same(f.name, () => f(v), () => Reflect.apply(f, undefined, [v]));
+      same(f.name, () => f(v), () => fully(f, undefined, [v]));
     for (let r of radixes) {
-      same('parseInt ' + String(r), () => parseInt(v, r), () => Reflect.apply(parseInt, undefined, [v, r]));
+      same('parseInt ' + String(r), () => parseInt(v, r), () => fully(parseInt, undefined, [v, r]));
       for (let f of [Number.prototype.toString, Number.prototype.toFixed, Number.prototype.toPrecision, Number.prototype.toExponential])
-        same(f.name + ' ' + String(r), () => f.call(v, r), () => Reflect.apply(f, v, [r]));
+        same(f.name + ' ' + String(r), () => f.call(v, r), () => fully(f, v, [r]));
     }
   }
   same('none', () => [parseInt(), parseFloat(), isNaN(), isFinite(), Number.isInteger()].join(), () => 'NaN,NaN,true,false,false');
@@ -104,18 +106,18 @@ pub fn regexp_calls_agree_with_the_full_call_test() {
     () => { var r = /b/; r[Symbol.match] = r[Symbol.search] = r[Symbol.replace] = () => 'own'; return r; },
     () => Object.setPrototypeOf(/b/, null), () => RegExp.prototype, () => ({ exec() { return null; } }), () => 'b', () => undefined];
   var calls = [
-    [(r, s) => r.test(s), (r, s) => Reflect.apply(r.test, r, [s])],
-    [(r, s) => r.exec(s), (r, s) => Reflect.apply(r.exec, r, [s])],
-    [(r, s) => s.match(r), (r, s) => Reflect.apply(String.prototype.match, s, [r])],
-    [(r, s) => s.search(r), (r, s) => Reflect.apply(String.prototype.search, s, [r])],
-    [(r, s) => s.replace(r, '<$1$&>'), (r, s) => Reflect.apply(String.prototype.replace, s, [r, '<$1$&>'])],
-    [(r, s) => s.replace(r, 'é'), (r, s) => Reflect.apply(String.prototype.replace, s, [r, 'é'])],
-    [(r, s) => s.replace(r, x => x + x), (r, s) => Reflect.apply(String.prototype.replace, s, [r, x => x + x])],
-    [(r, s) => s.replaceAll(r, '<$1$&>'), (r, s) => Reflect.apply(String.prototype.replaceAll, s, [r, '<$1$&>'])],
-    [(r, s) => s.split(r), (r, s) => Reflect.apply(String.prototype.split, s, [r])],
-    ...[0, 1, 2 ** 32, -1, '2', undefined, null].map(n => [(r, s) => s.split(r, n), (r, s) => Reflect.apply(String.prototype.split, s, [r, n])]),
-    [(r, s) => [...s.matchAll(r)].map(m => m.concat(m.index)), (r, s) => [...Reflect.apply(String.prototype.matchAll, s, [r])].map(m => m.concat(m.index))],
-    [(r, s) => s.matchAll(r).next().value, (r, s) => Reflect.apply(String.prototype.matchAll, s, [r]).next().value]];
+    [(r, s) => r.test(s), (r, s) => fully(r.test, r, [s])],
+    [(r, s) => r.exec(s), (r, s) => fully(r.exec, r, [s])],
+    [(r, s) => s.match(r), (r, s) => fully(String.prototype.match, s, [r])],
+    [(r, s) => s.search(r), (r, s) => fully(String.prototype.search, s, [r])],
+    [(r, s) => s.replace(r, '<$1$&>'), (r, s) => fully(String.prototype.replace, s, [r, '<$1$&>'])],
+    [(r, s) => s.replace(r, 'é'), (r, s) => fully(String.prototype.replace, s, [r, 'é'])],
+    [(r, s) => s.replace(r, x => x + x), (r, s) => fully(String.prototype.replace, s, [r, x => x + x])],
+    [(r, s) => s.replaceAll(r, '<$1$&>'), (r, s) => fully(String.prototype.replaceAll, s, [r, '<$1$&>'])],
+    [(r, s) => s.split(r), (r, s) => fully(String.prototype.split, s, [r])],
+    ...[0, 1, 2 ** 32, -1, '2', undefined, null].map(n => [(r, s) => s.split(r, n), (r, s) => fully(String.prototype.split, s, [r, n])]),
+    [(r, s) => [...s.matchAll(r)].map(m => m.concat(m.index)), (r, s) => [...fully(String.prototype.matchAll, s, [r])].map(m => m.concat(m.index))],
+    [(r, s) => s.matchAll(r).next().value, (r, s) => fully(String.prototype.matchAll, s, [r]).next().value]];
   function after(r, v) {
     return [JSON.stringify(v), v && v.index, v && v.input, v && JSON.stringify(v.groups), v && JSON.stringify(v.indices),
       typeof r === 'object' && r.lastIndex, RegExp.lastMatch, RegExp.$1, RegExp.leftContext, RegExp.input].join();
@@ -165,8 +167,8 @@ pub fn weak_collections_agree_with_the_full_call_test() {
           const f = from[name];
           if (!f) continue;
           const given = v => v === one || v === other ? 'itself' : v;
-          same(kind + ' ' + name + ' ' + String(typeof key), () => given(f.call(one, key, ...rest)), () => given(Reflect.apply(f, other, [key, ...rest])));
-          same(kind + ' no ' + name, () => given(f.call(one)), () => given(Reflect.apply(f, other, [])));
+          same(kind + ' ' + name + ' ' + String(typeof key), () => given(f.call(one, key, ...rest)), () => given(fully(f, other, [key, ...rest])));
+          same(kind + ' no ' + name, () => given(f.call(one)), () => given(fully(f, other, [])));
         }
   }
   const map = new WeakMap(), set = new WeakSet(), key = {};
