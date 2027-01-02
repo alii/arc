@@ -146,6 +146,17 @@ pub fn from_array(
   onto acc: List(JsVal),
 ) -> #(walk, Int, List(JsVal), Agent)
 
+/// The rest of such a walk, or all of one over a map, a set or a string, from the index
+/// that it is at. Answers with what the callback gave, the last one first, and how many
+@external(erlang, "arc_rt_elements_ffi", "from_walk")
+pub fn from_walk(
+  st: Agent,
+  walk: walk,
+  at idx: Int,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(List(JsVal), Int, Agent)
+
 /// the same with each value in front of what the callback gave for it
 @external(erlang, "arc_rt_elements_ffi", "keyed_array")
 pub fn keyed_array(

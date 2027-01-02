@@ -577,6 +577,8 @@ pub fn iterator_to_list(
     None ->
       case intrinsic_next(st, rec) {
         Some(#(next, iter_h)) -> {
+          let rest = iteration.values(st, rec.iterator)
+          use <- iteration.when_observable(rest, fn(st, rest) { #(rest, st) })
           use <- option.lazy_unwrap(rest_of_helper(st, next, iter_h))
           native_to_list(st, rec, next, iter_h, [], 0, rt_gc.watch(st))
         }
