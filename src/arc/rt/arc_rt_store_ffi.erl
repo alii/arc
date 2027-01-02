@@ -691,8 +691,9 @@ watched(Id, St) when tuple_size(St) =:= ?AGENT_SIZE ->
                        arc_rt_callees_ffi:watch(Id, Was, ?STORED(?STORE_CALLEES, St)))
     end.
 
+%% false of one that was collected
 is_watched(Id, St) ->
-    case arena_get(Id, element(?AGENT_CELLS, St)) of
+    case arc_rt_arena_ffi:probe(Id, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _} -> true;
         _ -> arc_rt_callees_ffi:is_listed(Id, ?STORED(?STORE_CALLEES, St))
     end.

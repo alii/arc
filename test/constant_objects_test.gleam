@@ -151,6 +151,27 @@ pub fn written_while_waiting_test() {
     == ""
 }
 
+// collected while the code that took it to keep what it has still waits. The same
+// function then reads another one made in the same place
+pub fn collected_while_waiting_test() {
+  assert text_of(
+      "var program = `
+         function maker(n) { class E { static A = n; static B = 2 } return () => E.A + E.B }
+         function fill(n) { var made = []; for (var i = 0; i < n; i++) made.push({ i }) }
+         fill(before);
+         var got = '', read = maker(1);
+         for (var k = 1; k <= 20; k++) { if (k === at) { read = null; fill(fills); read = maker(3) } got += read() }
+         return got`;
+       var wrong = [];
+       for (var fills of [500, 1500, 2500]) for (var before of [1, 1000, 20000]) for (var at = 7; at < 16; at++) {
+         var got = new Function('at', 'before', 'fills', program)(at, before, fills);
+         if (got !== '3'.repeat(at - 1) + '5'.repeat(21 - at)) wrong.push([fills, before, at, got].join(':'));
+       }
+       wrong.join()",
+    )
+    == ""
+}
+
 pub fn fills_test() {
   assert text_of(
       "function f(A, n, v, a, b) { var t = new A(n).fill(v, a, b); return t.length + ':' + t[0] + ':' + t[n - 1] + ':' + t.reduce((x, y) => x + Number(y), 0) }
