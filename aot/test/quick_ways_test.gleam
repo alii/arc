@@ -39,6 +39,10 @@ pub fn generators_test() {
   same_as_node("generators")
 }
 
+pub fn iterating_test() {
+  same_as_node("iterating")
+}
+
 pub fn listing_test() {
   same_as_node("listing")
 }

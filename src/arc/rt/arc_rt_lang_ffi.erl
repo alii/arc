@@ -351,6 +351,17 @@ for_of_next(St, R) ->
         {pair_advanced, K, V, St1} ->
             {Pair, St2} = arc_rt_store_ffi:new_array(St1, [K, V]),
             {{false, Pair, R}, St2};
+        %% nothing else has such a record, so a throw has nobody to tell
+        {resume_generator, Generator} when element(1, R) =:= ?ITERATORRECORD_TAG ->
+            case arc_rt_generators_ffi:step(St, Generator, undefined) of
+                {{yields, V}, St2} -> {{false, V, R}, St2};
+                {{ends, _}, St2} -> {{true, undefined, undefined}, St2};
+                {{hands_on, Result}, St2} ->
+                    case 'arc@rt@builtins@iter_protocol':value_in(St2, Result) of
+                        {{?SOME, V}, St3} -> {{false, V, R}, St3};
+                        {?NONE, St3} -> {{true, undefined, undefined}, St3}
+                    end
+            end;
         {resume_generator, Generator} ->
             case 'arc@rt@lang':generator_step(St, R, Generator) of
                 {{?SOME, V}, St2} -> {{false, V, R}, St2};
@@ -362,11 +373,30 @@ for_of_next(St, R) ->
                 {?NONE, St2} -> {{true, undefined, undefined}, St2}
             end;
         iter_miss ->
-            case 'arc@rt@lang':iter_next(St, R) of
-                {{true, V}, St2} -> {{true, V, undefined}, St2};
-                {{false, V}, St2} -> {{false, V, R}, St2}
+            case compiled_step(St, R) of
+                {{?SOME, V}, St2} -> {{false, V, R}, St2};
+                {?NONE, St2} -> {{true, undefined, undefined}, St2};
+                miss ->
+                    case 'arc@rt@lang':iter_next(St, R) of
+                        {{true, V}, St2} -> {{true, V, undefined}, St2};
+                        {{false, V}, St2} -> {{false, V, R}, St2}
+                    end
             end
     end.
+
+%% of an iterator whose next was compiled ahead of time
+compiled_step(St, {?ITERATORRECORD_TAG, Iter, Next}) when ?IS_HANDLE(Next) ->
+    case arena_get(Next, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?COMPILEDFN_TAG ->
+            {Result, St1} = arc_rt_call_ic_ffi:getter(St, Next, Iter),
+            case plain_result(St1, Result) of
+                {plain_value, V} -> {{?SOME, V}, St1};
+                plain_done -> {?NONE, St1};
+                result_miss -> 'arc@rt@builtins@iter_protocol':value_in(St1, Result)
+            end;
+        _ -> miss
+    end;
+compiled_step(_, _) -> miss.
 
 for_of_further(St, R) ->
     case array_iter_next(St, R) of

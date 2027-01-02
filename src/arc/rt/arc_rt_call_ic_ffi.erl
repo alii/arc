@@ -51,6 +51,13 @@ dispatch_kind(St, F, This, N, A, B, C) when ?IS_HANDLE(F) ->
                                            A, B, C);
                         false -> call_general(St, F, This, N, A, B, C)
                     end;
+                %% a generator or an async function. Its calls don't wait for all of it, but what
+                %% it does with its arguments can go on without end
+                ?COMPILEDFN(Code, Home, Flags, _, _)
+                  when element(?FNFLAGS_IS_CLASS_CONSTRUCTOR, Flags) =:= false ->
+                    {ThisR, St1} = 'arc@rt@call':callee_this(St, Flags, This),
+                    arc_rt_call_ffi:call_compiled(St1, F, Code, Home, ThisR,
+                                                  arg_list(N, A, B, C));
                 Kind when element(1, Kind) =:= ?NATIVEFN_TAG ->
                     Args = arg_list(N, A, B, C),
                     Token = element(?NATIVEFN_TOKEN, Kind),

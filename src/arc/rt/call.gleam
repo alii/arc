@@ -264,6 +264,12 @@ pub fn call(
           st.store.ops.call_bytecode(st, h, closure, this, args)
         SObject(kind: NativeFn(token:, ..), ..) ->
           call_native(st, token, this, args)
+        SObject(kind: CompiledFn(code:, home_object:, flags:, ..), ..)
+          if !flags.is_class_constructor
+        -> {
+          let #(this, st) = callee_this(st, flags, this)
+          call_compiled(st, h, code, home_object, this, args)
+        }
         cell -> rethrown(call_cell(st, callee, h, cell, this, args))
       }
     _ -> rethrown(bracketed(st, fn(st) { not_a_function(st, callee) }))
@@ -277,18 +283,15 @@ pub fn prepare_call(st: Agent, callee: JsVal, this: JsVal) -> Callback {
   fn(st, args) { call(st, callee, this, args) }
 }
 
+@external(erlang, "arc_rt_call_ffi", "call_compiled")
 fn call_compiled(
   st: Agent,
   h: Handle,
   code: CompiledCode,
   home_object: Option(Handle),
-  flags: FnFlags,
   this: JsVal,
   args: List(JsVal),
-) -> #(JsVal, Agent) {
-  use st <- rethrown_bracket(st)
-  try_call_compiled(st, h, code, home_object, flags, this, args)
-}
+) -> #(JsVal, Agent)
 
 @external(erlang, "arc_rt_call_ffi", "call_native")
 fn call_native(
@@ -297,13 +300,6 @@ fn call_native(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent)
-
-fn rethrown_bracket(
-  st: Agent,
-  body: fn(Agent) -> #(Completion(JsVal), Agent),
-) -> #(JsVal, Agent) {
-  rethrown(bracketed(st, body))
-}
 
 /// gets a function ready for many calls, and says what it can tell about them
 pub fn settle(st: Agent, callee: JsVal) -> #(CallView, Agent) {
@@ -376,8 +372,10 @@ fn try_prepare(
             False -> prepare_compiled_call(st, callee, kind, this)
           }
           use <- option.lazy_or(uncounted)
+          use <- bool.guard(flags.is_class_constructor, Some(generic))
           Some(fn(st, args) {
-            call_compiled(st, h, code, home_object, flags, this, args)
+            let #(this, st) = callee_this(st, flags, this)
+            call_compiled(st, h, code, home_object, this, args)
           })
         }
         SObject(kind: BoundFn(..), ..) -> Some(generic)
@@ -911,7 +909,7 @@ pub fn new_closure(
         True -> realm.async_gen.prototype
         False -> realm.generator.prototype
       }
-      let #(own_proto, st) = rt_obj.new_object(st, Some(gen_proto))
+      let #(own_proto, st) = rt_obj.new_receiver(st, gen_proto)
       let #(_, st) =
         rt_obj.define_own_data(
           st,

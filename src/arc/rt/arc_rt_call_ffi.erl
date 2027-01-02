@@ -1,6 +1,6 @@
 %% try_run calls and frames; direct_callee may answer miss
 -module(arc_rt_call_ffi).
--export([try_call_code/4, try_run/2, try_call_native/4, call_native/4,
+-export([try_call_code/4, try_run/2, try_call_native/4, call_native/4, call_compiled/6,
          new_frame/4, direct_callee/3, birth_props/2]).
 
 -include("arc_rt_layout.hrl").
@@ -59,6 +59,14 @@ call_native(St, Token, This, Args)
         error:?JS_THROW(St1, E) -> arc_rt_store_ffi:throw(?AT_DEPTH(St1, Depth), E)
     end;
 call_native(St, _, _, _) -> 'arc@rt@store':stack_overflow(St).
+
+%% a call of a function that was compiled ahead of time, which counts too
+call_compiled(St, Fn, Code, Home, This, Args) ->
+    HomeV = case Home of
+        {?SOME, H} -> H;
+        ?NONE -> undefined
+    end,
+    ?COUNTED(St, St1, Code(St1, ?FRAME(This, Fn, HomeV, undefined), Args)).
 
 try_run(St, Body) -> ?PROTECT(Body(St)).
 
