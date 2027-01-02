@@ -2578,6 +2578,14 @@ pub fn plain_entries(st: Agent, obj: JsVal) -> MadeOfPlain
 @external(erlang, "arc_rt_copying_ffi", "from_entries")
 pub fn plain_from_entries(st: Agent, iterable: JsVal) -> MadeOfPlain
 
+/// a new object with these properties and no prototype. None when that takes defining them
+/// one by one
+@external(erlang, "arc_rt_copying_ffi", "without_proto")
+pub fn without_proto(
+  st: Agent,
+  properties: List(#(PropertyKey, JsVal)),
+) -> Option(#(Handle, Agent))
+
 @external(erlang, "arc_rt_obj_ffi", "set_named")
 pub fn set_named(
   st: Agent,

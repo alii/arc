@@ -1,7 +1,7 @@
 %% what Map and Set do with all that they hold, on tables of arc_ordered_entries_ffi
 -module(arc_rt_collections_ffi).
 -export([of_entries/2, of_values/2, each/5, each/6, union/2, intersection/2, difference/2,
-         symmetric_difference/2, is_within/2, is_apart/2]).
+         symmetric_difference/2, is_within/2, is_apart/2, grouped/2]).
 
 -include("../arc_rt_layout.hrl").
 
@@ -115,3 +115,27 @@ with_more(Table, More) ->
             lists:foldl(fun({K, V}, T) -> arc_ordered_entries_ffi:insert(T, K, V) end, Table, More);
         false -> arc_ordered_entries_ffi:from_list(listed(Table) ++ More)
     end.
+
+%% helpers.grouped. KeyOf is asked once for each key that looks different. When two of them
+%% turn out to be the same, as 1 and "1" are to an object, it's asked for every item
+grouped(Held, KeyOf) ->
+    Groups = [{KeyOf(Key), Group} || {Key, Group} <- maps:to_list(by_key(Held, 0, #{}))],
+    case length(Groups) =:= map_size(maps:from_list(Groups)) of
+        true -> in_turn(Groups);
+        false -> in_turn(maps:to_list(by_key(with_keys(Held, KeyOf), 0, #{})))
+    end.
+
+%% from the last item to the first, so what was seen last came first
+by_key([Item, Key | Held], Seen, Groups) ->
+    case Groups of
+        #{Key := {_, Items}} -> by_key(Held, Seen + 1, Groups#{Key := {Seen, [Item | Items]}});
+        _ -> by_key(Held, Seen + 1, Groups#{Key => {Seen, [Item]}})
+    end;
+by_key([], _, Groups) -> Groups.
+
+with_keys([Item, Key | Held], KeyOf) -> [Item, KeyOf(Key) | with_keys(Held, KeyOf)];
+with_keys([], _) -> [].
+
+in_turn(Groups) ->
+    Latest = lists:sort(fun({_, {A, _}}, {_, {B, _}}) -> A >= B end, Groups),
+    [{Key, Items} || {Key, {_, Items}} <- Latest].

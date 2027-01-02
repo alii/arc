@@ -1015,21 +1015,29 @@ fn group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       // of a primitive, which nobody sees
       let groups =
         helpers.grouped(held, fn(key) { rt_val.to_property_key(st, key).0 })
-      let #(obj_h, st) = rt_obj.new_object(st, None)
-      let st = {
-        use st, #(key, members) <- list.fold(groups, st)
+      let #(st, pairs) = {
+        use st, #(key, members) <- list.map_fold(groups, st)
         let #(arr, st) = realm_ops.new_array(st, members)
-        let #(_ok, st) =
-          rt_obj.define_own_data(
-            st,
-            obj_h,
-            key,
-            arr,
-            writable: True,
-            enumerable: True,
-            configurable: True,
-          )
-        st
+        #(st, #(key, arr))
+      }
+      let #(obj_h, st) = {
+        use <- option.lazy_unwrap(rt_obj.without_proto(st, pairs))
+        let #(obj_h, st) = rt_obj.new_object(st, None)
+        let st = {
+          use st, #(key, arr) <- list.fold(pairs, st)
+          let #(_ok, st) =
+            rt_obj.define_own_data(
+              st,
+              obj_h,
+              key,
+              arr,
+              writable: True,
+              enumerable: True,
+              configurable: True,
+            )
+          st
+        }
+        #(obj_h, st)
       }
       #(mk_object(obj_h), st)
     }

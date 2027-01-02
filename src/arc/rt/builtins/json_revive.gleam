@@ -76,6 +76,23 @@ fn revive_members(
   record: Option(ParseRecord),
   depth: Int,
 ) -> Agent {
+  case sees_context(reviver) {
+    True -> revive_generally(st, reviver, h, record, depth)
+    False -> members(st, reviver, h, depth)
+  }
+}
+
+@external(erlang, "arc_rt_json_revive_ffi", "members")
+fn members(st: Agent, reviver: Callback, h: Handle, depth: Int) -> Agent
+
+/// the members of any object. This and put are called by name from arc_rt_json_revive_ffi
+pub fn revive_generally(
+  st: Agent,
+  reviver: Callback,
+  h: Handle,
+  record: Option(ParseRecord),
+  depth: Int,
+) -> Agent {
   // a reviver that always puts in another object would go on until memory ran out
   use <- bool.lazy_guard(depth > limits.max_call_depth, fn() {
     rt_val.throw_range_error(st, "Maximum call stack size exceeded")
@@ -156,7 +173,7 @@ fn revive_elements(
 }
 
 // false delete/define results deliberately discarded per spec
-fn put(st: Agent, h: Handle, pk: PropertyKey, new: JsVal) -> Agent {
+pub fn put(st: Agent, h: Handle, pk: PropertyKey, new: JsVal) -> Agent {
   case classify(new) {
     KUndef -> rt_obj.delete_prop(st, h, pk).1
     _ ->
