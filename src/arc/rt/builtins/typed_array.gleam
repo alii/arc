@@ -1231,7 +1231,8 @@ pub fn plain_getter(
 }
 
 // §23.2.3.38 undefined for foreign receivers, no throw
-fn get_to_string_tag(st: Agent, this: JsVal) -> #(JsVal, Agent) {
+// called by name from arc_rt_to_primitive_ffi
+pub fn get_to_string_tag(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case view_of_value(st, this) {
     Some(view) -> #(mk_string(typed_array_name(view.kind)), st)
     None -> #(mk_undefined(), st)
