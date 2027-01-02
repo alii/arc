@@ -266,6 +266,7 @@ test-child-process-execsync-maxbuf.js
 test-child-process-exit-code.js
 test-child-process-flush-stdio.js
 test-child-process-fork-abort-signal.js
+test-child-process-fork-advanced-header-serialization.js
 test-child-process-fork-and-spawn.js
 test-child-process-fork-args.js
 test-child-process-fork-close.js
@@ -281,6 +282,7 @@ test-child-process-fork-no-shell.js
 test-child-process-fork-ref.js
 test-child-process-fork-ref2.js
 test-child-process-fork-stdio-string-variant.js
+test-child-process-fork-stdio.js
 test-child-process-fork-timeout-kill-signal.js
 test-child-process-fork-url.mjs
 test-child-process-fork.js
@@ -364,6 +366,7 @@ test-cluster-disconnect.js
 test-cluster-eaccess.js
 test-cluster-eaddrinuse.js
 test-cluster-fork-env.js
+test-cluster-fork-stdio.js
 test-cluster-fork-windowsHide.js
 test-cluster-invalid-message.js
 test-cluster-kill-disconnect.js
@@ -1170,6 +1173,7 @@ test-net-socket-connect-invalid-autoselectfamily.js
 test-net-socket-connect-invalid-autoselectfamilyattempttimeout.js
 test-net-socket-connect-without-cb.js
 test-net-socket-connecting.js
+test-net-socket-constructor.js
 test-net-socket-destroy-send.js
 test-net-socket-destroy-twice.js
 test-net-socket-end-before-connect.js

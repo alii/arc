@@ -2,6 +2,7 @@
 -export([start/0, open/4, close/2, path/2, read/4, write/4, stat_open/2, truncate/3, sync/2]).
 -export([access/2, realpath/1, stat/2, readlink/1, readdir/1, read_file/1]).
 -export([mkdir/2, rmdir/1, unlink/1, rename/2, link/2, symlink/2]).
+-export([inherit/3, own_path/1, opened_as/1]).
 -export([set_mode/3, set_owner/4, set_times/4, stat_fs/1]).
 
 -include_lib("kernel/include/file.hrl").
@@ -38,9 +39,9 @@ serve(Table) ->
             ets:insert(Table, {Fd, File}),
             From ! {Ref, Fd},
             serve(Table);
-        {stdin, From, Ref, File} ->
-            link(File),
-            ets:insert(Table, {0, File}),
+        {number, From, Ref, {Fd, File}} ->
+            File =/= stream andalso link(File),
+            ets:insert(Table, {Fd, File}),
             From ! {Ref, ok},
             serve(Table);
         {remove, From, Ref, Fd} ->
@@ -145,6 +146,7 @@ answer(close, _, Raw, _) -> file:close(Raw);
 answer(path, _, _, Real) -> {ok, Real};
 answer(info, _, Raw, _) -> file:read_file_info(Raw, [{time, posix}]);
 answer(sync, _, Raw, _) -> file:sync(Raw);
+answer(at, At, Raw, _) -> file:position(Raw, At);
 answer(read, {Length, current}, Raw, _) -> file:read(Raw, Length);
 answer(read, {Length, At}, Raw, _) -> file:pread(Raw, At, Length);
 answer(write, {Data, current}, Raw, _) -> file:write(Raw, Data);
@@ -165,19 +167,19 @@ answer(truncate, Length, Raw, _) ->
 
 use({files, _, Table}, Fd, Request) ->
     case ets:lookup(Table, Fd) of
-        [{_, File}] ->
+        [{_, File}] when File =/= stream ->
             case ask(File, Request) of
                 gone -> {error, ebadf};
                 Answer -> Answer
             end;
-        [] -> {error, ebadf}
+        _ -> {error, ebadf}
     end.
 
 close({files, Files, _}, Fd) ->
     case ask(Files, {remove, Fd}) of
-        [{_, File}] -> done(ask(File, {close}));
+        [{_, File}] when File =/= stream -> done(ask(File, {close}));
         [] when Fd >= 0, Fd < 3 -> {ok, done};
-        [] -> failure(ebadf)
+        _ -> failure(ebadf)
     end.
 
 path(Files, Fd) ->
@@ -189,6 +191,36 @@ path(Files, Fd) ->
 place(none) -> current;
 place({some, At}) -> At.
 
+%% what this program was started with past the first three streams keeps its
+%% number. A file is opened again, which starts at the beginning, so it then goes
+%% to where it was. `stream` is one that the handles have
+inherit({files, Files, _}, Fd, stream) -> ask(Files, {number, {Fd, stream}});
+inherit({files, Files, _}, Fd, file) ->
+    {Flags, At} = opened_as(Fd),
+    case start_file(own_path(Fd), Flags band (?O_ACCMODE bor ?O_APPEND bor ?O_SYNC), 0) of
+        {ok, File} ->
+            Flags band ?O_APPEND =:= 0 andalso ask(File, {at, At}),
+            ask(Files, {number, {Fd, File}});
+        {error, _} -> ok
+    end.
+
+%% what another program can open to get the same
+own_path(Fd) ->
+    Name = "/fd/" ++ integer_to_list(Fd),
+    case filelib:is_dir("/proc/self/fd") of
+        true -> "/proc/" ++ os:getpid() ++ Name;
+        false -> "/dev" ++ Name
+    end.
+
+opened_as(Fd) ->
+    case file:read_file("/proc/self/fdinfo/" ++ integer_to_list(Fd)) of
+        {ok, Text} ->
+            [<<"pos:", At/binary>>, <<"flags:", Flags/binary>> | _] =
+                binary:split(Text, <<"\n">>, [global]),
+            {binary_to_integer(string:trim(Flags), 8), binary_to_integer(string:trim(At))};
+        {error, _} -> {2, 0}
+    end.
+
 %% standard input is opened on its first read, since erlang has no raw file for
 %% it
 read({files, Files, Table} = All, 0, Length, At) ->
@@ -197,7 +229,7 @@ read({files, Files, Table} = All, 0, Length, At) ->
         false ->
             case start_input() of
                 {ok, File} ->
-                    ok = ask(Files, {stdin, File}),
+                    ok = ask(Files, {number, {0, File}}),
                     read_open(All, 0, Length, none);
                 {error, Reason} -> failure(Reason)
             end

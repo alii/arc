@@ -1,5 +1,6 @@
 -module(spark_cli_handles_ffi).
--export([start/0, close/2, clean/1, kind/2]).
+-export([start/0, take_inherited/2, close/2, clean/1, kind/2]).
+-export([read/3, write/3, info/2]).
 -export([bind/3, listen/3, connect/4, accept/2, name_of/3]).
 -export([configure/3, buffer_size/3, reset/2]).
 -export([bind_datagram/3, send_to/4, offer_to/4, receive_from/2]).
@@ -37,6 +38,7 @@ keep() ->
         {'DOWN', _, process, _, _} -> exit(kill);
         {'EXIT', _, _} -> keep();
         {keep, From, Ref, Pid} -> link(Pid), From ! {Ref, ok}, keep();
+        {adopt, From, Ref, Table, Fd, Number} -> From ! {Ref, adopt(Table, Fd, Number)}, keep();
         {let_go, From, Ref, Socket} -> let_go(Socket), From ! {Ref, ok}, keep()
     end.
 
@@ -68,8 +70,9 @@ add({handles, Keeper, Table}, Thing) ->
     ets:insert(Table, {Fd, Thing}),
     Fd.
 
-find({handles, _, Table}, Fd) ->
+find({handles, Keeper, Table}, Fd) ->
     case ets:lookup(Table, Fd) of
+        [{_, {inherited, Number}}] -> ask(Keeper, {adopt, Table, Fd, Number});
         [{_, Thing}] -> Thing;
         [] -> none
     end.
@@ -517,7 +520,8 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
         {error, Reason} -> failure(Reason);
         {ok, Path} ->
             Folder = private_folder(),
-            Plans = [plan(Handles, Kind, N, Vm, filename:join(Folder, integer_to_list(N)))
+            IsOurs = iolist_to_binary(Path) =:= spark_cli_ffi:exec_path(),
+            Plans = [plan(Handles, Kind, N, Vm, IsOurs, filename:join(Folder, integer_to_list(N)))
                      || {N, Kind} <- lists:enumerate(0, Stdio)],
             Ready = filename:join(Folder, "ready"),
             make_pipes([Ready | [Pipe || {_, Pipe, _} <- Plans, Pipe =/= none]]),
@@ -526,15 +530,21 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
             Held = [element(2, file:open(Pipe, [read, write, raw]))
                     || {_, _, {reused, Pipe}} <- Plans],
             Listener = channel_listener(Plans),
-            Started = case iolist_to_binary(Path) =:= spark_cli_ffi:exec_path() of
+            Started = case IsOurs of
                 true -> filename:join(Folder, "started");
                 false -> none
             end,
+            Handed = hand_over(Plans, Folder),
+            Calls = calls([N || {_, _, {both_ways, N, _}} <- Plans], Folder),
+            {Shell, Flags, Connects, Runs} = connecting(Calls, Env),
             %% 3 and 4 are erlang's own, which holds back the news of an exit for as
             %% long as anything that the child started still has them open
+            Theirs = [integer_to_list(N) ++ "<&-" || N <- [3, 4], not called(N, Calls)],
             Script = lists:append(
-                shell_settings(Env)
-                ++ ["exec \"$0\" \"$@\" 3<&- 4>&-" | [Redirect || {Redirect, _, _} <- Plans]]
+                shell_settings(Env) ++ Connects
+                ++ ["exec ", Runs, "\"$0\" \"$@\""]
+                ++ [" " ++ Close || Close <- Theirs]
+                ++ [Redirect || {Redirect, _, _} <- Plans]
                 ++ [" 9>'", Ready, "' 9>&-"]),
             Self = self(),
             Ref = make_ref(),
@@ -542,11 +552,11 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
                 process_flag(trap_exit, true),
                 Options = [
                     nouse_stdio, exit_status, hide, {cd, Cwd},
-                    {env, child_env(Env, Listener, Started, [Called || Called =/= File])},
-                    {args, ["-c", Script, Path | Args]}
+                    {env, child_env(Env, Listener, Started, [Called || Called =/= File], Handed)},
+                    {args, Flags ++ ["-c", Script, Path | Args]}
                 ],
                 %% caught, since a crash report would show the environment
-                try open_port({spawn_executable, "/bin/sh"}, Options) of
+                try open_port({spawn_executable, Shell}, Options) of
                     Port ->
                         {os_pid, OsPid} = erlang:port_info(Port, os_pid),
                         starts(Handles, OsPid, Started),
@@ -562,7 +572,8 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
             receive
                 {Ref, OsPid} ->
                     demonitor(Monitor, [flush]),
-                    Opened = [open_plan(Handles, Plan, Listener, Vm) || Plan <- Plans],
+                    Answered = answered(Calls),
+                    Opened = [open_plan(Handles, Plan, Listener, Vm, Answered) || Plan <- Plans],
                     spawn(fun() ->
                         {ok, Fd} = file:open(Ready, [read, raw]),
                         Self ! {opened, Ready},
@@ -570,6 +581,7 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
                     end),
                     all_open([Ready | [Pipe || {_, Pipe, _} <- Plans, Pipe =/= none]]),
                     [file:close(Pipe) || Pipe <- Held],
+                    handed(Handed),
                     Watcher ! {copiers, [Pid || {copied_by, Pid} <- Opened]},
                     Fds = [case Fd of {copied_by, _} -> -1; _ -> Fd end || Fd <- Opened],
                     {handles, _, Table} = Handles,
@@ -578,6 +590,8 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
                     {ok, {numbers, [OsPid | Fds]}};
                 {Ref, refused, Reason} ->
                     demonitor(Monitor, [flush]),
+                    unanswered(Calls),
+                    unanswered(Handed),
                     _ = file:del_dir_r(Folder),
                     failure(case Reason of badarg -> einval; _ -> Reason end)
             end
@@ -585,15 +599,17 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
 
 %% what the shell does for a stream, the pipe that this needs, and what we do with
 %% our end of it
-plan(Handles, Kind, N, {vm, Owns, _, FilePath}, Pipe) ->
+plan(Handles, Kind, N, {vm, Owns, _, FilePath}, IsOurs, Pipe) ->
     To = fun(Name) ->
         " " ++ integer_to_list(N) ++ case N of 0 -> "<"; _ -> ">" end ++ quoted(Name)
     end,
+    BothWays = N > 2 andalso bash() =/= none,
     Nothing = case N > 2 of true -> {"", none, nothing}; false -> {To("/dev/null"), none, nothing} end,
     case Kind of
         nothing -> Nothing;
         channel -> {"", none, {channel, Pipe}};
         piped when N =:= 0 -> {To(Pipe), Pipe, writer};
+        piped when BothWays -> {"", none, {both_ways, N, program}};
         piped -> {To(Pipe), Pipe, reader};
         {same, N} when N < 3, Owns; N =:= 0 -> {"", none, nothing};
         {same, Fd} when N > 0, Fd =:= 1 -> {To(Pipe), Pipe, {copied, stdout}};
@@ -605,6 +621,8 @@ plan(Handles, Kind, N, {vm, Owns, _, FilePath}, Pipe) ->
                         gone -> Nothing;
                         Theirs -> {To(Theirs), none, {reused, Theirs}}
                     end;
+                {socket, Socket} when N > 2, IsOurs -> {"", none, {handed, N, Socket}};
+                {socket, Socket} when BothWays -> {"", none, {both_ways, N, Socket}};
                 {socket, Socket} when N =:= 0 -> {To(Pipe), Pipe, {fed_by, Socket}};
                 {socket, Socket} -> {To(Pipe), Pipe, {copied, Socket}};
                 _ ->
@@ -615,6 +633,206 @@ plan(Handles, Kind, N, {vm, Owns, _, FilePath}, Pipe) ->
                         none -> Nothing
                     end
             end
+    end.
+
+%% past the first three, a child may both read and write a stream. A named pipe
+%% can't do that and erlang gives a child no sockets, but bash connects to a port
+%% here. It says something first that only this child can know
+bash() ->
+    case persistent_term:get({?MODULE, bash}, unknown) of
+        unknown ->
+            Found = [Path || Path <- ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"],
+                             filelib:is_regular(Path)],
+            Bash = case Found of [First | _] -> First; [] -> none end,
+            persistent_term:put({?MODULE, bash}, Bash),
+            Bash;
+        Bash -> Bash
+    end.
+
+calls([], _) -> none;
+calls(Streams, Folder) ->
+    {ok, Listener} = socket:open(inet, stream, tcp),
+    ok = socket:bind(Listener, #{family => inet, addr => {127, 0, 0, 1}, port => 0}),
+    ok = socket:listen(Listener, length(Streams)),
+    {ok, Random} = file:open("/dev/urandom", [read, raw, binary]),
+    {ok, Bytes} = file:read(Random, 16),
+    _ = file:close(Random),
+    Secret = binary:encode_hex(Bytes),
+    File = filename:join(Folder, "secret"),
+    ok = file:write_file(File, [Secret, "\n"]),
+    {calls, Listener, Streams, Secret, File}.
+
+called(_, none) -> false;
+called(N, {calls, _, Streams, _, _}) -> lists:member(N, Streams).
+
+%% the shell, its options, what it does first, and how it starts the program. Bash
+%% would leave two variables of its own in the environment, and read a file of the
+%% user's first if it took its input for a network connection
+connecting(none, _) -> {"/bin/sh", [], [], ""};
+connecting({calls, Listener, Streams, _, File}, Env) ->
+    {ok, #{port := Port}} = socket:sockname(Listener),
+    Connect = fun(N) ->
+        io_lib:format("exec ~b<>/dev/tcp/127.0.0.1/~b; printf '%s%04d' \"$spark_secret\" ~b >&~b; ",
+                      [N, Port, N, N])
+    end,
+    Theirs = [quoted(Name ++ "=" ++ native(Value))
+              || Name <- ["SHLVL", "_"],
+                 {_, Value} <- [proplists:lookup(list_to_binary(Name), Env)]],
+    {bash(), ["--norc", "--noprofile", "-p"],
+     ["read -r spark_secret <", quoted(File), "; "
+      | [lists:flatten(Connect(N)) || N <- Streams]] ++ ["unset spark_secret; "],
+     "/usr/bin/env -u SHLVL -u _ " ++ lists:append([One ++ " " || One <- Theirs])}.
+
+%% the sockets that the child's streams came to
+answered(none) -> [];
+answered({calls, Listener, Streams, Secret, File}) ->
+    Until = erlang:monotonic_time(millisecond) + 5000,
+    Sockets = answer(Listener, length(Streams), Secret, Until),
+    _ = socket:close(Listener),
+    _ = file:delete(File),
+    Sockets.
+
+answer(_, 0, _, _) -> [];
+answer(Listener, Left, Secret, Until) ->
+    case socket:accept(Listener, max(0, Until - erlang:monotonic_time(millisecond))) of
+        {ok, Socket} ->
+            Size = byte_size(Secret),
+            case socket:recv(Socket, Size + 4, 1000) of
+                {ok, <<Secret:Size/binary, N:4/binary>>} ->
+                    _ = socket:setopt(Socket, {tcp, nodelay}, true),
+                    [{binary_to_integer(N), Socket} | answer(Listener, Left - 1, Secret, Until)];
+                _ ->
+                    _ = socket:close(Socket),
+                    answer(Listener, Left, Secret, Until)
+            end;
+        {error, _} -> []
+    end.
+
+unanswered({calls, Listener, _, _, _}) -> socket:close(Listener);
+unanswered({handed, Listener, _, _}) -> socket:close(Listener);
+unanswered(none) -> ok.
+
+%% a child that spark runs too gets the sockets themselves, when it has started
+hand_over(Plans, Folder) ->
+    case [{N, Socket} || {_, _, {handed, N, Socket}} <- Plans] of
+        [] -> none;
+        Given ->
+            Path = filename:join(Folder, "handed"),
+            {ok, Listener} = socket:open(local, stream),
+            ok = socket:bind(Listener, #{family => local, path => Path}),
+            ok = socket:listen(Listener, 1),
+            {handed, Listener, Path, Given}
+    end.
+
+handed(none) -> ok;
+handed({handed, Listener, Path, Given}) ->
+    case socket:accept(Listener, 10000) of
+        {ok, Child} ->
+            Numbers = << <<Number:32/native>> || {_, Socket} <- Given,
+                         {ok, Number} <- [socket:getopt(Socket, {otp, fd})]>>,
+            Rights = #{level => socket, type => rights, data => Numbers},
+            Names = << <<N:32>> || {N, _} <- Given>>,
+            _ = socket:sendmsg(Child, #{iov => [Names], ctrl => [Rights]}),
+            _ = socket:close(Child);
+        {error, _} -> ok
+    end,
+    _ = socket:close(Listener),
+    _ = file:delete(Path),
+    ok.
+
+%% the streams past the first three that this program was started with. Another
+%% spark hands its sockets over, and everything else is there from the start
+take_inherited({handles, _, Table} = Handles, Files) ->
+    Given = case os:getenv("SPARK_HANDED") of
+        false -> [];
+        Path ->
+            {ok, Parent} = socket:open(local, stream),
+            ok = socket:connect(Parent, #{family => local, path => Path}),
+            {ok, #{iov := [Names], ctrl := Control}} = socket:recvmsg(Parent, 1024, 1024, [], 5000),
+            _ = socket:close(Parent),
+            Numbers = [Number || #{type := rights, data := Data} <- Control,
+                                 <<Number:32/native>> <= Data],
+            lists:zip([N || <<N:32>> <= Names], Numbers)
+    end,
+    Inherited = [N || Name <- string:lexemes(os:getenv("SPARK_FDS", ""), " "),
+                      N <- [list_to_integer(Name)], not lists:keymember(N, 1, Given)],
+    [os:unsetenv(Name) || Name <- ["SPARK_HANDED", "SPARK_FDS"]],
+    [spark_cli_files_ffi:inherit(Files, N, file) || N <- Inherited, not is_stream(N)],
+    [begin
+        ets:insert(Table, {N, {inherited, Number}}),
+        spark_cli_files_ffi:inherit(Files, N, stream)
+     end || {N, Number} <- Given ++ [{N, N} || N <- Inherited, is_stream(N)]],
+    Handles.
+
+is_stream(Fd) ->
+    case file:read_file_info(spark_cli_files_ffi:own_path(Fd), [raw]) of
+        {ok, #file_info{type = other}} -> true;
+        _ -> false
+    end.
+
+%% whoever started this program may use the same stream, and erlang changes a
+%% socket that it opens. So that waits until the program first asks for it
+adopt(Table, Fd, Number) ->
+    case ets:lookup(Table, Fd) of
+        [{_, {inherited, _}}] ->
+            Thing = case socket:open(Number, #{dup => false}) of
+                {ok, Socket} -> {socket, Socket};
+                {error, _} -> adopt_pipe(Number)
+            end,
+            ets:insert(Table, {Fd, Thing}),
+            Thing;
+        [{_, Thing}] -> Thing;
+        [] -> none
+    end.
+
+%% opening a pipe again could wait for its other end
+adopt_pipe(Fd) ->
+    Path = spark_cli_files_ffi:own_path(Fd),
+    {Way, Run} = case spark_cli_files_ffi:opened_as(Fd) of
+        {Flags, _} when Flags band 3 =:= 0 ->
+            {reader, fun() -> read_on({Path, Fd}, paused, queue:new(), []) end};
+        _ -> {writer, fun() -> write_on(Path, open_port({fd, Fd, Fd}, [out, binary])) end}
+    end,
+    {Way, spawn_link(fun() -> process_flag(trap_exit, true), Run() end)}.
+
+%% node's fs takes these streams by their number too. A read brings what is there,
+%% up to `Length`
+read(Handles, Fd, Length) ->
+    case find(Handles, Fd) of
+        {reader, Pid} ->
+            case ask(Pid, {'receive'}) of
+                {bytes, <<Some:Length/binary, Rest/binary>>} when Rest =/= <<>> ->
+                    Pid ! {left, Rest},
+                    {ok, {bytes, Some}};
+                Other -> piped(Other)
+            end;
+        {writer, _} -> failure(ebadf);
+        _ -> with_socket(Handles, Fd, fun(S) ->
+            case socket:recv(S, 1, [peek], infinity) of
+                {ok, _} ->
+                    received(case socket:recv(S, Length, [], 0) of
+                        {error, {timeout, Data}} -> {ok, Data};
+                        Answer -> Answer
+                    end);
+                {error, _} = Error -> received(Error)
+            end
+        end)
+    end.
+
+write(Handles, Fd, Data) ->
+    case send(Handles, Fd, Data) of
+        {ok, _} -> {ok, {number, byte_size(Data)}};
+        Error -> Error
+    end.
+
+info(Handles, Fd) ->
+    case find(Handles, Fd) of
+        {Way, Pid} when Way =:= reader; Way =:= writer ->
+            spark_cli_files_ffi:stat(ask(Pid, {pipe}), true);
+        _ -> with_socket(Handles, Fd, fun(S) ->
+            {ok, Number} = socket:getopt(S, {otp, fd}),
+            spark_cli_files_ffi:stat(spark_cli_files_ffi:own_path(Number), true)
+        end)
     end.
 
 %% a child that ends before it has opened its pipes would leave our ends waiting
@@ -662,7 +880,7 @@ native(Bytes) ->
     end.
 
 %% a child gets exactly the environment it was given
-child_env(Env, Listener, Started, Names) ->
+child_env(Env, Listener, Started, Names, Handed) ->
     Ours = [{Name, false} || {Name, _} <- os:env()],
     Theirs = [{native(Name), native(Value)} || {Name, Value} <- Env],
     Channel = case Listener of
@@ -673,7 +891,11 @@ child_env(Env, Listener, Started, Names) ->
         none -> [];
         _ -> [{"SPARK_STARTED", Started} | [{"SPARK_ARGV0", native(Name)} || Name <- Names]]
     end,
-    Ours ++ Theirs ++ Channel ++ Mark.
+    Sockets = case Handed of
+        none -> [];
+        {handed, _, Place, _} -> [{"SPARK_HANDED", Place}]
+    end,
+    Ours ++ Theirs ++ Channel ++ Mark ++ Sockets.
 
 %% erlang leaves out a variable that is empty, and the shell adds or changes this
 %% one of its own
@@ -687,15 +909,22 @@ shell_settings(Env) ->
 
 quoted(Text) -> "'" ++ lists:flatten(string:replace(Text, "'", "'\\''", all)) ++ "'".
 
-open_plan(_, {_, _, nothing}, _, _) -> -1;
-open_plan(_, {_, _, {reused, _}}, _, _) -> -1;
-open_plan(Handles, {_, Pipe, writer}, _, _) ->
+open_plan(_, {_, _, nothing}, _, _, _) -> -1;
+open_plan(_, {_, _, {reused, _}}, _, _, _) -> -1;
+open_plan(_, {_, _, {handed, _, _}}, _, _, _) -> -1;
+open_plan(Handles, {_, _, {both_ways, N, With}}, _, _, Answered) ->
+    case lists:keyfind(N, 1, Answered) of
+        false -> -1;
+        {_, Socket} when With =:= program -> add(Handles, {socket, Socket});
+        {_, Socket} -> join_sockets(Handles, Socket, With), -1
+    end;
+open_plan(Handles, {_, Pipe, writer}, _, _, _) ->
     Self = self(),
     add(Handles, {writer, start_kept(Handles, fun() -> writer(Pipe, Self) end)});
-open_plan(Handles, {_, Pipe, reader}, _, _) ->
+open_plan(Handles, {_, Pipe, reader}, _, _, _) ->
     Self = self(),
     add(Handles, {reader, start_kept(Handles, fun() -> reader(Pipe, Self) end)});
-open_plan(Handles, {_, Pipe, {copied, To}}, _, {vm, _, Write, _}) ->
+open_plan(Handles, {_, Pipe, {copied, To}}, _, {vm, _, Write, _}, _) ->
     Self = self(),
     Reader = start_kept(Handles, fun() -> reader(Pipe, Self) end),
     Give = case To of
@@ -704,14 +933,29 @@ open_plan(Handles, {_, Pipe, {copied, To}}, _, {vm, _, Write, _}) ->
         Socket -> fun(Data) -> socket:send(Socket, Data, infinity) end
     end,
     {copied_by, start_kept(Handles, fun() -> copy(Reader, Give) end)};
-open_plan(Handles, {_, Pipe, {fed_by, Socket}}, _, _) ->
+open_plan(Handles, {_, Pipe, {fed_by, Socket}}, _, _, _) ->
     Self = self(),
     Writer = start_kept(Handles, fun() -> writer(Pipe, Self) end),
     start_kept(Handles, fun() -> feed(Socket, Writer) end),
     -1;
-open_plan({handles, Keeper, _} = Handles, {_, _, {channel, _}}, {Listener, _}, _) ->
+open_plan({handles, Keeper, _} = Handles, {_, _, {channel, _}}, {Listener, _}, _, _) ->
     ok = socket:setopt(Listener, {otp, controlling_process}, Keeper),
     add(Handles, {channel, start_kept(Handles, fun() -> channel(Listener, Keeper) end)}).
+
+%% what comes to either of two sockets goes out at the other
+join_sockets({handles, Keeper, _} = Handles, A, B) ->
+    ok = socket:setopt(A, {otp, controlling_process}, Keeper),
+    [start_kept(Handles, fun() -> pour(From, To) end) || {From, To} <- [{A, B}, {B, A}]].
+
+pour(From, To) ->
+    case socket:recv(From, 0, infinity) of
+        {ok, Data} ->
+            case socket:send(To, Data, [nosignal], infinity) of
+                ok -> pour(From, To);
+                _ -> ok
+            end;
+        _ -> socket:shutdown(To, write)
+    end.
 
 copy(Reader, Give) ->
     case ask(Reader, {'receive'}) of
@@ -810,6 +1054,8 @@ read_on({Pipe, Fd} = End, Port, Queue, Askers) ->
                     read_on(End, Reading, Queue, [{From, Ref} | Askers]);
                 {empty, _} -> read_on(End, Port, Queue, [{From, Ref} | Askers])
             end;
+        %% of what was given, this was too much
+        {left, Data} -> read_on(End, Port, queue:in_r(Data, Queue), Askers);
         %% another child reads from here now
         {pipe, From, Ref} ->
             [Asker ! {Asked, canceled} || {Asker, Asked} <- Askers],

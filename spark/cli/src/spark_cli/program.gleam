@@ -72,7 +72,12 @@ pub fn run(
 ) -> Result(Nil, StartError) {
   let running = Running(program:, inbox: process.new_subject())
   let builtins = machine.builtins()
-  let io = real_io(running, files.start(), handles.start())
+  let files = files.start()
+  let handles = case program.owns_vm {
+    True -> handles.take_inherited(handles.start(), files)
+    False -> handles.start()
+  }
+  let io = real_io(running, files, handles)
   use rt <- result.map(case compiled {
     Some(compiled) -> spark.start_compiled(compiled, builtins, io)
     None -> spark.start(blank_engine(), builtins, io)
@@ -229,12 +234,24 @@ fn perform(
     Readdir(path:) -> files.readdir(path)
     ReadFile(path:) -> files.read_file(path)
     Open(path:, flags:, mode:) -> files.open(files, path, flags, mode)
-    Close(fd:) -> files.close(files, fd)
-    Read(fd:, length:, position:) -> files.read(files, fd, length, position)
+    Close(fd:) -> {
+      use <- unless_file(files.close(files, fd))
+      handles.close(handles, fd)
+    }
+    Read(fd:, length:, position:) -> {
+      use <- unless_file(files.read(files, fd, length, position))
+      handles.read(handles, fd, length)
+    }
     WriteAt(fd: 1, data:, ..) -> written(program, Stdout, data)
     WriteAt(fd: 2, data:, ..) -> written(program, Stderr, data)
-    WriteAt(fd:, data:, position:) -> files.write(files, fd, data, position)
-    StatOpen(fd:) -> files.stat_open(files, fd)
+    WriteAt(fd:, data:, position:) -> {
+      use <- unless_file(files.write(files, fd, data, position))
+      handles.write(handles, fd, data)
+    }
+    StatOpen(fd:) -> {
+      use <- unless_file(files.stat_open(files, fd))
+      handles.info(handles, fd)
+    }
     Truncate(fd:, length:) -> files.truncate(files, fd, length)
     Sync(fd:) -> files.sync(files, fd)
     Mkdir(path:, mode:) -> files.mkdir(path, mode)
@@ -344,6 +361,17 @@ fn written(
 ) -> Result(Answer, Failure) {
   use _done <- result.map(program.write(stream, data))
   Number(bit_array.byte_size(data))
+}
+
+/// node's file system functions also take the numbers of sockets and pipes
+fn unless_file(
+  answered: Result(Answer, Failure),
+  otherwise: fn() -> Result(Answer, Failure),
+) -> Result(Answer, Failure) {
+  case answered {
+    Error(io.Failure("EBADF")) -> otherwise()
+    _ -> answered
+  }
 }
 
 fn kind_of(
