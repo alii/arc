@@ -8,5 +8,16 @@ export SPARK_EXEC_PATH="$(readlink -f "$0")"
 # which only the trace of a crash in spark itself would show. Spark adds the folders
 # of its other packages once it runs, as erlang looks for each module of its own in
 # every folder given here
+#
+# What the vm needs to load its code comes from the system's own malloc. Each thread
+# has a pool there that seldom gives anything back, which comes to 5 MB, more than
+# a program needs there later. With one pool, and with every piece of 16 KB or more
+# handed back once it is free, most of that goes. Spark leaves this setting out of
+# process.env
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
-exec erl +fnu +Bd +MMmcs 1 +P 262144 +Q 16384 +L -noinput -pa "$build"/spark_cli/ebin -s spark_cli main -extra "$@"
+hidden=
+if [ -z "${GLIBC_TUNABLES+set}" ]; then
+    export GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.malloc.mmap_threshold=16384:glibc.malloc.trim_threshold=65536
+    hidden="-hidden_from_programs GLIBC_TUNABLES"
+fi
+exec erl +fnu +Bd +MMmcs 1 +P 262144 +Q 16384 +L -noinput $hidden -pa "$build"/spark_cli/ebin -s spark_cli main -extra "$@"

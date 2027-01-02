@@ -109,13 +109,16 @@ text(Name) ->
         utf8 -> unicode:characters_to_binary(Name)
     end.
 
+%% without what the launcher set for the vm alone
 env() ->
-    lists:map(fun(Entry) ->
+    Hidden = [text(Name) || {hidden_from_programs, Names} <- init:get_arguments(), Name <- Names],
+    All = lists:map(fun(Entry) ->
         case binary:split(text(Entry), <<"=">>) of
             [Name, Value] -> {Name, Value};
             [Name] -> {Name, <<>>}
         end
-    end, os:getenv()).
+    end, os:getenv()),
+    [Variable || {Name, _} = Variable <- All, not lists:member(Name, Hidden)].
 
 cwd() ->
     {ok, Dir} = file:get_cwd(),
