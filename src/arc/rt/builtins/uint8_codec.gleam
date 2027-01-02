@@ -338,7 +338,7 @@ pub fn alloc_uint8_array(
 ) -> #(JsVal, Agent) {
   let #(buf, st) = realm_ops.alloc_array_buffer(st, storage)
   let assert Ok(class) =
-    dict.get(st.realm.typed_arrays.by_kind, NumKind(Uint8Kind))
+    dict.get(st.realm.typed_arrays.by_kind, types.kind_name(NumKind(Uint8Kind)))
     as "uint8_codec: Uint8Array missing from realm.typed_arrays"
   let #(typed_array_h, st) =
     realm_ops.alloc_instance(

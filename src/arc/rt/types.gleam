@@ -2123,8 +2123,19 @@ pub fn builtin_pair(
 }
 
 pub type TypedArrays {
-  TypedArrays(by_kind: Dict(TypedArrayKind, BuiltinPair))
+  TypedArrays(by_kind: Dict(KindName, BuiltinPair))
 }
+
+/// the name of a typed array's kind without what it is wrapped in. As an atom it is
+/// found in a small map at once, where a tuple takes a comparison of its parts
+pub type KindName
+
+pub fn kind_name(kind: TypedArrayKind) -> KindName {
+  element_of_kind(2, kind)
+}
+
+@external(erlang, "erlang", "element")
+fn element_of_kind(at: Int, of: TypedArrayKind) -> KindName
 
 pub type LexicalGlobal {
   Let(JsVal)
