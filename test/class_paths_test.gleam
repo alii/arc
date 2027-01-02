@@ -101,9 +101,10 @@ class A { a = 1 }
 class B extends A { b = 2; constructor() { eval('super()'); } }
 class C extends A { #c = 3; constructor() { eval('(() => super())()'); } c() { return this.#c } }
 class D extends A { constructor() { eval('super()'); } }
-JSON.stringify([new B(), new C().c(), new D()])",
+class E extends A { constructor() { eval('(() => super())()'); } }
+JSON.stringify([new B(), new C().c(), new D(), new E()])",
     )
-    == "'[{\"a\":1,\"b\":2},3,{\"a\":1}]'"
+    == "'[{\"a\":1,\"b\":2},3,{\"a\":1},{\"a\":1}]'"
 }
 
 pub fn fields_of_plain_values_test() {

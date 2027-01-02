@@ -3005,6 +3005,7 @@ fn compile_function_now(
   }
   // only FieldInitAfterSuper is inherited by arrows; AtStart would re-run per call
   let field_init = case shape, parent.function.field_init {
+    Arrow(..), FieldInitAfterSuper(ByCallIfAny) -> parent.function.field_init
     Arrow(..), FieldInitAfterSuper(..) -> FieldInitAfterSuper(ByCall)
     Arrow(..), FieldInitAtStart(..) | Arrow(..), NoFieldInit -> NoFieldInit
     ClassCtor(field_init:, ..), _ -> field_init
