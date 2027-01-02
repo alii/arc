@@ -1,0 +1,14 @@
+const out = [], note = (name, x) => out.push(name + '=' + String(x));
+const fails = (name, f) => { try { note(name, f()); } catch (e) { note(name, e.name); } };
+const e = 'é', long = 'abcdefgh'.repeat(40), o = { toString: () => 'ö', valueOf: () => 1 };
+note('plain', `a${1}b${2.5}c${-0}${null}${undefined}${true}${NaN}${10n}`); note('accents', `é${e}→${e + 1}ü`); note('object', `${o}é${[1, [2, 3]]}` + o);
+note('length', [`${e}${long}`.length, `${long}é`.length, `${e}${e}`.charCodeAt(1), `x${''}`.length]);
+fails('symbol', () => `${Symbol('s')}`); fails('symbol add', () => 'a' + Symbol('s')); note('primitive', `${{ [Symbol.toPrimitive]: (h) => h }}`);
+note('tag', ((s, ...v) => s.raw.join('|') + v + s.length)`a\n${1}é${2}`);
+const s = 'aébc'; let codes = []; for (let i = 0; i < s.length; i++) codes.push(s.charCodeAt(i), s[i]); note('walk', codes);
+note('outside', [s[9], s[-1], s['1'], s['x'], s[1.5], s.length, s['length']]);
+note('methods', [s.charAt(1), s.at(-1), s.indexOf('b'), s.slice(1, 3), s.substring(3, 1), s.toUpperCase(), s.padEnd(6, '-'), s.split(''), s.includes('éb'), s.codePointAt(1)]);
+note('numbers', [+'12', +' 1e3 ', +'x', '3' * '4', '9' - 1, '1' + 1, 1 + 2 + '3', - '5']);
+note('compared', ['a' < 'b', 'é' > 'z', 'a' == 'a', `${e}` === 'é', long + 'x' === long + 'x', '10' < '9', '10' < 9]);
+let acc = ''; for (let i = 0; i < 50; i++) acc += i % 7 ? 'x' : 'é'; note('grown', acc + acc.length);
+console.log(out.join('\n'));

@@ -716,9 +716,81 @@ fn read_keyword(
   }
 }
 
-// the rest of an identifier that is not a keyword. A short text is a copy, so
-// a name does not keep the whole source alive
+// The rest of an identifier that is not a keyword, seven bytes at a time like
+// the comments. It is written out in one piece because every name comes by here
 fn read_word(
+  rest: BitArray,
+  source: Source,
+  start: Int,
+  end: Int,
+  line: Int,
+  room: Int,
+) -> Tokens {
+  case rest {
+    <<seven:size(56), after:bytes>> -> {
+      let low = int.bitwise_and(seven, 0x7F7F7F7F7F7F7F)
+      let lowercase = int.bitwise_or(low, 0x20202020202020)
+      // adding what a byte lacks to 0x80 sets its top bit from there on, so the
+      // two ends of a range differ for the bytes in it
+      let letters =
+        int.bitwise_exclusive_or(
+          lowercase + 0x1F1F1F1F1F1F1F,
+          lowercase + 0x05050505050505,
+        )
+      let digits =
+        int.bitwise_exclusive_or(low + 0x50505050505050, low + 0x46464646464646)
+      let not_underscore =
+        int.bitwise_exclusive_or(low, 0x5F5F5F5F5F5F5F) + 0x7F7F7F7F7F7F7F
+      let not_dollar =
+        int.bitwise_exclusive_or(low, 0x24242424242424) + 0x7F7F7F7F7F7F7F
+      let neither = int.bitwise_and(not_underscore, not_dollar)
+      // the top bit of each byte that is no ascii letter or digit, no _ and no
+      // $. Where neither lacks one the byte is no letter or digit
+      let marks =
+        int.bitwise_or(letters, digits)
+        |> int.bitwise_and(0x80808080808080)
+        |> int.bitwise_exclusive_or(neither)
+        |> int.bitwise_or(seven)
+        |> int.bitwise_and(0x80808080808080)
+      case marks {
+        0 -> read_word(after, source, start, end + 7, line, room)
+        _ if marks >= 0x80000000000000 ->
+          finish_word(rest, source, start, end, line, room)
+        _ if marks >= 0x800000000000 ->
+          skip_in_word(rest, source, start, end, line, room, 1)
+        _ if marks >= 0x8000000000 ->
+          skip_in_word(rest, source, start, end, line, room, 2)
+        _ if marks >= 0x80000000 ->
+          skip_in_word(rest, source, start, end, line, room, 3)
+        _ if marks >= 0x800000 ->
+          skip_in_word(rest, source, start, end, line, room, 4)
+        _ if marks >= 0x8000 ->
+          skip_in_word(rest, source, start, end, line, room, 5)
+        _ -> skip_in_word(rest, source, start, end, line, room, 6)
+      }
+    }
+    _ -> read_last_word(rest, source, start, end, line, room)
+  }
+}
+
+fn skip_in_word(
+  rest: BitArray,
+  source: Source,
+  start: Int,
+  end: Int,
+  line: Int,
+  room: Int,
+  count: Int,
+) -> Tokens {
+  case rest {
+    <<_:bytes-size(count), rest:bytes>> ->
+      finish_word(rest, source, start, end + count, line, room)
+    _ -> read_last_word(rest, source, start, end, line, room)
+  }
+}
+
+// the same a byte at a time, for the end of the text
+fn read_last_word(
   rest: BitArray,
   source: Source,
   start: Int,
@@ -736,18 +808,41 @@ fn read_word(
       && b <= 0x39
       || b == 0x5F
       || b == 0x24
-    -> read_word(rest, source, start, end + 1, line, room)
+    -> read_last_word(rest, source, start, end + 1, line, room)
+    _ -> finish_word(rest, source, start, end, line, room)
+  }
+}
+
+fn finish_word(
+  rest: BitArray,
+  source: Source,
+  start: Int,
+  end: Int,
+  line: Int,
+  room: Int,
+) -> Tokens {
+  case rest {
     <<b, _:bytes>> if b >= 0x80 || b == 0x5C ->
       read_any_word(source, start, end, None, line, room)
     _ -> {
-      let name = binary_part(source.bytes, start, end - start)
+      let name = text_between(source, start, end)
       finish(rest, source, Identifier, name, start, end, line, room)
     }
   }
 }
 
-@external(erlang, "erlang", "binary_part")
-fn binary_part(bytes: BitArray, start: Int, len: Int) -> String
+// A short text is a copy, so a name does not keep the whole source alive. To
+// match is quicker than binary_part
+fn text_between(source: Source, start: Int, end: Int) -> String {
+  let size = end - start
+  let assert <<_:bytes-size(start), text:bytes-size(size), _:bytes>> =
+    source.bytes
+    as "lexer: a token that is not in the text"
+  text_of(text)
+}
+
+@external(erlang, "gleam_stdlib", "identity")
+fn text_of(bytes: BitArray) -> String
 
 // start..backslash_pos is a plain prefix such as #
 fn read_escaped_word(
@@ -998,7 +1093,7 @@ fn read_string(
 ) -> Tokens {
   case rest {
     <<b, rest:bytes>> if b == quote -> {
-      let value = binary_part(source.bytes, start + 1, pos - start - 1)
+      let value = text_between(source, start + 1, pos)
       let end = pos + 1
       finish(rest, source, StringLiteral, value, start, end, line, room)
     }
@@ -1024,7 +1119,7 @@ fn read_long_string(
 ) -> Tokens {
   case rest {
     <<b, rest:bytes>> if b == quote -> {
-      let value = binary_part(source.bytes, start + 1, pos - start - 1)
+      let value = text_between(source, start + 1, pos)
       let end = pos + 1
       let next = scan_on(rest, source, end, line, room)
       Token(
@@ -1346,7 +1441,7 @@ fn finish_number(
       || b >= 0x80
     -> read_long_number(source, start, line, room)
     _ -> {
-      let text = binary_part(source.bytes, start, end - start)
+      let text = text_between(source, start, end)
       finish(rest, source, Number, text, start, end, line, room)
     }
   }

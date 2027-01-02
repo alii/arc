@@ -1,10 +1,11 @@
 //// scripts that a host compiles once and runs as often as it likes, in any
 //// realm
 
+import arc/bytecode/packed_ops
+
 import arc/bytecode/error_kind.{SyntaxError}
 import arc/bytecode/key
 import arc/bytecode/opcode.{DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar}
-import arc/internal/tuple_array
 import arc/interp/entry
 import arc/interp/eval
 import arc/rt/async as rt_async
@@ -15,7 +16,7 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type UnitOrigin, AccessorProperty, Agent,
-  DataProperty, Store, StringKey,
+  DataProperty, Store,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -40,7 +41,7 @@ pub fn compile(
 ) -> #(Result(Script, JsVal), Agent) {
   case eval.compile_script(source) {
     Ok(template) -> {
-      let ops = tuple_array.to_list(template.bytecode)
+      let ops = packed_ops.to_list(template.bytecode)
       let lexical = {
         use op <- list.filter_map(ops)
         case op {
@@ -93,7 +94,7 @@ fn clash(st: Agent, script: Script) -> #(Option(String), Agent) {
     Ok(name) -> #(Some(name), st)
     Error(Nil) -> {
       use #(found, st), name <- list.fold(script.lexical, #(None, st))
-      let key = StringKey(key.canonical(name))
+      let key = key.canonical(name)
       let #(own, st) = rt_obj.get_own_property(st, st.realm.global_object, key)
       case own {
         Some(DataProperty(configurable: False, ..))
@@ -123,8 +124,9 @@ fn inside_a_call(st: Agent, body: fn(Agent) -> #(a, Agent)) -> #(a, Agent) {
 }
 
 /// a realm with builtins and globals of its own, and its global object. Scripts
-/// run in it through `rt/realm.with_realm`. It's never freed
-pub fn new_realm(st: Agent) -> #(Int, Handle, Agent) {
+/// run in it through `rt/realm.with_realm`. It goes once nothing in
+/// the heap names it any more, which an object made of its id does
+pub fn new_realm(st: Agent) -> #(Handle, Handle, Agent) {
   let #(realm, st) = builtins.create_realm(st)
   #(realm.id, realm.global_object, st)
 }

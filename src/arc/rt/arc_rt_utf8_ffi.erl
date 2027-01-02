@@ -6,7 +6,7 @@
          char_at_offset/2, replacement_codepoint/0]).
 -export([find/3, find_last/3, is_at/3, index_of/3, contains/3, has_byte/2]).
 -export([slice/3, explode/1]).
--export([matches/3, split/3, repeat/2, replace_literal/4]).
+-export([matches/3, split/3, next_parts/1, repeat/2, replace_literal/4]).
 -export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
 -export([trim_js_ws/1, trim_leading_js_ws/1, trim_trailing_js_ws/1]).
 
@@ -17,6 +17,9 @@
 -define(LAST_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
 -define(FEW_PARTS, 16).
+%% a few parts of a text longer than this don't keep all of it
+-define(WORTH_LETTING_GO, 1024).
+-define(WINDOW, 65536).
 
 char_at(Bin, Idx) ->
     case string_codepoint_at(Bin, Idx) of
@@ -65,9 +68,20 @@ cp_length_mb(<<C, _/binary>> = Bin, N) when C < 16#80 -> cp_length(Bin, N);
 cp_length_mb(<<>>, N) -> N;
 cp_length_mb(Bin, _) -> erlang:error({invalid_utf8, Bin}).
 
-has_byte(<<C, _/binary>>, C) -> true;
-has_byte(<<_, R/binary>>, C) -> has_byte(R, C);
-has_byte(<<>>, _) -> false.
+%% a byte as often as a word has room for, and whether none of seven is that one
+-define(SEVEN(C), ((C) * 16#01010101010101)).
+-define(LACKS(W, Seven),
+        ((((W) bxor (Seven)) - 16#01010101010101) band bnot ((W) bxor (Seven))
+         band 16#80808080808080 =:= 0)).
+
+has_byte(Bin, C) -> has_byte(Bin, C, ?SEVEN(C)).
+
+has_byte(<<W:56, R/binary>>, C, Seven)
+  when is_integer(Seven), 0 =< Seven, Seven < 1 bsl 56, ?LACKS(W, Seven) ->
+    has_byte(R, C, Seven);
+has_byte(<<C, _/binary>>, C, _) -> true;
+has_byte(<<_, R/binary>>, C, Seven) -> has_byte(R, C, Seven);
+has_byte(<<>>, _, _) -> false.
 
 %% whether Needle begins at byte From or after
 contains(_Hay, <<>>, _) -> true;
@@ -86,21 +100,27 @@ is_at(Hay, Needle, At) ->
 %% compiles its pattern every time, which a short search does not make up for
 find(Hay, <<First, Rest/binary>>, From) when byte_size(Hay) - From =< ?SHORT_SEARCH ->
     <<_:From/binary, Tail/binary>> = Hay,
-    scan(Tail, First, Rest, byte_size(Rest), From);
+    scan(Tail, First, Rest, byte_size(Rest), From, ?SEVEN(First));
 find(Hay, Needle, From) ->
     case binary:match(Hay, Needle, [{scope, {From, byte_size(Hay) - From}}]) of
         {At, _} -> At;
         nomatch -> nomatch
     end.
 
-scan(<<First, _/binary>>, First, _, 0, At) -> At;
-scan(<<First, Tail/binary>>, First, Rest, Size, At) ->
+scan(<<W:56, Tail/binary>>, First, Rest, Size, At, Seven)
+  when is_integer(Seven), 0 =< Seven, Seven < 1 bsl 56, ?LACKS(W, Seven) ->
+    scan(Tail, First, Rest, Size, At + 7, Seven);
+scan(Bin, First, Rest, Size, At, Seven) -> scan_each(Bin, First, Rest, Size, At, Seven).
+
+scan_each(<<First, _/binary>>, First, _, 0, At, _) -> At;
+scan_each(<<First, Tail/binary>>, First, Rest, Size, At, Seven) ->
     case Tail of
         <<Rest:Size/binary, _/binary>> -> At;
-        _ -> scan(Tail, First, Rest, Size, At + 1)
+        _ -> scan(Tail, First, Rest, Size, At + 1, Seven)
     end;
-scan(<<_, Tail/binary>>, First, Rest, Size, At) -> scan(Tail, First, Rest, Size, At + 1);
-scan(<<>>, _, _, _, _) -> nomatch.
+scan_each(<<_, Tail/binary>>, First, Rest, Size, At, Seven) ->
+    scan_each(Tail, First, Rest, Size, At + 1, Seven);
+scan_each(<<>>, _, _, _, _, _) -> nomatch.
 
 index_of(Hay, <<>>, From) ->
     {some, clamp_cp(Hay, From)};
@@ -191,9 +211,12 @@ split(Hay, Sep, Lim) when byte_size(Hay) =< ?SHORT_SEARCH; Lim =< ?FEW_PARTS ->
     parts(Hay, Sep, 0, Lim);
 split(Hay, Sep, Lim) ->
     Parts = binary:split(Hay, Sep, [global]),
-    case erlang:length(Parts) > Lim of
-        true -> lists:sublist(Parts, Lim);
-        false -> Parts
+    case erlang:length(Parts) of
+        1 -> [Hay];
+        N when N > Lim -> lists:sublist(Parts, Lim);
+        N when N =< ?FEW_PARTS, byte_size(Hay) > ?WORTH_LETTING_GO ->
+            [arc_bytes_ffi:own(Part) || Part <- Parts];
+        _ -> Parts
     end.
 
 parts(_, _, _, 0) -> [];
@@ -203,9 +226,28 @@ parts(Hay, Sep, From, Lim) ->
         At -> [?PIECE(Hay, From, (At - From)) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
     end.
 
-%% search is non-empty
+%% a few parts at a time: those that end in the next window of Hay, and what to go on
+%% with or done. The first begins at Start, and no Sep between there and Seen
+next_parts({Hay, Sep, Start, Seen, Lim}) ->
+    To = min(Seen + ?WINDOW + byte_size(Sep), byte_size(Hay)),
+    Parts = binary:split(binary_part(Hay, Start, To - Start), Sep,
+                         [global, {scope, {Seen - Start, To - Seen}}]),
+    case erlang:length(Parts) - 1 of
+        N when N >= Lim -> {lists:sublist(Parts, Lim), done};
+        _ when To =:= byte_size(Hay) -> {Parts, done};
+        N ->
+            {Ended, [Begun]} = lists:split(N, Parts),
+            Start1 = To - byte_size(Begun),
+            {Ended, {Hay, Sep, Start1, max(Start1, To - byte_size(Sep) + 1), Lim - N}}
+    end.
+
+%% search is non-empty. atomvm's replace refuses an empty text
+replace_literal(<<>>, _, _, _) -> <<>>;
 replace_literal(Hay, Search, Repl, true) ->
-    binary:replace(Hay, Search, Repl, [global]);
+    case find(Hay, Search, 0) of
+        nomatch -> Hay;
+        _ -> binary:replace(Hay, Search, Repl, [global])
+    end;
 replace_literal(Hay, Search, Repl, false) ->
     case find(Hay, Search, 0) of
         nomatch -> Hay;
@@ -217,9 +259,8 @@ replace_literal(Hay, Search, Repl, false) ->
 
 repeat(Bin, N) when N > 1024, byte_size(Bin) < 1024 ->
     Block = binary:copy(Bin, 1024),
-    Whole = binary:copy(Block, N div 1024),
-    Tail = binary:copy(Bin, N rem 1024),
-    <<Whole/binary, Tail/binary>>;
+    iolist_to_binary([binary:copy(Bin, N rem 1024) | lists:duplicate(N div 1024, Block)]);
+repeat(Bin, 1) -> Bin;
 repeat(Bin, N) when N > 0 -> binary:copy(Bin, N);
 repeat(_, _) -> <<>>.
 
@@ -242,11 +283,18 @@ cp_off(<<C, _, _, _, R/binary>>, N, Off) when N >= 1, C >= 16#F0 ->
 cp_off(<<>>, _N, Off) -> Off;
 cp_off(_Bin, 0, Off) -> Off.
 
-ascii_upper(Bin) -> ascii_map(Bin, 16#1F1F1F1F1F1F1F, 16#05050505050505).
-ascii_lower(Bin) -> ascii_map(Bin, 16#3F3F3F3F3F3F3F, 16#25252525252525).
+-define(UPPER_LO, 16#1F1F1F1F1F1F1F).
+-define(UPPER_HI, 16#05050505050505).
+-define(LOWER_LO, 16#3F3F3F3F3F3F3F).
+-define(LOWER_HI, 16#25252525252525).
+
+ascii_upper(Bin) -> ascii_map(Bin, ?UPPER_LO, ?UPPER_HI).
+ascii_lower(Bin) -> ascii_map(Bin, ?LOWER_LO, ?LOWER_HI).
 
 -define(IS_ASCII(W), (W) band 16#80808080808080 =:= 0).
--define(RECASED(W), ((W) bxor (((((W) + Lo) band (bnot ((W) + Hi))) band 16#80808080808080) bsr 2))).
+-define(RECASED(W), ?RECASED(W, Lo, Hi)).
+-define(RECASED(W, L, H),
+        ((W) bxor (((((W) + (L)) band (bnot ((W) + (H)))) band 16#80808080808080) bsr 2))).
 
 %% up to four words are made at once, with no binary to grow
 ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 7 ->
@@ -286,43 +334,88 @@ ascii_map(<<C, Rest/binary>>, Lo, Hi, Acc) when C < 16#80 ->
 ascii_map(<<>>, _Lo, _Hi, Acc) -> {some, Acc};
 ascii_map(_Bin, _Lo, _Hi, _Acc) -> none.
 
-%% the case pairs of latin-1 are 32 apart and all begin with 16#C3. From the first
-%% character past it, otp does the rest
+%% the case pairs of latin-1 are 32 apart and all begin with 16#C3, those of
+%% cyrillic up to U+045F are 32 or 80 apart. Otp does the rest from the first
+%% character that is neither one of them nor one without a case
+-define(CASELESS_2(C1, C2), C1 =:= 16#C2, C2 =/= 16#B5).
+%% some punctuation and symbols, kana, han and hangul
+-define(CASELESS_3(C1, C2, C3),
+        C1 >= 16#E3, C1 =< 16#E9; C1 >= 16#EB, C1 =< 16#ED; C1 =:= 16#EA, C2 >= 16#B0;
+        C1 =:= 16#E2, C2 >= 16#94, C2 =< 16#9F; C1 =:= 16#E2, C2 =:= 16#80;
+        C1 =:= 16#E2, C2 =:= 16#82; C1 =:= 16#EF, C2 =:= 16#BC, C3 < 16#A1).
+
 uppercase(Bin) -> ?SETTLED(upper(Bin, <<>>)).
 lowercase(Bin) -> ?SETTLED(lower(Bin, <<>>)).
 
+upper(<<W:56, R/binary>>, Acc) when ?IS_ASCII(W) ->
+    upper(R, <<Acc/binary, (?RECASED(W, ?UPPER_LO, ?UPPER_HI)):56>>);
 upper(<<C, R/binary>>, Acc) when C >= $a, C =< $z -> upper(R, <<Acc/binary, (C - 32)>>);
 upper(<<C, R/binary>>, Acc) when C < 16#80 -> upper(R, <<Acc/binary, C>>);
 upper(<<"ß"/utf8, R/binary>>, Acc) -> upper(R, <<Acc/binary, "SS">>);
 upper(<<16#C3, C, R/binary>>, Acc) when C >= 16#A0, C < 16#BF, C =/= 16#B7 ->
     upper(R, <<Acc/binary, 16#C3, (C - 32)>>);
 upper(<<16#C3, C, R/binary>>, Acc) when C < 16#BF -> upper(R, <<Acc/binary, 16#C3, C>>);
+upper(<<16#D0, C, R/binary>>, Acc) when C >= 16#B0 ->
+    upper(R, <<Acc/binary, 16#D0, (C - 32)>>);
+upper(<<16#D0, C, R/binary>>, Acc) -> upper(R, <<Acc/binary, 16#D0, C>>);
+upper(<<16#D1, C, R/binary>>, Acc) when C < 16#90 ->
+    upper(R, <<Acc/binary, 16#D0, (C + 32)>>);
+upper(<<16#D1, C, R/binary>>, Acc) when C < 16#A0 ->
+    upper(R, <<Acc/binary, 16#D0, (C - 16)>>);
+upper(<<C1, C2, R/binary>>, Acc) when ?CASELESS_2(C1, C2) ->
+    upper(R, <<Acc/binary, C1, C2>>);
+upper(<<C1, C2, C3, R/binary>>, Acc) when ?CASELESS_3(C1, C2, C3) ->
+    upper(R, <<Acc/binary, C1, C2, C3>>);
+upper(<<16#F0, 16#9F, C:16, R/binary>>, Acc) -> upper(R, <<Acc/binary, 16#F0, 16#9F, C:16>>);
 upper(<<>>, Acc) -> Acc;
 upper(Rest, Acc) -> <<Acc/binary, (string:uppercase(Rest))/binary>>.
 
+lower(<<W:56, R/binary>>, Acc) when ?IS_ASCII(W) ->
+    lower(R, <<Acc/binary, (?RECASED(W, ?LOWER_LO, ?LOWER_HI)):56>>);
 lower(<<C, R/binary>>, Acc) when C >= $A, C =< $Z -> lower(R, <<Acc/binary, (C + 32)>>);
 lower(<<C, R/binary>>, Acc) when C < 16#80 -> lower(R, <<Acc/binary, C>>);
 lower(<<16#C3, C, R/binary>>, Acc) when C < 16#9F, C =/= 16#97 ->
     lower(R, <<Acc/binary, 16#C3, (C + 32)>>);
 lower(<<16#C3, C, R/binary>>, Acc) -> lower(R, <<Acc/binary, 16#C3, C>>);
+lower(<<16#D0, C, R/binary>>, Acc) when C < 16#90 ->
+    lower(R, <<Acc/binary, 16#D1, (C + 16)>>);
+lower(<<16#D0, C, R/binary>>, Acc) when C < 16#A0 ->
+    lower(R, <<Acc/binary, 16#D0, (C + 32)>>);
+lower(<<16#D0, C, R/binary>>, Acc) when C < 16#B0 ->
+    lower(R, <<Acc/binary, 16#D1, (C - 32)>>);
+lower(<<16#D0, C, R/binary>>, Acc) -> lower(R, <<Acc/binary, 16#D0, C>>);
+lower(<<16#D1, C, R/binary>>, Acc) when C < 16#A0 -> lower(R, <<Acc/binary, 16#D1, C>>);
+lower(<<C1, C2, R/binary>>, Acc) when ?CASELESS_2(C1, C2) ->
+    lower(R, <<Acc/binary, C1, C2>>);
+lower(<<C1, C2, C3, R/binary>>, Acc) when ?CASELESS_3(C1, C2, C3) ->
+    lower(R, <<Acc/binary, C1, C2, C3>>);
+lower(<<16#F0, 16#9F, C:16, R/binary>>, Acc) -> lower(R, <<Acc/binary, 16#F0, 16#9F, C:16>>);
 lower(<<>>, Acc) -> Acc;
 lower(Rest, Acc) -> <<Acc/binary, (string:lowercase(Rest))/binary>>.
 
 trim_js_ws(Bin) -> trim_trailing_js_ws(trim_leading_js_ws(Bin)).
 
-trim_leading_js_ws(<<C, R/binary>>)
+%% a text with nothing to trim is given back itself and not as a piece of itself, since
+%% the next append to a piece copies it
+trim_leading_js_ws(Bin) ->
+    case after_js_ws(Bin) of
+        Rest when byte_size(Rest) =:= byte_size(Bin) -> Bin;
+        Rest -> Rest
+    end.
+
+after_js_ws(<<C, R/binary>>)
     when C =:= 16#09; C =:= 16#0A; C =:= 16#0B; C =:= 16#0C; C =:= 16#0D;
          C =:= 16#20 ->
-    trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#C2, 16#A0, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E1, 16#9A, 16#80, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E2, 16#80, C, R/binary>>)
+    after_js_ws(R);
+after_js_ws(<<16#C2, 16#A0, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#E1, 16#9A, 16#80, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#E2, 16#80, C, R/binary>>)
     when C >= 16#80, C =< 16#8A; C =:= 16#A8; C =:= 16#A9; C =:= 16#AF ->
-    trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E2, 16#81, 16#9F, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E3, 16#80, 16#80, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#EF, 16#BB, 16#BF, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(Bin) -> Bin.
+    after_js_ws(R);
+after_js_ws(<<16#E2, 16#81, 16#9F, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#E3, 16#80, 16#80, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#EF, 16#BB, 16#BF, R/binary>>) -> after_js_ws(R);
+after_js_ws(Bin) -> Bin.
 
 trim_trailing_js_ws(Bin) ->
     Size = byte_size(Bin),
@@ -331,9 +424,12 @@ trim_trailing_js_ws(Bin) ->
         Keep -> binary:part(Bin, 0, Keep)
     end.
 
+%% the playground's vm gives the bytes from 16#80 up as negative numbers
+-define(BYTE_AT(Bin, Off), (binary:at(Bin, Off) band 16#FF)).
+
 trail(_Bin, 0) -> 0;
 trail(Bin, N) ->
-    case binary:at(Bin, N - 1) of
+    case ?BYTE_AT(Bin, N - 1) of
         C when C =:= 16#20; C >= 16#09, C =< 16#0D -> trail(Bin, N - 1);
         C when C >= 16#80, N >= 2 ->
             case ws_tail(Bin, N, C) of
@@ -345,9 +441,9 @@ trail(Bin, N) ->
 
 %% byte length of a multi-byte js whitespace char ending at n, or 0
 ws_tail(Bin, N, 16#A0) ->
-    case binary:at(Bin, N - 2) of 16#C2 -> 2; _ -> 0 end;
+    case ?BYTE_AT(Bin, N - 2) of 16#C2 -> 2; _ -> 0 end;
 ws_tail(Bin, N, C) when N >= 3 ->
-    case {binary:at(Bin, N - 3), binary:at(Bin, N - 2), C} of
+    case {?BYTE_AT(Bin, N - 3), ?BYTE_AT(Bin, N - 2), C} of
         {16#E1, 16#9A, 16#80} -> 3;
         {16#E2, 16#80, X} when X >= 16#80, X =< 16#8A; X =:= 16#A8; X =:= 16#A9;
                                X =:= 16#AF -> 3;

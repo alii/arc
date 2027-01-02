@@ -6,8 +6,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsNum, type JsVal, BoundFn, HintDefault,
   HintNumber, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
-  KNum, KStr, KSym, KUndef, SObject, StringKey, SymbolKey, classify, mk_bigint,
-  mk_int, mk_number, mk_object, mk_string, symbol_has_instance,
+  KNum, KStr, KSym, KUndef, SObject, classify, mk_bigint, mk_int, mk_number,
+  mk_object, mk_string,
 }
 import arc/rt/val as rt_val
 import gleam/float
@@ -21,8 +21,7 @@ pub fn instance_of(st: Agent, v: JsVal, target: JsVal) -> #(Bool, Agent) {
   case classify(target) {
     KHandle(ctor_h) -> {
       let ops = st.store.ops
-      let #(handler, st) =
-        ops.get_prop(st, target, SymbolKey(symbol_has_instance))
+      let #(handler, st) = ops.get_prop(st, target, names.symbol_has_instance)
       case rt_val.is_nullish(handler) {
         True -> {
           case rt_val.is_callable(st, target) {
@@ -70,11 +69,7 @@ pub fn ordinary_has_instance(
       case classify(v) {
         KHandle(obj_h) -> {
           let #(proto_val, st) =
-            st.store.ops.get_prop(
-              st,
-              mk_object(ctor),
-              StringKey(names.prototype),
-            )
+            st.store.ops.get_prop(st, mk_object(ctor), names.prototype)
           case classify(proto_val) {
             KHandle(proto_h) -> proto_walk(st, obj_h, proto_h, 10_000)
             _ ->
@@ -103,7 +98,7 @@ fn proto_walk(
       case next {
         None -> #(False, st)
         Some(proto_h) ->
-          case proto_h.id == target_proto.id {
+          case proto_h == target_proto {
             True -> #(True, st)
             False -> proto_walk(st, proto_h, target_proto, fuel - 1)
           }
@@ -167,6 +162,9 @@ fn fcmp(a: Float, b: Float) -> Cmp {
   }
 }
 
+@external(erlang, "arc_rt_bigint_ffi", "whole_bigint")
+fn whole_bigint(f: Float) -> Int
+
 fn compare_bigint_num(b: Int, n: JsNum) -> Cmp {
   case n {
     JNan -> Undef
@@ -175,7 +173,7 @@ fn compare_bigint_num(b: Int, n: JsNum) -> Cmp {
     JInt(i) -> order_to_cmp(int.compare(b, i))
     JFloat(f) -> {
       let fl = float.floor(f)
-      case int.compare(b, float.truncate(fl)) {
+      case int.compare(b, whole_bigint(fl)) {
         order.Lt -> Lt
         order.Gt -> Gt
         order.Eq ->
@@ -271,7 +269,7 @@ fn int32_binop(
 ) -> #(JsVal, Agent) {
   let #(an, bn, st) = to_numeric_operands(st, a, b)
   case classify(an), classify(bn) {
-    KBig(x), KBig(y) -> #(mk_bigint(big(x, y)), st)
+    KBig(x), KBig(y) -> rt_val.bigint_of(st, fn() { big(x, y) })
     KBig(_), _ | _, KBig(_) -> rt_val.throw_type_error(st, bigint_mix_error)
     KNum(x), KNum(y) -> {
       let r = op(rt_val.num_to_int32(x), rt_val.num_to_int32(y))
@@ -429,7 +427,7 @@ pub fn plus(st: Agent, a: JsVal) -> #(JsVal, Agent) {
 pub fn step(st: Agent, a: JsVal, by: Int) -> #(JsVal, Agent) {
   let #(n, st) = rt_val.to_numeric(st, a)
   case classify(n) {
-    KBig(x) -> #(mk_bigint(x + by), st)
+    KBig(x) -> rt_val.bigint_of(st, fn() { x + by })
     _ -> add(st, n, mk_int(by))
   }
 }
@@ -662,6 +660,13 @@ fn exp_is_positive(exp: JsNum) -> Bool {
   }
 }
 
+/// the power of two numbers. Called by name from arc_rt_ops_ffi
+pub fn power(base: JsVal, exp: JsVal) -> JsVal {
+  let assert KNum(base) = classify(base)
+  let assert KNum(exp) = classify(exp)
+  mk_number(num_exp(base, exp))
+}
+
 // §6.1.6.1.3 number exponentiate
 fn num_exp(base: JsNum, exp: JsNum) -> JsNum {
   case exp {
@@ -725,12 +730,15 @@ fn num_exp_finite(base: JsNum, exp: JsNum) -> JsNum {
 
 // exp >= 0
 fn bigint_pow(base: Int, exp: Int) -> Int {
-  bigint_pow_loop(base, exp, 1)
+  case exp {
+    0 -> 1
+    _ -> bigint_pow_loop(base, exp, 1)
+  }
 }
 
 fn bigint_pow_loop(base: Int, exp: Int, acc: Int) -> Int {
   case exp {
-    0 -> acc
+    1 -> acc * base
     _ -> {
       let acc = case int.is_odd(exp) {
         True -> acc * base
@@ -766,7 +774,7 @@ pub fn add(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
       let #(na, st) = rt_val.to_numeric(st, pa)
       let #(nb, st) = rt_val.to_numeric(st, pb)
       case classify(na), classify(nb) {
-        KBig(x), KBig(y) -> #(mk_bigint(x + y), st)
+        KBig(x), KBig(y) -> rt_val.bigint_of(st, fn() { x + y })
         KBig(_), _ | _, KBig(_) -> rt_val.throw_type_error(st, bigint_mix_error)
         KNum(x), KNum(y) -> #(mk_number(num_add(x, y)), st)
         _, _ -> panic as "ToNumeric returned non-numeric"
@@ -779,7 +787,7 @@ pub fn add(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
 pub fn sub(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
   let #(na, nb, st) = to_numeric_operands(st, a, b)
   case classify(na), classify(nb) {
-    KBig(x), KBig(y) -> #(mk_bigint(x - y), st)
+    KBig(x), KBig(y) -> rt_val.bigint_of(st, fn() { x - y })
     KBig(_), _ | _, KBig(_) -> rt_val.throw_type_error(st, bigint_mix_error)
     KNum(x), KNum(y) -> #(mk_number(num_sub(x, y)), st)
     _, _ -> panic as "ToNumeric returned non-numeric"
@@ -790,7 +798,7 @@ pub fn sub(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
 pub fn mul(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
   let #(na, nb, st) = to_numeric_operands(st, a, b)
   case classify(na), classify(nb) {
-    KBig(x), KBig(y) -> #(mk_bigint(x * y), st)
+    KBig(x), KBig(y) -> rt_val.bigint_of(st, fn() { x * y })
     KBig(_), _ | _, KBig(_) -> rt_val.throw_type_error(st, bigint_mix_error)
     KNum(x), KNum(y) -> #(mk_number(num_mul(x, y)), st)
     _, _ -> panic as "ToNumeric returned non-numeric"
@@ -826,7 +834,7 @@ pub fn pow(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
   case classify(na), classify(nb) {
     KBig(_), KBig(y) if y < 0 ->
       rt_val.throw_range_error(st, "Exponent must be non-negative")
-    KBig(x), KBig(y) -> #(mk_bigint(bigint_pow(x, y)), st)
+    KBig(x), KBig(y) -> rt_val.bigint_of(st, fn() { bigint_pow(x, y) })
     KBig(_), _ | _, KBig(_) -> rt_val.throw_type_error(st, bigint_mix_error)
     KNum(x), KNum(y) -> #(mk_number(num_exp(x, y)), st)
     _, _ -> panic as "ToNumeric returned non-numeric"

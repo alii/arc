@@ -176,9 +176,6 @@ fn parts(state: State) -> Parts
 @external(erlang, "erts_debug", "same")
 fn is_same(a: a, b: a) -> Bool
 
-@external(erlang, "arc_rt_buffer_ffi", "split")
-fn split(bytes: BitArray) -> Blocks
-
 pub fn read(ctx: Context(Item), item: JsVal) -> Item {
   let assert Some(item) = host.read_host(ctx, item) as "not part of WebAssembly"
   item
@@ -328,14 +325,14 @@ fn memory_blocks(
     _ -> storage
   }
   case held {
-    Chunked(pieces:, byte_length:, ..) -> #(pieces, byte_length, ctx)
+    Chunked(byte_length:, ..) -> #(rt_buffer.blocks(held), byte_length, ctx)
     Bytes(bytes: <<>>, ..) | Detached(..) -> #(tree_array.new(), 0, ctx)
     Bytes(bytes:, ..) -> {
       // js can have resized it to any length, and only whole pages count
       let size = bit_array.byte_size(bytes)
       let size = size - size % page
       let assert <<whole:bytes-size(size), _:bytes>> = bytes
-      let blocks = split(whole)
+      let blocks = rt_buffer.blocks(rt_buffer.chunked(whole, None))
       #(blocks, size, with_blocks(ctx, memory, blocks, size))
     }
     _ -> panic as "the memory is another thread's too"
@@ -392,7 +389,7 @@ fn storage_of(
 ) -> types.BufferStorage {
   case size {
     0 -> Bytes(bytes: <<>>, max_byte_length:)
-    _ -> Chunked(pieces: blocks, byte_length: size, max_byte_length:)
+    _ -> rt_buffer.of_blocks(blocks, size, max_byte_length)
   }
 }
 
@@ -443,8 +440,8 @@ pub fn new_memory(
 ) -> #(JsVal, Context(Item)) {
   let size = limits.min * page
   let storage = case limits.is_shared {
-    False -> storage_of(zeros(size), size, None)
-    True -> shared(zeros(size), size, None)
+    False -> storage_of(rt_buffer.zero_blocks(size), size, None)
+    True -> shared(rt_buffer.zero_blocks(size), size, None)
   }
   let #(buffer, ctx) = new_buffer(ctx, storage)
   host.alloc_host_object(ctx, MemoryItem(buffer:, limits:), None)
@@ -468,9 +465,6 @@ pub fn with_resizable(
   }
   with_new_buffer(ctx, memory, storage)
 }
-
-@external(erlang, "arc_rt_buffer_ffi", "zeros")
-fn zeros(size: Int) -> Blocks
 
 @external(erlang, "spark_wasm_memory_ffi", "with_zeros")
 fn with_zeros(blocks: Blocks, size: Int) -> Blocks

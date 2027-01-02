@@ -1,24 +1,26 @@
 import arc/bytecode/names
 import arc/internal/ordered_entries
+import arc/rt/builtins/collections
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
-import arc/rt/iteration.{Observable, when_observable}
+import arc/rt/gc as rt_gc
+import arc/rt/iteration
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type IteratorRecord, type JsVal,
   type MapKey, type ObjKind, type SetIterKind, type SetNative, JFloat, JNan,
-  KNull, KNum, KUndef, SObject, SetAdd, SetClear, SetConstructor, SetDelete,
-  SetDifference, SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection,
-  SetIsDisjointFrom, SetIsSubsetOf, SetIsSupersetOf, SetIterEntries,
-  SetIterValues, SetIterator, SetN, SetObj, SetSymmetricDifference, SetUnion,
-  SetValues, StringKey, classify, js_to_map_key, mk_bool, mk_int, mk_number,
-  mk_object, mk_undefined, symbol_iterator,
+  KNum, SObject, SetAdd, SetClear, SetConstructor, SetDelete, SetDifference,
+  SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection, SetIsDisjointFrom,
+  SetIsSubsetOf, SetIsSupersetOf, SetIterEntries, SetIterValues, SetIterator,
+  SetN, SetObj, SetSymmetricDifference, SetUnion, SetValues, classify,
+  js_to_map_key, mk_bool, mk_int, mk_number, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
@@ -70,7 +72,12 @@ pub fn init(
   let st = common.add_string_tag(st, bt.prototype, "Set")
   let #(iter_prop, st) = common.restamp(st, values_prop)
   let st =
-    common.add_symbol_property(st, bt.prototype, symbol_iterator, iter_prop)
+    common.add_symbol_property(
+      st,
+      bt.prototype,
+      names.symbol_iterator,
+      iter_prop,
+    )
   #(bt, st)
 }
 
@@ -124,30 +131,64 @@ fn set_constructor(
       r.set.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let plain = case iteration.engine_method(st, proto, names.add, SetN(SetAdd)) {
-    Some(_) -> iteration.values(st, iterable)
-    None -> Observable
-  }
-  use <- when_observable(plain, fn(st, values) {
-    let entries = ordered_entries.from_list(list.map(values, set_entry))
-    realm_ops.alloc_object(st, SetObj(entries:), proto)
+  use <- bool.lazy_guard(rt_val.is_nullish(iterable), fn() {
+    realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
   })
+  let add = iteration.engine_method(st, proto, names.add, SetN(SetAdd))
+  use <- bool.lazy_guard(add == None, fn() { filled_set(st, iterable, proto) })
+  case collections.of_values(st, iterable) {
+    Some(#(entries, st)) -> realm_ops.alloc_object(st, SetObj(entries:), proto)
+    None -> gathered_set(st, iterable, proto)
+  }
+}
+
+// how many values are held as a list until they go in the set
+const batch = 4096
+
+// the same as filled_set, when nobody can tell that add isn't called
+fn gathered_set(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
+  let #(handle, st) =
+    realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
+  let #(rec, st) = iter_protocol.get_iterator_sync(st, iterable)
+  let so_far = iter_protocol.gathering(st, rec)
+  #(handle, add_gathered(st, SetHandle(handle:), so_far, batch))
+}
+
+fn add_gathered(
+  st: Agent,
+  set: SetHandle,
+  so_far: iter_protocol.Gathered,
+  most: Int,
+) -> Agent {
+  let #(so_far, st) = iter_protocol.gather(st, so_far, up_to: most)
+  let is_full = so_far.count >= most
+  use <- bool.lazy_guard(!so_far.done && !is_full, fn() {
+    add_gathered(st, set, so_far, most)
+  })
+  let st =
+    list.fold_right(so_far.values, read_set_store(st, set), set_data_append)
+    |> update_set(st, set, _)
+  case so_far.done {
+    True -> st
+    False -> {
+      let so_far = iter_protocol.Gathered(..so_far, values: [])
+      add_gathered(st, set, so_far, so_far.count + batch)
+    }
+  }
+}
+
+fn filled_set(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
   let #(set_h, st) =
     realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
   let set_v = mk_object(set_h)
-  case classify(iterable) {
-    KUndef | KNull -> #(set_h, st)
-    _ -> {
-      let #(adder, st) = rt_obj.get_prop(st, set_v, StringKey(names.add))
-      case rt_val.is_callable(st, adder) {
-        False ->
-          rt_val.throw_type_error(st, "'add' property of Set is not a function")
-        True -> {
-          let #(_set, st) =
-            iter_protocol.add_values_from_iterable(st, set_v, iterable, adder)
-          #(set_h, st)
-        }
-      }
+  let #(adder, st) = rt_obj.get_prop(st, set_v, names.add)
+  case rt_val.is_callable(st, adder) {
+    False ->
+      rt_val.throw_type_error(st, "'add' property of Set is not a function")
+    True -> {
+      let #(_set, st) =
+        iter_protocol.add_values_from_iterable(st, set_v, iterable, adder)
+      #(set_h, st)
     }
   }
 }
@@ -212,26 +253,9 @@ fn set_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use cb <- helpers.require_callable(st, cb, fn() {
     "Set.prototype.forEach callback is not a function"
   })
-  set_for_each_loop(st, set, 0, cb, this_arg, this)
-}
-
-// the store is re-read each step so iteration stays live
-fn set_for_each_loop(
-  st: Agent,
-  set: SetHandle,
-  cursor: Int,
-  cb: JsVal,
-  this_arg: JsVal,
-  set_this: JsVal,
-) -> #(JsVal, Agent) {
-  let store = read_set_store(st, set)
-  case ordered_entries.next_from(store, cursor) {
-    None -> #(mk_undefined(), st)
-    Some(#(next_cursor, _key, val)) -> {
-      let #(_r, st) = rt_call.call(st, cb, this_arg, [val, val, set_this])
-      set_for_each_loop(st, set, next_cursor, cb, this_arg, set_this)
-    }
-  }
+  let call = rt_call.prepare_element_call(st, cb, this_arg)
+  let st = collections.each(st, set.handle, call, this, rt_gc.watch(st))
+  #(mk_undefined(), st)
 }
 
 fn set_values(st: Agent, this: JsVal) -> #(JsVal, Agent) {
@@ -260,7 +284,9 @@ fn alloc_set_iterator(
 
 fn set_union(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use set <- require_set(st, this, "union")
-  use rec, st <- get_set_record(st, first_arg_or_undefined(args))
+  let other = first_arg_or_undefined(args)
+  use <- at_once(st, set, other, collections.union)
+  use rec, st <- get_set_record(st, other)
   let #(keys, st) = get_keys_iterator(st, rec)
   set_union_loop(st, keys, read_set_store(st, set))
 }
@@ -283,7 +309,9 @@ fn set_intersection(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   use set <- require_set(st, this, "intersection")
-  use rec, st <- get_set_record(st, first_arg_or_undefined(args))
+  let other = first_arg_or_undefined(args)
+  use <- at_once(st, set, other, collections.intersection)
+  use rec, st <- get_set_record(st, other)
   case ordered_entries.size(read_set_store(st, set)) <= rec.size {
     True -> intersect_walking_this(st, set, rec, 0, ordered_entries.new())
     False -> {
@@ -340,7 +368,9 @@ fn set_difference(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   use set <- require_set(st, this, "difference")
-  use rec, st <- get_set_record(st, first_arg_or_undefined(args))
+  let other = first_arg_or_undefined(args)
+  use <- at_once(st, set, other, collections.difference)
+  use rec, st <- get_set_record(st, other)
   let result = read_set_store(st, set)
   case ordered_entries.size(result) <= rec.size {
     True ->
@@ -397,7 +427,9 @@ fn set_symmetric_difference(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   use set <- require_set(st, this, "symmetricDifference")
-  use rec, st <- get_set_record(st, first_arg_or_undefined(args))
+  let other = first_arg_or_undefined(args)
+  use <- at_once(st, set, other, collections.symmetric_difference)
+  use rec, st <- get_set_record(st, other)
   let #(keys, st) = get_keys_iterator(st, rec)
   set_symmetric_difference_loop(st, set, keys, read_set_store(st, set))
 }
@@ -430,7 +462,9 @@ fn set_is_subset_of(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   use set <- require_set(st, this, "isSubsetOf")
-  use rec, st <- get_set_record(st, first_arg_or_undefined(args))
+  let other = first_arg_or_undefined(args)
+  use <- told_at_once(st, set, other, collections.is_within)
+  use rec, st <- get_set_record(st, other)
   case ordered_entries.size(read_set_store(st, set)) > rec.size {
     True -> #(mk_bool(False), st)
     False -> check_each_of_this(st, set, rec, 0, false_when: False)
@@ -463,7 +497,11 @@ fn set_is_superset_of(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   use set <- require_set(st, this, "isSupersetOf")
-  use rec, st <- get_set_record(st, first_arg_or_undefined(args))
+  let other = first_arg_or_undefined(args)
+  use <- told_at_once(st, set, other, fn(ours, theirs) {
+    collections.is_within(theirs, ours)
+  })
+  use rec, st <- get_set_record(st, other)
   case ordered_entries.size(read_set_store(st, set)) < rec.size {
     True -> #(mk_bool(False), st)
     False -> {
@@ -501,7 +539,9 @@ fn set_is_disjoint_from(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   use set <- require_set(st, this, "isDisjointFrom")
-  use rec, st <- get_set_record(st, first_arg_or_undefined(args))
+  let other = first_arg_or_undefined(args)
+  use <- told_at_once(st, set, other, collections.is_apart)
+  use rec, st <- get_set_record(st, other)
   case ordered_entries.size(read_set_store(st, set)) <= rec.size {
     True -> check_each_of_this(st, set, rec, 0, false_when: True)
     False -> {
@@ -524,7 +564,7 @@ fn get_set_record(
   use Nil <- helpers.guard(rt_val.is_object(other), fn() {
     rt_val.throw_type_error(st, "other is not an object")
   })
-  let #(raw_size, st) = rt_obj.get_prop(st, other, StringKey(names.size))
+  let #(raw_size, st) = rt_obj.get_prop(st, other, names.size)
   let #(num, st) = rt_val.to_number(st, raw_size)
   use Nil <- helpers.guard(num != JNan, fn() {
     rt_val.throw_type_error(st, "size is NaN")
@@ -533,13 +573,42 @@ fn get_set_record(
   use Nil <- helpers.guard(int_size >= 0, fn() {
     rt_val.throw_range_error(st, "size is negative")
   })
-  let #(has, st) = rt_obj.get_prop(st, other, StringKey(names.has))
+  let #(has, st) = rt_obj.get_prop(st, other, names.has)
   use has <- helpers.require_callable(st, has, fn() { "has is not a function" })
-  let #(keys, st) = rt_obj.get_prop(st, other, StringKey(names.keys))
+  let #(keys, st) = rt_obj.get_prop(st, other, names.keys)
   use keys <- helpers.require_callable(st, keys, fn() {
     "keys is not a function"
   })
   cont(SetRecord(obj: other, size: int_size, has:, keys:), st)
+}
+
+// what this set and the other one make together, when nobody could tell what is
+// asked of the other
+fn at_once(
+  st: Agent,
+  set: SetHandle,
+  other: JsVal,
+  make: fn(collections.Table, collections.Table) -> collections.Table,
+  otherwise: fn() -> #(JsVal, Agent),
+) -> #(JsVal, Agent) {
+  case collections.held_by(st, other) {
+    Some(#(theirs, st)) ->
+      alloc_new_set(st, make(read_set_store(st, set), theirs))
+    None -> otherwise()
+  }
+}
+
+fn told_at_once(
+  st: Agent,
+  set: SetHandle,
+  other: JsVal,
+  tell: fn(collections.Table, collections.Table) -> Bool,
+  otherwise: fn() -> #(JsVal, Agent),
+) -> #(JsVal, Agent) {
+  case collections.held_by(st, other) {
+    Some(#(theirs, st)) -> #(mk_bool(tell(read_set_store(st, set), theirs)), st)
+    None -> otherwise()
+  }
 }
 
 // §24.2.1.3 getkeysiterator
@@ -548,7 +617,7 @@ fn get_keys_iterator(st: Agent, rec: SetRecord) -> #(IteratorRecord, Agent) {
   use Nil <- helpers.guard(rt_val.is_object(iter), fn() {
     rt_val.throw_type_error(st, "keys() did not return an object")
   })
-  let #(next_fn, st) = rt_obj.get_prop(st, iter, StringKey(names.next))
+  let #(next_fn, st) = rt_obj.get_prop(st, iter, names.next)
   use Nil <- helpers.guard(rt_val.is_callable(st, next_fn), fn() {
     rt_val.throw_type_error(st, "iterator.next is not a function")
   })

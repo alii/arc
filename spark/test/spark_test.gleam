@@ -14,7 +14,8 @@ import gleam/pair
 import gleam/result
 import gleam/string
 import spark.{
-  type Runtime, DuplicateBuiltin, Finished, MissingDependency, Waiting, WakeIn,
+  type Prepared, type Runtime, DuplicateBuiltin, Finished, MissingDependency,
+  Waiting, WakeIn,
 }
 import spark/assertion
 import spark/async_hooks
@@ -40,7 +41,7 @@ import spark/encoding
 import spark/events
 import spark/facts.{
   type Facts, type Interface, BigEndian, Certificates, Cpu, Interface,
-  Interfaces, Load, Os, Process, User,
+  Interfaces, Load, Machine, Os, Process, User,
 }
 import spark/fetch
 import spark/fs
@@ -52,18 +53,18 @@ import spark/http_parser
 import spark/https
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
-  AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
-  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure,
-  Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link,
-  Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers,
-  Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Priority,
-  Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive,
-  ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode,
-  SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs,
-  StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay, TimeZoneNames,
-  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
-  WindowSize, Write, WriteAt, Zone, ZoneRules,
+  AboutLoad, AboutMachine, AboutNetwork, AboutOs, AboutProcess, Accept, Access,
+  AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
+  Connect, CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts,
+  Failure, Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf,
+  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
+  NameServers, Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel,
+  Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
+  Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
+  SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
+  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay,
+  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor,
+  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -222,17 +223,24 @@ fn made_up_roots() -> Facts {
   )
 }
 
-fn made_up_os(platform: Platform) -> Facts {
-  Os(
+fn made_up_machine(platform: Platform) -> Facts {
+  Machine(
     platform:,
     arch: "pdp11",
+    endianness: BigEndian,
+    version: "v99.1.2",
+    versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
+  )
+}
+
+fn made_up_os() -> Facts {
+  Os(
     release: "4th edition",
     version: "#1 a made up kernel",
     machine: "pdp11/70",
     hostname: "spark-host",
     homedir: "/usr/glenda",
     tmpdir: "/tmp/made-up",
-    endianness: BigEndian,
     parallelism: 3,
     user: User(
       uid: 1001,
@@ -271,8 +279,6 @@ fn made_up_process() -> Facts {
     argv: ["spark", "/app/main.cjs", "--flag"],
     argv0: "spark",
     cwd: "/work",
-    platform: Linux,
-    arch: "pdp11",
     pid: 4242,
     ppid: 4241,
     exec_path: "/bin/spark",
@@ -280,8 +286,6 @@ fn made_up_process() -> Facts {
     uid: 1001,
     gid: 100,
     umask: 0o022,
-    version: "v99.1.2",
-    versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
   )
 }
 
@@ -541,7 +545,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     TimeZoneNames -> Ok(Names([]))
     AnyFraction -> Ok(Fraction(0.25))
     AboutProcess -> Ok(Facts(made_up_process()))
-    AboutOs -> Ok(Facts(made_up_os(Linux)))
+    AboutMachine -> Ok(Facts(made_up_machine(Linux)))
+    AboutOs -> Ok(Facts(made_up_os()))
     TrustedRoots -> Ok(Facts(made_up_roots()))
     KindOf(fd: 1) -> Ok(Text("TTY"))
     KindOf(..) -> Ok(Text("FILE"))
@@ -1013,7 +1018,7 @@ const ask_everything =
 // the engine is traced along with spark, so this is about the two together
 pub fn a_program_sees_only_what_its_host_says_test() {
   let assert option.Some(zone) = posix_zone("MADE-5:45")
-  let assert Ok(compiled) = spark.compile(blank_engine())
+  let prepared = prepared(builtins())
   let host =
     io_answering(fn(want) {
       case want {
@@ -1028,7 +1033,7 @@ pub fn a_program_sees_only_what_its_host_says_test() {
     })
   let #(rt, asked) =
     asked_of_machine(fn() {
-      let assert Ok(rt) = spark.start_compiled(compiled, builtins(), host)
+      let assert Ok(rt) = spark.start_prepared(prepared, host)
       run_to_end(run_commonjs(rt, ask_everything))
     })
   assert asked == []
@@ -1725,7 +1730,7 @@ pub fn os_constants_are_macos_numbers_on_darwin_test() {
     run_commonjs(
       runtime_answering([os.builtin()], fn(want) {
         case want {
-          AboutOs -> Ok(Facts(made_up_os(Darwin)))
+          AboutMachine -> Ok(Facts(made_up_machine(Darwin)))
           _ -> fake_answer(want)
         }
       }),
@@ -1936,9 +1941,14 @@ pub fn performance_now_moves_with_real_time_test() {
   assert out(run_to_end(rt)) == "'true'"
 }
 
-fn compiled_runtime(builtins: List(Builtin(Nil))) -> Runtime(Nil) {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(rt) = spark.start_compiled(compiled, builtins, fake_io())
+fn prepared(builtins: List(Builtin(Nil))) -> Prepared(Nil) {
+  let assert Ok(prepared) =
+    spark.prepare(blank_engine(), builtins, made_up_machine(Linux))
+  prepared
+}
+
+fn prepared_runtime(builtins: List(Builtin(Nil))) -> Runtime(Nil) {
+  let assert Ok(rt) = spark.start_prepared(prepared(builtins), fake_io())
   rt
 }
 
@@ -1953,27 +1963,27 @@ const tour =
   require('process').nextTick(() => out.push('tick'));
 "
 
-pub fn a_runtime_from_compiled_js_behaves_like_a_started_one_test() {
+pub fn a_prepared_runtime_behaves_like_a_started_one_test() {
   let started = out_lines(run_to_end(run_commonjs(node_runtime(), tour)))
-  let from_compiled =
-    out_lines(run_to_end(run_commonjs(compiled_runtime(builtins()), tour)))
-  assert from_compiled == started
+  let from_prepared =
+    out_lines(run_to_end(run_commonjs(prepared_runtime(builtins()), tour)))
+  assert from_prepared == started
   assert list.length(started) == 10
 }
 
-pub fn saved_js_behaves_like_compiled_js_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(saved) = spark.save(compiled)
-  let assert Ok(loaded) = spark.load(saved)
-  let run_tour = fn(compiled) {
-    let assert Ok(rt) = spark.start_compiled(compiled, builtins(), fake_io())
+pub fn a_saved_runtime_behaves_like_the_prepared_one_test() {
+  let prepared = prepared(builtins())
+  let assert Ok(saved) = spark.save(prepared, build: <<>>)
+  let assert Ok(loaded) = spark.load(saved, builtins(), build: <<>>)
+  let run_tour = fn(prepared) {
+    let assert Ok(rt) = spark.start_prepared(prepared, fake_io())
     out_lines(run_to_end(run_commonjs(rt, tour)))
   }
-  assert run_tour(loaded) == run_tour(compiled)
+  assert run_tour(loaded) == run_tour(prepared)
 }
 
-pub fn compiling_installs_nothing_test() {
-  let rt = compiled_runtime([])
+pub fn preparing_installs_only_its_builtins_test() {
+  let rt = prepared_runtime([])
   assert run(rt, "typeof setTimeout + typeof TextEncoder + typeof performance").0
     == "'undefinedundefinedundefined'"
   let #(found, _) =
@@ -1981,10 +1991,10 @@ pub fn compiling_installs_nothing_test() {
   assert found == "'ReferenceError'"
 }
 
-pub fn runtimes_from_one_compiled_engine_share_no_state_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(first) = spark.start_compiled(compiled, builtins(), fake_io())
-  let assert Ok(second) = spark.start_compiled(compiled, builtins(), fake_io())
+pub fn runtimes_from_one_prepared_share_no_state_test() {
+  let prepared = prepared(builtins())
+  let assert Ok(first) = spark.start_prepared(prepared, fake_io())
+  let assert Ok(second) = spark.start_prepared(prepared, fake_io())
   let first =
     run_commonjs(
       first,
@@ -1999,9 +2009,68 @@ pub fn runtimes_from_one_compiled_engine_share_no_state_test() {
   assert run(first, "mark").0 == "1"
 }
 
-pub fn a_builtin_with_its_own_source_works_from_compiled_js_test() {
+const who_am_i =
+  "
+  out.push(process.pid, process.argv[1], process.cwd(), process.env.NAME, process.execArgv.join());
+  out.push(Date.now(), process.hrtime()[0], performance.timeOrigin);
+  out.push(process.listenerCount('warning'));
+"
+
+pub fn a_prepared_runtime_asks_about_its_own_program_test() {
+  let about = made_up_process()
+  let assert Process(..) = about
+  let #(prepared, asked) =
+    asked_of_machine(fn() {
+      let prepared = prepared(builtins())
+      let assert Ok(saved) = spark.save(prepared, build: <<>>)
+      let assert Ok(loaded) = spark.load(saved, builtins(), build: <<>>)
+      [prepared, loaded]
+    })
+  assert asked == []
+  use prepared <- list.each(prepared)
+  use #(name, options, warns) <- list.each([
+    #("one", ["--no-warnings"], "0"),
+    #("two", [], "1"),
+  ])
+  let program =
+    Process(
+      ..about,
+      pid: string.length(name) * 100 + list.length(options),
+      argv: ["spark", "/" <> name],
+      cwd: "/home/" <> name,
+      env: [#("NAME", name)],
+      exec_argv: options,
+    )
+  let io =
+    io_answering(fn(want) {
+      case want {
+        AboutProcess -> Ok(Facts(program))
+        Clock -> Ok(Number(7_000_000_000))
+        TimeOfDay -> Ok(Number(1234))
+        _ -> fake_answer(want)
+      }
+    })
+  let assert Ok(rt) = spark.start_prepared(prepared, io)
+  let told = out_lines(run_commonjs(rt, who_am_i))
+  let assert Ok(started) = spark.start(blank_engine(), builtins(), io)
+  assert told == out_lines(run_commonjs(started, who_am_i))
+  assert told
+    == [
+      int.to_string(program.pid),
+      "/" <> name,
+      "/home/" <> name,
+      name,
+      string.join(options, ","),
+      "1234",
+      "7",
+      "1234",
+      warns,
+    ]
+}
+
+pub fn a_builtin_with_its_own_source_can_be_prepared_test() {
   let rt =
-    compiled_runtime([
+    prepared_runtime([
       timers.builtin(),
       script_builtin(
         "test:greeting",
@@ -6540,7 +6609,7 @@ await new Promise(() => {});
 
 /// what a program wrote, up to its exit, and the code it ended with
 fn run_program(
-  compiled: spark.Compiled(Nil),
+  prepared: Prepared(Nil),
   arguments: List(String),
 ) -> #(List(String), Int) {
   let about = made_up_process()
@@ -6559,7 +6628,7 @@ fn run_program(
       }
       answer(want)
     })
-  let assert Ok(rt) = spark.start_compiled(compiled, builtins(), io)
+  let assert Ok(rt) = spark.start_prepared(prepared, io)
   let rt = spark.run_main(rt)
   let finish = run_answering_with(_, answer)
   let #(code, _rt) = spark.exit(finish(spark.before_exit(finish(rt)).1))
@@ -6572,9 +6641,9 @@ fn run_program(
 }
 
 pub fn es_modules_match_node_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
+  let prepared = prepared(builtins())
   use #(entry, code, stdout, stderr) <- list.each(module_runs)
-  let #(written, ended) = run_program(compiled, ["/es/" <> entry])
+  let #(written, ended) = run_program(prepared, ["/es/" <> entry])
   let written_to = fn(stream) {
     list.filter(written, string.starts_with(_, stream <> " "))
     |> list.map(string.drop_start(_, string.length(stream) + 1))
@@ -6588,8 +6657,8 @@ pub fn es_modules_match_node_test() {
 }
 
 pub fn node_test_reports_what_ran_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let #(written, code) = run_program(compiled, ["/es/tests.cjs"])
+  let prepared = prepared(builtins())
+  let #(written, code) = run_program(prepared, ["/es/tests.cjs"])
   let lines =
     list.map(written, string.replace(_, "stdout ", ""))
     |> string.concat
@@ -6834,6 +6903,23 @@ pub fn web_assembly_matches_node_test() {
     ]
 }
 
+// the object is only in a local of the code that waits
+pub fn a_waiting_wasm_call_keeps_its_objects_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const bytes = Buffer.from('0061736d01000000010902' + '60016f016f' + '600000' + '02070101610162' + '0001' +
+        '03020100' + '07050101660001' + '0a080106001000' + '20000b', 'hex');
+      const wait = new WebAssembly.Suspending(() => new Promise((resolve) => setTimeout(resolve, 5)));
+      const { f } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { a: { b: wait } }).exports;
+      WebAssembly.promising(f)({ inside: ['kept'] }).then((given) => out.push(JSON.stringify(given)));
+      ",
+    )
+  let rt = run_to_end(spark.collect_garbage(rt))
+  assert out_lines(rt) == ["{\"inside\":[\"kept\"]}"]
+}
+
 pub fn the_serializer_writes_what_node_does_test() {
   let rt =
     run_commonjs(
@@ -6861,6 +6947,66 @@ pub fn the_serializer_writes_what_node_does_test() {
       "010203",
       "√",
       "Error Symbol(x) could not be cloned.",
+    ]
+}
+
+pub fn plain_data_is_serialized_as_in_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const v8 = require('v8');
+      const shared = { é: 1 };
+      const rows = [];
+      for (let i = 0; i < 20; i++) rows.push({ id: i * 50, name: 'n' + i, at: i + 0.5, tags: ['a', -i], shared });
+      const plain = {
+        rows, 7: 'seven', long: '√'.repeat(70), latin: 'ÿ'.repeat(130), big: -(2n ** 65n),
+        map: new Map([[shared, new Set([-0, 'x', shared])]]), dates: [new Date(5), new Date(NaN)],
+        odd: Buffer.from('abc'), floats: new Float64Array([1.5, -0]), numbers: [1, NaN, -0, 2 ** 31],
+      };
+      plain.self = plain;
+      const bytes = v8.serialize(plain);
+      out.push(require('crypto').createHash('sha1').update(bytes).digest('hex'), bytes.length);
+      const copy = v8.deserialize(bytes);
+      out.push(copy.self === copy, copy.rows[3].shared === copy.rows[9].shared, copy.map.get(copy.rows[0].shared).size);
+      out.push(Object.keys(copy.rows[19]), copy.rows[19].tags[1], copy[7], copy.long === plain.long, copy.latin === plain.latin, copy.big);
+      out.push(copy.odd, Buffer.isBuffer(copy.odd), copy.odd.buffer === bytes.buffer, copy.floats, Object.is(copy.numbers[2], -0), copy.dates[1].getTime());
+      // objects that an earlier value had are known by number
+      const serializer = new v8.DefaultSerializer();
+      serializer.writeHeader();
+      serializer.writeValue([shared, 'x']);
+      serializer.writeValue({ again: shared });
+      const two = serializer.releaseBuffer();
+      out.push(two.toString('hex'));
+      const deserializer = new v8.DefaultDeserializer(two);
+      deserializer.readHeader();
+      const [first] = deserializer.readValue();
+      out.push(deserializer.readValue().again === first);
+      try { v8.deserialize(bytes.subarray(0, 300)); } catch (error) { out.push(error.message); }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "4721caa20e7692c3abfdffd1f6b1a8d66ec2b8af",
+      "1685",
+      "true",
+      "true",
+      "3",
+      "id,name,at,tags,shared",
+      "-19",
+      "seven",
+      "true",
+      "true",
+      "-36893488147419103232",
+      "abc",
+      "true",
+      "true",
+      "1.5,0",
+      "true",
+      "NaN",
+      "ff0f41026f2201e949027b012201782400026f2205616761696e5e017b01",
+      "true",
+      "Unable to deserialize cloned data.",
     ]
 }
 

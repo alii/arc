@@ -88,3 +88,36 @@ pub fn one_far_value_test() {
            a.findLastIndex(x => x === 2999), a.filter(() => true).length].join(' ')")
   assert text == "12001 3002 2999,5000,12000 false false far near 2999 3002"
 }
+
+// `arguments` and functions have cells of their own, and indices like any object
+pub fn indices_of_arguments_and_functions_up_the_chain_test() {
+  let #(text, _) =
+    run(
+      "const out = [], up = (a, p) => Object.setPrototypeOf(a, p), call = (name, a, ...args) => Array.prototype[name].call(a, ...args);
+    const a = up([, , , 4], (function () { return arguments; })('x', 'y', 'z')); call('reverse', a); out.push(Object.values(a).join());
+    const f = function () {}; f[1] = 'f'; const b = up([1, , 3], f); out.push(call('join', b)); call('reverse', b); out.push(Object.values(b).join());
+    const c = up([1, , 3], up(() => {}, { 1: 'g' })); out.push(call('indexOf', c, 'g'), call('slice', c).join(), call('shift', c), Object.values(c).join()); out.join(' ')",
+    )
+  assert text == "4,z,y,x 1,f,3 3,1 1 1,g,3 1 g,3"
+}
+
+pub fn what_is_missing_is_looked_for_above_test() {
+  let #(seen, _) =
+    run(
+      "
+  const AP = Array.prototype, OP = Object.prototype, seen = [];
+  const all = [[1, , 3], new Array(5), { 0: 0, 90000: 9 }, { x: 1 }, (function () { return arguments })(1)];
+  const at = (o, i) => o[i], look = () => seen.push(all.map(o => at(o, 1) + ',' + at(o, 4)).join('/'));
+  const during = (change, undo) => { look(); change(); look(); undo(); look(); };
+  during(() => { AP[1] = 'a' }, () => { AP.length = 0 });
+  during(() => AP.push('p', 'q'), () => AP.splice(0, 2));
+  during(() => { OP[4] = 'o' }, () => delete OP[4]);
+  during(() => Object.defineProperty(OP, 1, { get() { return typeof this }, configurable: true }), () => delete OP[1]);
+  during(() => Object.setPrototypeOf(AP, { 4: 'between' }), () => Object.setPrototypeOf(AP, OP));
+  during(() => Object.assign(OP, { 1: 'x', y: 2 }), () => { delete OP[1]; delete OP.y });
+  seen.join(' ')
+  ",
+    )
+  assert seen
+    == "undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined a,undefined/a,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined q,undefined/q,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,o/undefined,o/undefined,o/undefined,o/undefined,o undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined object,undefined/object,undefined/object,undefined/object,undefined/object,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,between/undefined,between/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined x,undefined/x,undefined/x,undefined/x,undefined/x,undefined undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined/undefined,undefined"
+}

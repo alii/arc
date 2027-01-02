@@ -8,17 +8,19 @@ import arc/interp/safepoint
 import arc/module
 import arc/module/loader
 import arc/parser
+import arc/parser/packed_syntax
 import arc/rt/async.{type Drain} as rt_async
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
 import arc/rt/call.{type Completion, NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
+import arc/rt/resting_code
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type Realm, type UnitOrigin, Handle,
-  KHandle, UnitOrigin, mk_object,
+  type Agent, type Handle, type JsVal, type Realm, type UnitOrigin, KHandle,
+  UnitOrigin, mk_object,
 }
 import gleam/dict.{type Dict}
 import gleam/list
@@ -77,8 +79,11 @@ pub type EvaluatedModule {
 /// the process that runs the engine.
 ///
 /// While it runs code, an engine raises its process's `min_heap_size` to
-/// about 370KB, and puts it back after. The builtins are made once for the
-/// whole VM and kept in `persistent_term`, where every engine shares them.
+/// about 370KB, and puts it back after. Then it also collects the process's
+/// garbage if there is much, no message waits and it last did so some time ago,
+/// since a process that waits keeps its heap as it is. The builtins are made
+/// once for the whole VM and kept in `persistent_term`, where every engine
+/// shares them.
 pub fn new() -> Engine(host) {
   new_with_hooks(host_hooks.default())
 }
@@ -115,25 +120,32 @@ pub fn share(engine: Engine(host), name: String) -> Engine(host) {
 @external(erlang, "arc_rt_store_ffi", "shared_as")
 fn shared(name: String, engine: Engine(host)) -> Engine(host)
 
-/// Runs a full garbage collection now. The engine collects by itself while
-/// code runs, and sometimes that is a slow full collection. If you know the
-/// engine has gone quiet, call this so the next full one doesn't land in the
-/// middle of later work. It costs nothing when hardly anything was made since
-/// the last full collection.
+/// Runs a full garbage collection now, of the engine and then of the process.
+/// The engine collects by itself while code runs, and sometimes that is a slow
+/// full collection. If you know the engine has gone quiet, call this so the next
+/// full one doesn't land in the middle of later work, and so that the process
+/// waits with no more memory than it needs. It costs nothing when hardly
+/// anything was made since the last full collection.
 pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
   let meta = engine.agent.store.meta
   case meta.minors_since_major == 0 && dict.is_empty(meta.ran_once) {
     True -> engine
     False ->
-      Engine(
-        ..engine,
-        agent: rt_gc.end_job(engine.agent)
-          |> rt_gc.collect([])
-          |> rt_gc.forget_gone_code
-          |> rt_gc.forget_dead_units([]),
+      without_garbage(
+        Engine(
+          ..engine,
+          agent: rt_gc.end_job(engine.agent)
+            |> rt_gc.collect([])
+            |> resting_code.let_go
+            |> rt_gc.forget_dead_units([]),
+        ),
       )
   }
 }
+
+/// collects the process, where nothing else may hold the engine as it was
+@external(erlang, "arc_rt_store_ffi", "without_garbage")
+fn without_garbage(engine: Engine(host)) -> Engine(host)
 
 fn from_agent(st: Agent) -> Engine(host) {
   Engine(
@@ -217,7 +229,7 @@ pub fn with_context(
   engine: Engine(host),
   body: fn(host.Context(host)) -> #(a, host.Context(host)),
 ) -> #(a, Engine(host)) {
-  with_context_with(engine, body, rt_async.drain)
+  in_turn(engine, body, None)
 }
 
 pub fn with_context_with(
@@ -225,12 +237,34 @@ pub fn with_context_with(
   body: fn(host.Context(host)) -> #(a, host.Context(host)),
   drain: Drain,
 ) -> #(a, Engine(host)) {
+  in_turn(engine, body, Some(drain))
+}
+
+fn in_turn(
+  engine: Engine(host),
+  body: fn(host.Context(host)) -> #(a, host.Context(host)),
+  drain: Option(Drain),
+) -> #(a, Engine(host)) {
   let #(result, ctx) = body(host_context(engine))
-  let held =
-    rt_gc.push_refs(result, [])
-    |> list.map(fn(id) { mk_object(Handle(id)) })
-  let st = safepoint.finish_turn(ctx.agent, held, drain)
-  #(result, Engine(..engine, agent: st))
+  #(result, end_turn(engine, ctx.agent, result, drain))
+}
+
+// with no drain of the host's own, a turn that left nothing to do is over
+fn end_turn(
+  engine: Engine(host),
+  st: Agent,
+  result: a,
+  drain: Option(Drain),
+) -> Engine(host) {
+  let st = case drain {
+    Some(drain) -> safepoint.finish_turn(st, result, drain)
+    None ->
+      case rt_async.is_at_rest(st) {
+        True -> st
+        False -> safepoint.finish_turn(st, result, rt_async.drain)
+      }
+  }
+  Engine(..engine, agent: st)
 }
 
 pub fn register_host_module(
@@ -260,14 +294,13 @@ fn settle(
   engine: Engine(host),
   completion: Completion(JsVal),
   st: Agent,
-  drain: Drain,
+  drain: Option(Drain),
 ) -> #(Outcome, Engine(host)) {
-  let #(outcome, held) = case completion {
-    NormalCompletion(v) -> #(Returned(v), v)
-    ThrowCompletion(e) -> #(Threw(e), e)
+  let outcome = case completion {
+    NormalCompletion(v) -> Returned(v)
+    ThrowCompletion(e) -> Threw(e)
   }
-  let st = safepoint.finish_turn(st, [held], drain)
-  #(outcome, Engine(..engine, agent: st))
+  #(outcome, end_turn(engine, st, outcome, drain))
 }
 
 /// A script from this many bytes up is most often a bundle, of which a program
@@ -283,7 +316,7 @@ pub fn eval(
   engine: Engine(host),
   source: String,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  eval_with(engine, source, rt_async.drain)
+  run_script(engine, source, None, functions_to_compile_now(source), None)
 }
 
 /// `drain` must run the microtasks and any embedder loop
@@ -292,11 +325,16 @@ pub fn eval_with(
   source: String,
   drain: Drain,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  let compile_now = case string.byte_size(source) >= lazy_from_bytes {
+  let compile_now = functions_to_compile_now(source)
+  run_script(engine, source, None, compile_now, Some(drain))
+}
+
+// none of a big script's, or None for all
+fn functions_to_compile_now(source: String) -> Option(Set(Int)) {
+  case string.byte_size(source) >= lazy_from_bytes {
     True -> Some(set.new())
     False -> None
   }
-  run_script(engine, source, None, compile_now, drain)
 }
 
 /// like eval_with, but you choose what stack traces call the script and when
@@ -319,7 +357,7 @@ pub fn eval_script(
     source,
     Some(UnitOrigin(name:, first_line: 1, referrer: name)),
     compile_now,
-    drain,
+    Some(drain),
   ))
   let compiled_at_load = option.unwrap(compile_now, set.new())
   #(outcome, Script(unit_id:, fingerprint:, compiled_at_load:), engine)
@@ -332,9 +370,9 @@ fn run_script(
   // where the functions start that don't wait for their first calls, or None
   // if none waits
   compile_now: Option(Set(Int)),
-  drain: Drain,
+  drain: Option(Drain),
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   let parse = case compile_now {
     None -> parser.parse_script
     Some(compile_now) -> parser.parse_script_lazily(_, compile_now:)
@@ -364,14 +402,14 @@ fn run_script(
 /// An engine made from the one that evaluated the script, such as a
 /// deserialized copy, reports what it has compiled itself.
 pub fn learned_hints(engine: Engine(host), script: Script) -> Hints {
-  let compiled =
-    dict.keys(engine.agent.store.meta.lazy_code)
-    |> list.filter_map(fn(key) {
-      case key.0 == script.unit_id {
-        True -> Ok(key.1)
-        False -> Error(Nil)
-      }
-    })
+  let meta = engine.agent.store.meta
+  let compiled = case dict.get(meta.unit_syntax, script.unit_id) {
+    Error(Nil) -> []
+    Ok(packed) ->
+      dict.keys(meta.lazy_code)
+      |> list.filter(fn(key) { key.0 == script.unit_id })
+      |> list.map(fn(key) { packed_syntax.text_start(packed, key.1) })
+  }
   hints.learned(
     script.fingerprint,
     set.union(script.compiled_at_load, set.from_list(compiled)),
@@ -406,7 +444,7 @@ pub fn eval_module_with(
   load: loader.LoadFn,
   drain: Drain,
 ) -> Result(#(EvaluatedModule, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   use bundle <- result.try(
     module.compile_bundle_with_hosts(
       specifier,
@@ -463,7 +501,7 @@ pub fn repl_eval(
   )
   let engine = repl.engine
   let #(completion, st) = entry.run_script(engine.agent, template)
-  let #(outcome, engine) = settle(engine, completion, st, rt_async.drain)
+  let #(outcome, engine) = settle(engine, completion, st, None)
   #(outcome, Repl(engine:))
 }
 
@@ -473,7 +511,9 @@ pub fn call(
   this: JsVal,
   args: List(JsVal),
 ) -> #(Outcome, Engine(host)) {
-  call_with(engine, callee, this, args, rt_async.drain)
+  use <- rt_store.with_room(engine.agent)
+  let #(completion, st) = rt_call.try_call(engine.agent, callee, this, args)
+  settle(engine, completion, st, None)
 }
 
 pub fn call_with(
@@ -484,13 +524,14 @@ pub fn call_with(
   drain: Drain,
 ) -> #(Outcome, Engine(host)) {
   let #(completion, st) = {
-    use <- rt_store.with_room
+    use <- rt_store.with_room(engine.agent)
     rt_call.try_call(engine.agent, callee, this, args)
   }
-  settle(engine, completion, st, drain)
+  settle(engine, completion, st, Some(drain))
 }
 
-/// leaves out host fns, hooks and host modules
+/// leaves out host fns, hooks and host modules. Only the very same build of arc
+/// loads it again
 pub fn serialize(
   engine: Engine(host),
 ) -> Result(BitArray, snapshot.SnapshotError) {
@@ -514,21 +555,23 @@ pub fn deserialize_with_hooks(
 }
 
 /// `serialize`, with the builtins saved as well. It takes half a megabyte more,
-/// and loading it is faster as it makes no builtins
+/// and loading it is faster as it makes no builtins. Only the same build of arc
+/// can load it, and `build` is what the host tells builds apart by. Without one,
+/// `snapshot.this_build` reads arc's files for it, as `serialize` does
 pub fn serialize_with_builtins(
   engine: Engine(host),
+  build build: BitArray,
 ) -> Result(BitArray, snapshot.SnapshotError) {
-  snapshot.serialize_with_builtins(engine.agent)
+  snapshot.serialize_with_builtins(engine.agent, build)
 }
 
-/// Loads what `serialize_with_builtins` saved. Nothing here can tell whether
-/// the builtins have changed since, so only load what the very same build of
-/// arc saved
+/// loads what `serialize_with_builtins` saved for the same `build`
 pub fn deserialize_with_builtins(
   data: BitArray,
   hooks: host_hooks.HostHooks,
+  build build: BitArray,
 ) -> Result(Engine(host), snapshot.DeserializeError) {
-  snapshot.deserialize_with_builtins(data, hooks)
+  snapshot.deserialize_with_builtins(data, hooks, build)
   |> result.map(from_agent)
 }
 

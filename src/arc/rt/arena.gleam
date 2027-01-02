@@ -2,6 +2,9 @@ import gleam/option.{type Option}
 
 pub type Arena(a)
 
+/// FIRST_ID in arc_rt_layout.hrl, far above every integer that is a number in JS
+pub const first_id = 0x400000000000000
+
 @external(erlang, "arc_rt_arena_ffi", "new")
 pub fn new() -> Arena(a)
 
@@ -27,10 +30,12 @@ pub fn count(arena: Arena(a)) -> Int
 /// which ids a collection found alive
 pub type Marks
 
-/// frees the unmarked ids from `watermark` up; `next` is where writes go next
+/// frees the unmarked ids from `watermark` up, below `past`, which no id has
+/// reached. `next` is where writes go next
 @external(erlang, "arc_rt_arena_ffi", "keep_marked")
 pub fn keep_marked(
   watermark: Int,
+  past: Int,
   marks: Marks,
   next: Int,
   arena: Arena(a),

@@ -129,6 +129,8 @@ pub type Want {
   /// any number from 0 up to but not including 1, for Math.random. The answer is
   /// Fraction
   AnyFraction
+  /// what kind of machine programs run on. The answer is Facts with a Machine
+  AboutMachine
   /// what `process` shows. The answer is Facts with a Process
   AboutProcess
   /// what `os` shows. The answer is Facts with an Os
