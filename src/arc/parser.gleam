@@ -1,5 +1,6 @@
 import arc/bytecode/lexical
 import arc/compiler/ast_util
+import arc/compiler/const_fold
 import arc/compiler/scope
 import arc/compiler/scope_analysis
 import arc/compiler/scope_builder
@@ -78,6 +79,7 @@ import arc/parser/token.{
   binary_operator, is_contextual_keyword, is_identifier_or_keyword,
   is_keyword_as_identifier, is_reserved_word_kind,
 }
+import arc/rt/types.{type JsVal}
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -3662,7 +3664,9 @@ fn parse_assignment_or_conditional(p: Parser) -> #(Parser, ast.Expression) {
 // lhs must be a reference, a literal pattern or an annex b call
 fn check_plain_assignment_target(p: Parser, lhs: ast.Expression) -> Parser {
   case lhs {
-    ast.ArrayExpression(..) | ast.ObjectExpression(..) -> {
+    ast.ArrayExpression(..)
+    | ast.ConstantArray(..)
+    | ast.ObjectExpression(..) -> {
       case is_pattern_literal(p, lhs) {
         True -> Nil
         False -> fail(InvalidDestructuringTarget(pos_of(p)))
@@ -5225,13 +5229,27 @@ fn parse_primary_non_identifier(p: Parser) -> #(Parser, ast.Expression) {
 fn parse_array_literal(p: Parser) -> #(Parser, ast.Expression) {
   // elements are [+In]
   let #(p2, elems) = parse_array_elements(allowing_in(advance(p)), [])
-  #(
-    restore_in(p2, from: p),
-    ast.ArrayExpression(
-      elements: list.reverse(elems),
-      span: span_from(pos_of(p), p2),
-    ),
-  )
+  let span = span_from(pos_of(p), p2)
+  #(restore_in(p2, from: p), case constants(elems, []) {
+    Some([_, ..] as values) -> ast.ConstantArray(span:, values:)
+    Some([]) | None -> ast.ArrayExpression(span:, elements: list.reverse(elems))
+  })
+}
+
+// the values of elements that are all constants, which come last first
+fn constants(
+  elements: List(Option(ast.Expression)),
+  values: List(JsVal),
+) -> Option(List(JsVal)) {
+  case elements {
+    [Some(element), ..rest] ->
+      case const_fold.constant(element) {
+        Some(value) -> constants(rest, [value, ..values])
+        None -> None
+      }
+    [None, ..] -> None
+    [] -> Some(values)
+  }
 }
 
 fn parse_array_elements(

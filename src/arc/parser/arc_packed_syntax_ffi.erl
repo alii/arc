@@ -299,6 +299,9 @@ pack([{number_literal, Span, {finite_number, Value}} | Left], Line, Out, Own, Ne
     pack([{number_literal, Span, infinite_number} | Left], Line, Out, Own, Newest, Table, T);
 pack([{number_literal, _, {finite_number, Value}} | Left], Line, Out, Own, Newest, Table, T) ->
     pack(Left, Line, float(Value, Out), Own, Newest, Table, T);
+pack([{constant_array, _, Values} | Left], Line, Out, Own, Newest, Table, T) ->
+    Literals = arc@compiler@const_fold:literals(Values),
+    pack([{array_expression, 0, Literals} | Left], Line, Out, Own, Newest, Table, T);
 pack([{identifier_name, Name, _} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?KEY, key(Name), Left, Line, Out, Own, Newest, Table, T);
 pack([{identifier_pattern, Name, _} | Left], Line, Out, Own, Newest, Table, T) ->

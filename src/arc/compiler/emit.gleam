@@ -18,6 +18,7 @@ import arc/compiler/scope.{
   GlobalLexical, LetBinding, LocalLexical, ParamBinding, ToGlobal, ToHolder,
   VarBinding, root_scope_id,
 }
+import arc/internal/bytes
 import arc/internal/tree_array
 import arc/module/summary
 import arc/parser/ast
@@ -1879,13 +1880,11 @@ fn folded(code: List(IrOp), op: ast.BinaryOp) -> Option(List(IrOp)) {
 }
 
 fn push_text(e: Emitter, text: String) -> Emitter {
-  push_const(e, mk_string(unshared(text)))
+  push_const(e, mk_string(bytes.unshared(text)))
 }
 
 // a long slice of the source keeps all of it in memory, and the garbage collector
 // counts all of it again for each slice in another process
-@external(erlang, "arc_bytes_ffi", "unshared")
-fn unshared(text: String) -> String
 
 // #x names use brand-checked private opcodes; [obj, ..] -> [val, ..]
 fn emit_get_field(e: Emitter, name: String) -> Emitter {
@@ -3892,10 +3891,12 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.OptionalMemberExpression(..) | ast.OptionalCallExpression(..) ->
       emit_chain_root(e, expr)
 
+    ast.ConstantArray(_, values) -> Ok(emit_constant_array(e, values))
+
     ast.ArrayExpression(_, elements) ->
+      // one that was packed
       case list.try_map(elements, constant_element) {
-        Ok([_, ..] as values) ->
-          Ok(emit_op(e, opcode.ArrayOfConstants(tree_array.from_list(values))))
+        Ok([_, ..] as values) -> Ok(emit_constant_array(e, values))
         Ok([]) | Error(Nil) -> {
           use #(count, holes, e) <- result.map(emit_elements(e, elements))
           emit_op(e, case ast_util.has_spread_element(elements), holes {
@@ -3960,7 +3961,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.ParenthesizedExpression(_, inner) -> emit_expr(e, inner)
 
     ast.RegExpLiteral(_, pattern, flags) -> {
-      let pattern = unshared(pattern)
+      let pattern = bytes.unshared(pattern)
       let flags = regex.ordered_flags(flags)
       Ok(emit_op(e, opcode.NewRegExp(pattern:, flags:)))
     }
@@ -4008,8 +4009,8 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
       let quasis =
         list.map(quasis, fn(q) {
           opcode.TemplateQuasi(
-            cooked: option.map(q.cooked, unshared),
-            raw: unshared(q.raw),
+            cooked: option.map(q.cooked, bytes.unshared),
+            raw: bytes.unshared(q.raw),
           )
         })
       Ok(emit_op(e, opcode.GetTemplateObject(site, quasis)))
@@ -4467,7 +4468,7 @@ fn switch_table(arms: List(SwitchArm)) -> Option(Dict(JsVal, LabelId)) {
 fn case_constant(expr: ast.Expression) -> Option(JsVal) {
   case expr {
     ast.NumberLiteral(_, n) -> Some(const_fold.number_const(n))
-    ast.StringLiteral(_, text) -> Some(mk_string(unshared(text)))
+    ast.StringLiteral(_, text) -> Some(mk_string(bytes.unshared(text)))
     ast.BooleanLiteral(_, b) -> Some(mk_bool(b))
     ast.NullLiteral(_) -> Some(mk_null())
     ast.UndefinedExpression(_) -> Some(mk_undefined())
@@ -4843,20 +4844,12 @@ fn emit_computed_method_property(
   |> emit_op(opcode.DefineFieldComputed)
 }
 
-fn constant_element(element: Option(ast.Expression)) -> Result(JsVal, Nil) {
-  element |> option.then(constant) |> option.to_result(Nil)
+fn emit_constant_array(e: Emitter, values: List(JsVal)) -> Emitter {
+  emit_op(e, opcode.ArrayOfConstants(tree_array.from_list(values)))
 }
 
-fn constant(expr: ast.Expression) -> Option(JsVal) {
-  case expr {
-    ast.NumberLiteral(_, value) -> Some(const_fold.number_const(value))
-    ast.BigIntLiteral(value:, ..) -> Some(mk_bigint(value))
-    ast.StringLiteral(_, value) -> Some(mk_string(unshared(value)))
-    ast.BooleanLiteral(_, value) -> Some(mk_bool(value))
-    ast.NullLiteral(_) -> Some(mk_null())
-    ast.UnaryExpression(_, op, arg) -> const_fold.fold_unary(op, arg)
-    _ -> None
-  }
+fn constant_element(element: Option(ast.Expression)) -> Result(JsVal, Nil) {
+  element |> option.then(const_fold.constant) |> option.to_result(Nil)
 }
 
 // leaves the values of each element but a hole, which are one item of the stack
@@ -6548,6 +6541,7 @@ fn is_plain_data(expr: ast.Expression) -> Bool {
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
     | ast.UndefinedExpression(..)
+    | ast.ConstantArray(..)
     | ast.UnaryExpression(
         operator: ast.Negate,
         argument: ast.NumberLiteral(..),
