@@ -202,7 +202,7 @@ function isArrayIndex(key) {
 const opensslVersion = "3.5.9";
 
 // what node:crypto has as constants
-const cryptoConstants = {
+const cryptoConstants = fixed({
   __proto__: null,
   OPENSSL_VERSION_NUMBER: 810549392,
   SSL_OP_ALL: 2147485776,
@@ -260,10 +260,19 @@ const cryptoConstants = {
   POINT_CONVERSION_COMPRESSED: 2,
   POINT_CONVERSION_UNCOMPRESSED: 4,
   POINT_CONVERSION_HYBRID: 6,
-};
+});
+
+// node's constants can't be changed
+function fixed(constants) {
+  for (const name in constants) {
+    Object.defineProperty(constants, name, { writable: false, configurable: false });
+  }
+  return constants;
+}
 
 // node's zlib constants, by name
-const zlibConstants = {
+const zlibConstants = fixed({
+  __proto__: null,
   Z_NO_FLUSH: 0,
   Z_PARTIAL_FLUSH: 1,
   Z_SYNC_FLUSH: 2,
@@ -434,11 +443,11 @@ const zlibConstants = {
   ZSTD_error_dstBuffer_null: 74,
   ZSTD_error_noForwardProgress_destFull: 80,
   ZSTD_error_noForwardProgress_inputEmpty: 82,
-};
+});
 
 // node's fs constants, with linux's numbers, which are also what an Open want
 // carries
-const fsConstants = {
+const fsConstants = fixed({
   __proto__: null,
   UV_FS_SYMLINK_DIR: 1,
   UV_FS_SYMLINK_JUNCTION: 2,
@@ -500,7 +509,7 @@ const fsConstants = {
   COPYFILE_FICLONE: 2,
   UV_FS_COPYFILE_FICLONE_FORCE: 4,
   COPYFILE_FICLONE_FORCE: 4,
-};
+});
 
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
@@ -1014,6 +1023,7 @@ const bindingHomes = {
   crypto: "spark:crypto_binding",
   fs: "node:fs",
   js_stream: "spark:handles",
+  http_parser: "spark:http_parser",
   messaging: "node:worker_threads",
   pipe_wrap: "spark:handles",
   process_wrap: "spark:handles",

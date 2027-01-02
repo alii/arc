@@ -69,8 +69,8 @@ plainly({?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _}, K) when ?IS_PLAIN_KIN
     end;
 plainly(_, _) -> miss.
 
-%% own data props from parsed entries, or props_miss when two keys want one slot
-plain_props([{Name, V} | Rest], Seq, Acc) ->
+%% own data props from names and values in turns, or props_miss when two want one slot
+plain_props([Name, V | Rest], Seq, Acc) ->
     Prop = ?PLAIN_PROPERTY(V, Seq),
     plain_props(Rest, Seq + 1, [entry(Name, Prop) | Acc]);
 plain_props([], Seq, Acc) ->
@@ -316,11 +316,13 @@ number(Bin, P, Src) ->
     end,
     {{json_number, Num, Source}, P4}.
 
+%% past 15 digits the text is read again for a double, so nobody needs their sum, which
+%% takes longer to add to with every digit
 int_digits(Bin, P, Acc) ->
     case Bin of
-        <<_:P/binary, D, _/binary>> when ?DIGIT(D) ->
+        <<_:P/binary, D, _/binary>> when ?DIGIT(D), Acc < 1_000_000_000_000_000 ->
             int_digits(Bin, P + 1, Acc * 10 + (D - $0));
-        _ -> {P, Acc}
+        _ -> {digits(Bin, P), Acc}
     end.
 
 digits(Bin, P) ->
@@ -378,12 +380,26 @@ object(Bin, P, Src, Acc) ->
 
 %% §25.5.1 with no reviver, straight to cells in one pass over the text. text
 %% with anything wrong in it returns parse_miss, for parse_value/2 to say what.
-%% Stack holds the arrays and objects still open, and Seen the lists of keys
-%% met once so far, here or in a text before it
+%%
+%% In is what is being read: top, item, key or member, which is a key's value. Acc holds
+%% the items so far, or the keys and values in turns, the last first, and Stack the In and
+%% Acc of each array and object still open. A minus there is for the number being read.
+%% Env is {agent, lists of keys met once so far, here or in a text before it, shapes}, where
+%% shapes has the last one by its last key, and Made the next id with the cells made so far,
+%% the last first
 plain_parse(St, Bin) ->
-    try p_value(Bin, Bin, 0, [], St, ?SEEN(St))
+    Made = [element(?AGENT_NEXT_ID, St)],
+    try p_value(Bin, Bin, 0, top, [], [], {St, ?SEEN(St), #{}}, Made)
     catch throw:{json, _} -> parse_miss
     end.
+
+%% they move to the heap that many at a time
+-define(MADE_MASK, 1023).
+
+stored(St, [_]) -> St;
+stored(St, [_, Cell]) when tuple_size(St) =:= ?AGENT_SIZE ->
+    ?ALLOC_CELL(St, element(?AGENT_CELLS, St), element(?AGENT_NEXT_ID, St), Cell);
+stored(St, [_ | Cells]) -> arc_rt_store_ffi:cells_new(St, lists:reverse(Cells)).
 
 seen_keys(St, Seen) ->
     Kept = case map_size(Seen) =< ?MAX_SEEN of
@@ -398,44 +414,47 @@ seen_keys(St, Seen) ->
 %% one character of space has been read, and indented text has long runs of them
 -define(SKIP_SPACE(Again),
         case R of
-            <<"   ", Past/binary>> -> Again(Past, Bin, P + 4, Stack, St, Seen);
-            _ -> Again(R, Bin, P + 1, Stack, St, Seen)
+            <<"   ", Past/binary>> -> Again(Past, Bin, P + 4, In, Acc, Stack, Env, Made);
+            _ -> Again(R, Bin, P + 1, In, Acc, Stack, Env, Made)
         end).
 
-p_value(<<$", R/binary>>, Bin, P, Stack, St, Seen) ->
-    p_string(R, Bin, P + 1, 0, Stack, St, Seen);
-p_value(<<C, R/binary>>, Bin, P, Stack, St, Seen) when C >= $1, C =< $9 ->
-    p_int(R, Bin, P, 1, C - $0, Stack, St, Seen);
-p_value(<<${, R/binary>>, Bin, P, Stack, St, Seen) -> p_first_key(R, Bin, P + 1, Stack, St, Seen);
-p_value(<<$[, R/binary>>, Bin, P, Stack, St, Seen) -> p_first_item(R, Bin, P + 1, Stack, St, Seen);
-p_value(<<"true", R/binary>>, Bin, P, Stack, St, Seen) ->
-    p_next(R, Bin, P + 4, Stack, St, Seen, true);
-p_value(<<"false", R/binary>>, Bin, P, Stack, St, Seen) ->
-    p_next(R, Bin, P + 5, Stack, St, Seen, false);
-p_value(<<"null", R/binary>>, Bin, P, Stack, St, Seen) ->
-    p_next(R, Bin, P + 4, Stack, St, Seen, null);
-p_value(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_value);
-p_value(<<$0, R/binary>>, Bin, P, Stack, St, Seen) ->
+p_value(<<$", R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_string(R, Bin, P + 1, 0, In, Acc, Stack, Env, Made);
+p_value(<<C, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) when C >= $1, C =< $9 ->
+    p_int(R, Bin, P, 1, C - $0, In, Acc, Stack, Env, Made);
+p_value(<<${, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_first_key(R, Bin, P + 1, In, Acc, Stack, Env, Made);
+p_value(<<$[, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_first_item(R, Bin, P + 1, In, Acc, Stack, Env, Made);
+p_value(<<"true", R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_next(R, Bin, P + 4, In, Acc, Stack, Env, Made, true);
+p_value(<<"false", R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_next(R, Bin, P + 5, In, Acc, Stack, Env, Made, false);
+p_value(<<"null", R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_next(R, Bin, P + 4, In, Acc, Stack, Env, Made, null);
+p_value(<<C, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) when ?WS(C) -> ?SKIP_SPACE(p_value);
+p_value(<<$0, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
     case R of
         <<C, _/binary>> when ?DIGIT(C) -> parse_miss;
-        _ -> p_int(R, Bin, P, 1, 0, Stack, St, Seen)
+        _ -> p_int(R, Bin, P, 1, 0, In, Acc, Stack, Env, Made)
     end;
-p_value(<<$-, R/binary>>, Bin, P, Stack, St, Seen) ->
-    p_minus(R, Bin, P + 1, Stack, St, Seen);
-p_value(_, _, _, _, _, _) -> parse_miss.
+p_value(<<$-, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_minus(R, Bin, P + 1, In, Acc, Stack, Env, Made);
+p_value(_, _, _, _, _, _, _, _) -> parse_miss.
 
-p_int(<<C, R/binary>>, Bin, P, Len, N, Stack, St, Seen) when ?DIGIT(C), Len < 15 ->
-    p_int(R, Bin, P, Len + 1, N * 10 + (C - $0), Stack, St, Seen);
-p_int(<<$., C, R/binary>>, Bin, P, Len, N, Stack, St, Seen) when ?DIGIT(C), Len < 15 ->
-    p_fraction(R, Bin, P, Len + 2, N * 10 + (C - $0), 1, Stack, St, Seen);
-p_int(<<C, _/binary>>, Bin, P, _, _, Stack, St, Seen)
+p_int(<<C, R/binary>>, Bin, P, Len, N, In, Acc, Stack, Env, Made) when ?DIGIT(C), Len < 15 ->
+    p_int(R, Bin, P, Len + 1, N * 10 + (C - $0), In, Acc, Stack, Env, Made);
+p_int(<<$., C, R/binary>>, Bin, P, Len, N, In, Acc, Stack, Env, Made) when ?DIGIT(C), Len < 15 ->
+    p_fraction(R, Bin, P, Len + 2, N * 10 + (C - $0), 1, In, Acc, Stack, Env, Made);
+p_int(<<C, _/binary>>, Bin, P, _, _, In, Acc, Stack, Env, Made)
   when ?DIGIT(C); C =:= $.; C =:= $e; C =:= $E ->
-    p_number(Bin, P, Stack, St, Seen);
-p_int(R, Bin, P, Len, N, Stack, St, Seen) -> p_next(R, Bin, P + Len, Stack, St, Seen, N).
+    p_number(Bin, P, In, Acc, Stack, Env, Made);
+p_int(R, Bin, P, Len, N, In, Acc, Stack, Env, Made) ->
+    p_next(R, Bin, P + Len, In, Acc, Stack, Env, Made, N).
 
-p_minus(<<C, _/binary>> = R, Bin, P, Stack, St, Seen) when ?DIGIT(C) ->
-    p_value(R, Bin, P, [minus | Stack], St, Seen);
-p_minus(_, _, _, _, _, _) -> parse_miss.
+p_minus(<<C, _/binary>> = R, Bin, P, In, Acc, Stack, Env, Made) when ?DIGIT(C) ->
+    p_value(R, Bin, P, In, Acc, [minus | Stack], Env, Made);
+p_minus(_, _, _, _, _, _, _, _) -> parse_miss.
 
 -define(TENS(N),
         element(N, {1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10,
@@ -443,95 +462,140 @@ p_minus(_, _, _, _, _, _) -> parse_miss.
 
 %% N has the digits so far, Places of them after the point. doubles hold it and
 %% the power of ten exactly, so what one division gives is the nearest there is
-p_fraction(<<C, R/binary>>, Bin, P, Len, N, Places, Stack, St, Seen)
+p_fraction(<<C, R/binary>>, Bin, P, Len, N, Places, In, Acc, Stack, Env, Made)
   when ?DIGIT(C), Len =< 15 ->
-    p_fraction(R, Bin, P, Len + 1, N * 10 + (C - $0), Places + 1, Stack, St, Seen);
-p_fraction(<<C, _/binary>>, Bin, P, _, _, _, Stack, St, Seen)
+    p_fraction(R, Bin, P, Len + 1, N * 10 + (C - $0), Places + 1, In, Acc, Stack, Env, Made);
+p_fraction(<<C, _/binary>>, Bin, P, _, _, _, In, Acc, Stack, Env, Made)
   when ?DIGIT(C); C =:= $e; C =:= $E ->
-    p_number(Bin, P, Stack, St, Seen);
-p_fraction(R, Bin, P, Len, N, Places, Stack, St, Seen) ->
-    p_next(R, Bin, P + Len, Stack, St, Seen, N / ?TENS(Places)).
+    p_number(Bin, P, In, Acc, Stack, Env, Made);
+p_fraction(R, Bin, P, Len, N, Places, In, Acc, Stack, Env, Made) ->
+    p_next(R, Bin, P + Len, In, Acc, Stack, Env, Made, N / ?TENS(Places)).
 
 %% from the first digit
-p_number(Bin, P, Stack, St, Seen) ->
+p_number(Bin, P, In, Acc, Stack, Env, Made) ->
     {{json_number, Num, _}, P1} = number(Bin, P, false),
     <<_:P1/binary, R/binary>> = Bin,
-    p_next(R, Bin, P1, Stack, St, Seen, arc_rt_val_ffi:mk_number(Num)).
+    p_next(R, Bin, P1, In, Acc, Stack, Env, Made, arc_rt_val_ffi:mk_number(Num)).
 
-p_string(<<A, B, C, D, R/binary>>, Bin, P, Len, Stack, St, Seen)
+p_string(<<A, B, C, D, R/binary>>, Bin, P, Len, In, Acc, Stack, Env, Made)
   when ?ASCII(A), ?ASCII(B), ?ASCII(C), ?ASCII(D) ->
-    p_string(R, Bin, P, Len + 4, Stack, St, Seen);
-p_string(<<$", R/binary>>, Bin, P, Len, Stack, St, Seen) ->
-    p_next(R, Bin, P + Len + 1, Stack, St, Seen, ?TEXT_PART(Bin, P, Len));
-p_string(<<C, R/binary>>, Bin, P, Len, Stack, St, Seen) when ?ASCII(C) ->
-    p_string(R, Bin, P, Len + 1, Stack, St, Seen);
-p_string(_, Bin, P, Len, Stack, St, Seen) ->
+    p_string(R, Bin, P, Len + 4, In, Acc, Stack, Env, Made);
+p_string(<<$", R/binary>>, Bin, P, Len, In, Acc, Stack, Env, Made) ->
+    p_next(R, Bin, P + Len + 1, In, Acc, Stack, Env, Made, ?TEXT_PART(Bin, P, Len));
+p_string(<<C, R/binary>>, Bin, P, Len, In, Acc, Stack, Env, Made) when ?ASCII(C) ->
+    p_string(R, Bin, P, Len + 1, In, Acc, Stack, Env, Made);
+p_string(_, Bin, P, Len, In, Acc, Stack, Env, Made) ->
     {Text, P1} = str(Bin, P, P + Len),
     <<_:P1/binary, R/binary>> = Bin,
-    Str = case Stack of
-        [key | _] -> Text;
+    Str = case In of
+        key -> Text;
         _ -> arc_rt_js_string_ffi:from_text(Text)
     end,
-    p_next(R, Bin, P1, Stack, St, Seen, Str).
+    p_next(R, Bin, P1, In, Acc, Stack, Env, Made, Str).
 
-p_first_item(<<$], R/binary>>, Bin, P, Stack, St, Seen) ->
-    p_made(R, Bin, P + 1, Stack, St, Seen, array_cell(St, []));
-p_first_item(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_first_item);
-p_first_item(R, Bin, P, Stack, St, Seen) -> p_value(R, Bin, P, [item, [] | Stack], St, Seen).
+p_first_item(<<$], R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_made(R, Bin, P + 1, In, Acc, Stack, Env, Made, array_cell(element(1, Env), []));
+p_first_item(<<C, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) when ?WS(C) ->
+    ?SKIP_SPACE(p_first_item);
+p_first_item(R, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_value(R, Bin, P, item, [], [In, Acc | Stack], Env, Made).
 
-p_first_key(<<$}, R/binary>>, Bin, P, Stack, St, Seen) ->
-    Cell = {?SSHAPEDOBJECT_TAG, ?PLAIN_EMPTY_SHAPE, object_proto(St), {}, #{}},
-    p_made(R, Bin, P + 1, Stack, St, Seen, Cell);
-p_first_key(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_first_key);
-p_first_key(R, Bin, P, Stack, St, Seen) -> p_key(R, Bin, P, [[], [] | Stack], St, Seen).
+p_first_key(<<$}, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    Cell = {?SSHAPEDOBJECT_TAG, ?PLAIN_EMPTY_SHAPE, object_proto(element(1, Env)), {}, #{}},
+    p_made(R, Bin, P + 1, In, Acc, Stack, Env, Made, Cell);
+p_first_key(<<C, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) when ?WS(C) ->
+    ?SKIP_SPACE(p_first_key);
+p_first_key(R, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_key(R, Bin, P, key, [], [In, Acc | Stack], Env, Made).
 
-p_key(<<$", R/binary>>, Bin, P, Stack, St, Seen) ->
-    p_string(R, Bin, P + 1, 0, [key | Stack], St, Seen);
-p_key(<<C, R/binary>>, Bin, P, Stack, St, Seen) when ?WS(C) -> ?SKIP_SPACE(p_key);
-p_key(_, _, _, _, _, _) -> parse_miss.
+p_key(<<$", R/binary>>, Bin, P, In, Acc, Stack, Env, Made) ->
+    p_string(R, Bin, P + 1, 0, In, Acc, Stack, Env, Made);
+p_key(<<C, R/binary>>, Bin, P, In, Acc, Stack, Env, Made) when ?WS(C) -> ?SKIP_SPACE(p_key);
+p_key(_, _, _, _, _, _, _, _) -> parse_miss.
 
 %% V has just been read; what may follow depends on what it is in
-p_next(<<R/binary>>, Bin, P, [minus | Below], St, Seen, V) ->
-    p_next(R, Bin, P, Below, St, Seen, minus(V));
-p_next(<<C, R/binary>>, Bin, P, Stack, St, Seen, V) ->
-    case Stack of
+p_next(<<R/binary>>, Bin, P, In, Acc, [minus | Stack], Env, Made, V) ->
+    p_next(R, Bin, P, In, Acc, Stack, Env, Made, minus(V));
+p_next(<<C, R/binary>>, Bin, P, In, Acc, Stack, Env, Made, V) ->
+    case In of
         _ when ?WS(C) ->
             case R of
-                <<"   ", Past/binary>> -> p_next(Past, Bin, P + 4, Stack, St, Seen, V);
-                _ -> p_next(R, Bin, P + 1, Stack, St, Seen, V)
+                <<"   ", Past/binary>> ->
+                    p_next(Past, Bin, P + 4, In, Acc, Stack, Env, Made, V);
+                _ -> p_next(R, Bin, P + 1, In, Acc, Stack, Env, Made, V)
             end;
-        [item, Items | Below] when C =:= $, ->
-            p_value(R, Bin, P + 1, [item, [V | Items] | Below], St, Seen);
-        [item, Items | Below] when C =:= $] ->
-            p_made(R, Bin, P + 1, Below, St, Seen, array_cell(St, lists:reverse(Items, [V])));
-        [key, Keys | Below] when C =:= $: ->
-            p_value(R, Bin, P + 1, [member, [V | Keys] | Below], St, Seen);
-        [member, Keys, Values | Below] when C =:= $, ->
-            p_key(R, Bin, P + 1, [Keys, [V | Values] | Below], St, Seen);
-        [member, Keys, Values | Below] when C =:= $} ->
-            case object_cell(St, Seen, Keys, [V | Values]) of
-                {Cell, St1, Seen1} -> p_made(R, Bin, P + 1, Below, St1, Seen1, Cell);
-                miss -> parse_miss
+        item when C =:= $, -> p_value(R, Bin, P + 1, item, [V | Acc], Stack, Env, Made);
+        item when C =:= $] ->
+            [Around, Before | Below] = Stack,
+            Cell = array_cell(element(1, Env), lists:reverse(Acc, [V])),
+            p_made(R, Bin, P + 1, Around, Before, Below, Env, Made, Cell);
+        key when C =:= $: -> p_value(R, Bin, P + 1, member, [V | Acc], Stack, Env, Made);
+        member when C =:= $, -> p_key(R, Bin, P + 1, key, [V | Acc], Stack, Env, Made);
+        member when C =:= $} ->
+            [Around, Before | Below] = Stack,
+            case known_cell(Env, Acc, V) of
+                miss ->
+                    case object_cell(Env, [V | Acc]) of
+                        {Cell, Env1} ->
+                            Env2 = learnt(Env1, Cell, Acc, Made),
+                            p_made(R, Bin, P + 1, Around, Before, Below, Env2, Made, Cell);
+                        miss -> parse_miss
+                    end;
+                Cell -> p_made(R, Bin, P + 1, Around, Before, Below, Env, Made, Cell)
             end;
         _ -> parse_miss
     end;
-p_next(<<>>, _, _, [], St, Seen, V) when Seen =:= ?SEEN(St) -> {parsed, V, St};
-p_next(<<>>, _, _, [], St, Seen, V) -> {parsed, V, seen_keys(St, Seen)};
-p_next(_, _, _, _, _, _, _) -> parse_miss.
+p_next(<<>>, _, _, top, _, _, {St, Seen, _}, Made, V) ->
+    St1 = stored(St, Made),
+    case ?SEEN(St) of
+        Seen -> {parsed, V, St1};
+        _ -> {parsed, V, seen_keys(St1, Seen)}
+    end;
+p_next(_, _, _, _, _, _, _, _, _) -> parse_miss.
+
+%% the cell for an object with the keys of the last one in this text with the same last key
+known_cell({St, _, Shapes}, [Key | Acc], V) ->
+    case Shapes of
+        #{Key := {Shape, Offs, Keys}} ->
+            case known_values(Acc, Keys, [V]) of
+                miss -> miss;
+                Values -> shaped_cell(St, Shape, Offs, Values)
+            end;
+        _ -> miss
+    end.
+
+known_values([V, Key | Acc], [Key | Keys], Values) -> known_values(Acc, Keys, [V | Values]);
+known_values([], [], Values) -> Values;
+known_values(_, _, _) -> miss.
+
+%% a text with few objects has nothing to gain from it
+-define(FEW_OBJECTS, 8).
+
+learnt({St, Seen, Shapes}, {?SSHAPEDOBJECT_TAG, Shape, _, _, Offs}, [Key | Acc], [Id | _])
+  when Id - element(?AGENT_NEXT_ID, St) >= ?FEW_OBJECTS ->
+    {St, Seen, Shapes#{Key => {Shape, Offs, other_keys(Acc)}}};
+learnt(Env, _, _, _) -> Env.
+
+other_keys([_, Key | Acc]) -> [Key | other_keys(Acc)];
+other_keys([]) -> [].
 
 minus(0) -> -0.0;
 minus(js_inf) -> js_neg_inf;
 minus(N) -> -N.
 
-p_made(<<R/binary>>, Bin, P, Stack, St, Seen, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
-    Id = element(?AGENT_NEXT_ID, St),
-    St1 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
-    St2 = case Cell of
+p_made(<<R/binary>>, Bin, P, In, Acc, Stack, Env, [Id | Cells], Cell) ->
+    Made = [Id + 1, Cell | Cells],
+    Env1 = case Cell of
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when Len > 64 ->
-            arc_rt_store_ffi:weighed(St1, Len);
-        _ -> St1
+            setelement(1, Env, arc_rt_store_ffi:weighed(element(1, Env), Len));
+        _ -> Env
     end,
-    p_next(R, Bin, P, Stack, St2, Seen, {?HANDLE_TAG, Id}).
+    case Id band ?MADE_MASK of
+        ?MADE_MASK ->
+            Env2 = setelement(1, Env1, stored(element(1, Env1), Made)),
+            p_next(R, Bin, P, In, Acc, Stack, Env2, [Id + 1], {?HANDLE_TAG, Id});
+        _ -> p_next(R, Bin, P, In, Acc, Stack, Env1, Made, {?HANDLE_TAG, Id})
+    end.
 
 object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).
 
@@ -544,70 +608,72 @@ array_cell(St, Items) ->
      ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)), #{}, [], Els, true}.
 
 %% the cell for an object of entries that were read some other way
-parsed_object(St, Entries) -> parsed_object(Entries, St, [], []).
+parsed_object(St, Entries) -> parsed_object(Entries, St, []).
 
-parsed_object([{Key, V} | Entries], St, Keys, Values) ->
-    parsed_object(Entries, St, [Key | Keys], [V | Values]);
-parsed_object([], St, Keys, Values) ->
+parsed_object([{Key, V} | Entries], St, Members) ->
+    parsed_object(Entries, St, [V, Key | Members]);
+parsed_object([], St, Members) ->
     Seen = ?SEEN(St),
-    case object_cell(St, Seen, Keys, Values) of
-        {Cell, St1, Seen} -> {parsed_object, Cell, St1};
-        {Cell, St1, Seen1} -> {parsed_object, Cell, seen_keys(St1, Seen1)};
+    case object_cell({St, Seen, #{}}, Members) of
+        {Cell, {St1, Seen, _}} -> {parsed_object, Cell, St1};
+        {Cell, {St1, Seen1, _}} -> {parsed_object, Cell, seen_keys(St1, Seen1)};
         miss -> repeated_key
     end.
 
-%% Keys and Values come last first. a shape is there for good, so keys get one
-%% only when they turn up a second time, as a record's do, and only while there
-%% are few enough shapes that text nobody vouches for cannot fill memory with them
-object_cell(St, Seen, Keys, Values) when length(Keys) =< ?MAX_SHAPE_SLOTS ->
-    Step = iolist_to_binary(joined(Keys, [])),
+%% Members has the values and keys in turns, the last first. a shape is there for good,
+%% so keys get one only when they turn up a second time, as a record's do, and only while
+%% there are few enough shapes that text nobody vouches for cannot fill memory with them
+object_cell(Env, Members) when length(Members) =< 2 * ?MAX_SHAPE_SLOTS ->
+    St = element(1, Env),
+    {Keys, Values} = apart(Members, [], []),
+    %% as rt/obj.literal_shape files a list of keys
+    Step = iolist_to_binary(Keys),
     case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, Step) of
-        {Shape, Offs} -> {shaped_cell(St, Shape, Offs, Values), St, Seen};
-        miss -> new_keys(erlang:crc32(Step), St, Seen, Keys, Values)
+        {Shape, Offs} -> {shaped_cell(St, Shape, Offs, Values), Env};
+        miss -> new_keys(erlang:crc32(Step), Env, Members, Values)
     end;
-object_cell(St, Seen, Keys, Values) -> dict_cell(St, Seen, Keys, Values).
+object_cell(Env, Members) -> dict_cell(Env, Members).
+
+apart([V, Key | Members], Keys, Values) -> apart(Members, [255, Key | Keys], [V | Values]);
+apart([], Keys, Values) -> {Keys, Values}.
 
 %% Seen has whether to give keys with this sum a shape. two lists with one sum
 %% only get theirs sooner
-new_keys(Sum, St, Seen, Keys, Values) ->
+new_keys(Sum, {St, Seen, Shapes} = Env, Members, Values) ->
     case Seen of
         #{Sum := true} ->
-            case new_shape(St, Keys) of
-                {Shape, Offs, St1} -> {shaped_cell(St1, Shape, Offs, Values), St1, Seen};
-                miss -> dict_cell(St, Seen#{Sum := false}, Keys, Values)
+            case new_shape(St, Members) of
+                {Shape, Offs, St1} ->
+                    {shaped_cell(St1, Shape, Offs, Values), {St1, Seen, Shapes}};
+                miss -> dict_cell({St, Seen#{Sum := false}, Shapes}, Members)
             end;
-        #{Sum := false} -> dict_cell(St, Seen, Keys, Values);
-        _ -> dict_cell(St, Seen#{Sum => true}, Keys, Values)
+        #{Sum := false} -> dict_cell(Env, Members);
+        _ -> dict_cell({St, Seen#{Sum => true}, Shapes}, Members)
     end.
 
-new_shape(St, Keys) ->
+new_shape(St, Members) ->
     case ?STORED(?STORE_NEXT_SHAPE, St) < ?SHAPES_TO_SPARE
-         andalso shape_keys(Keys, [], #{?KEY_ID(?PROTO_KEY) => nil}) of
+         andalso shape_keys(Members, [], #{?KEY_ID(?PROTO_KEY) => nil}) of
         Named when is_list(Named) -> 'arc@rt@obj':literal_shape(St, Named);
         _ -> miss
     end.
 
-%% as rt/obj.literal_shape files a list of keys
-joined([Key | Keys], Acc) -> joined(Keys, [255, Key | Acc]);
-joined([], Acc) -> Acc.
-
 %% names with ids of their own. the shape outlives the text, so it gets copies
-shape_keys([<<C, _/binary>> | _], _, _) when ?DIGIT(C) -> miss;
-shape_keys([Text | Texts], Acc, Ids) ->
+shape_keys([_, <<C, _/binary>> | _], _, _) when ?DIGIT(C) -> miss;
+shape_keys([_, Text | Members], Acc, Ids) ->
     case arc_bytecode_key_ffi:named(binary:copy(Text)) of
         K when is_map_key(?KEY_ID(K), Ids) -> miss;
-        K -> shape_keys(Texts, [K | Acc], Ids#{?KEY_ID(K) => nil})
+        K -> shape_keys(Members, [K | Acc], Ids#{?KEY_ID(K) => nil})
     end;
 shape_keys([], Acc, _) -> Acc.
 
 shaped_cell(St, Shape, Offs, Values) ->
-    {?SSHAPEDOBJECT_TAG, Shape, object_proto(St), list_to_tuple(lists:reverse(Values)), Offs}.
+    {?SSHAPEDOBJECT_TAG, Shape, object_proto(St), list_to_tuple(Values), Offs}.
 
-dict_cell(St, Seen, Keys, Values) when tuple_size(St) =:= ?AGENT_SIZE ->
-    Entries = lists:reverse(lists:zip(Keys, Values)),
-    case plain_props(Entries, element(?AGENT_PROP_SEQ, St), []) of
+dict_cell({St, Seen, Shapes}, Members) when tuple_size(St) =:= ?AGENT_SIZE ->
+    case plain_props(lists:reverse(Members), element(?AGENT_PROP_SEQ, St), []) of
         {plain_props, Props, Seq} ->
             {{?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, [], ?ELEMS_NONE, true},
-             setelement(?AGENT_PROP_SEQ, St, Seq), Seen};
+             {setelement(?AGENT_PROP_SEQ, St, Seq), Seen, Shapes}};
         props_miss -> miss
     end.

@@ -1,6 +1,6 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1, as_object_key/1,
-         cell_get/2, cell_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
+         cell_get/2, cell_new/2, cells_new/2, cell_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_offsets/0,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0,
          weighed/2]).
@@ -34,6 +34,12 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {{?HANDLE_TAG, Id}, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
         _ -> {{?HANDLE_TAG, Id}, St1}
     end.
+
+%% the agent with Cells, of which none weighs much, at the next ids
+cells_new(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE ->
+    First = element(?AGENT_NEXT_ID, St),
+    Arena = arc_rt_arena_ffi:add(First, Cells, element(?AGENT_CELLS, St)),
+    setelement(?AGENT_NEXT_ID, setelement(?AGENT_CELLS, St, Arena), First + length(Cells)).
 
 weighed(St, Elements) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_GC_AT, St,
