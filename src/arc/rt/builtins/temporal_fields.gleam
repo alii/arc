@@ -31,6 +31,7 @@ import arc/rt/types.{
   type Agent, type Handle, type JsVal, HintString, KHandle, KStr, KUndef,
   classify, mk_int, mk_object, mk_string, mk_undefined,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/int
 import gleam/option.{type Option, None, Some}
@@ -200,35 +201,16 @@ fn parse_month_code_grammar(
   case s {
     "M" <> rest -> {
       let #(ds, leap) = case string.ends_with(rest, "L") {
-        True -> #(string.drop_end(rest, 1), True)
+        True -> #(utf8.byte_slice(rest, 0, string.byte_size(rest) - 1), True)
         False -> #(rest, False)
       }
-      case two_decimal_digits(ds) {
-        Ok(n) if n >= 1 || leap ->
+      case digits.take(ds, 2) {
+        Some(#(n, "")) if n >= 1 || leap ->
           Ok(temporal_calendar.MonthCode(number: n, leap:))
-        Ok(_) | Error(Nil) -> Error(Nil)
+        Some(_) | None -> Error(Nil)
       }
     }
     _ -> Error(Nil)
-  }
-}
-
-// check for digits first because int.parse accepts signs
-fn two_decimal_digits(s: String) -> Result(Int, Nil) {
-  case string.to_graphemes(s) {
-    [a, b] ->
-      case is_ascii_digit(a) && is_ascii_digit(b) {
-        True -> int.parse(s)
-        False -> Error(Nil)
-      }
-    _ -> Error(Nil)
-  }
-}
-
-fn is_ascii_digit(g: String) -> Bool {
-  case g {
-    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" -> True
-    _ -> False
   }
 }
 

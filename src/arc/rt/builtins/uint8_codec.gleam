@@ -17,7 +17,6 @@ import gleam/bool
 import gleam/dict
 import gleam/int
 import gleam/option.{type Option, None, Some}
-import gleam/string
 
 type Base64Alphabet {
   Base64
@@ -226,7 +225,7 @@ pub fn to_base64(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
 pub fn to_hex(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let Nil = validate_uint8_array(st, this)
   let bytes = view_bytes(st, live_view(st, this))
-  #(mk_built_string(string.lowercase(bit_array.base16_encode(bytes))), st)
+  #(mk_built_string(utf8.lowercase(bit_array.base16_encode(bytes))), st)
 }
 
 pub fn set_from_base64(

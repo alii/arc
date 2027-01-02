@@ -6,6 +6,7 @@ import arc/internal/gregorian.{
 }
 import arc/internal/int_math.{floor_div, pow10}
 import arc/internal/temporal_calendar
+import arc/rt/utf8
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -281,14 +282,14 @@ pub fn format_fraction(sub_ns: Int, precision: SecondsPrecision) -> String {
         False -> "." <> trim_trailing_zeros(digits9)
       }
     SubsecondDigits(0) -> ""
-    SubsecondDigits(n) -> "." <> string.slice(digits9, 0, n)
+    SubsecondDigits(n) -> "." <> utf8.byte_slice(digits9, 0, n)
     MinutePrecision -> ""
   }
 }
 
 fn trim_trailing_zeros(s: String) -> String {
   case string.ends_with(s, "0") {
-    True -> trim_trailing_zeros(string.drop_end(s, 1))
+    True -> trim_trailing_zeros(utf8.byte_slice(s, 0, string.byte_size(s) - 1))
     False -> s
   }
 }
@@ -344,22 +345,11 @@ fn take_some_digits_loop(
   case max == 0 {
     True -> Some(#(acc, count, s))
     False ->
-      case string.pop_grapheme(s) {
-        Ok(#(c, rest)) ->
-          case digits.digit_value(c) {
-            Some(d) ->
-              take_some_digits_loop(rest, max - 1, acc * 10 + d, count + 1)
-            None ->
-              case count > 0 {
-                True -> Some(#(acc, count, s))
-                False -> None
-              }
-          }
-        Error(Nil) ->
-          case count > 0 {
-            True -> Some(#(acc, count, s))
-            False -> None
-          }
+      case digits.first_digit(s) {
+        Some(#(d, rest)) ->
+          take_some_digits_loop(rest, max - 1, acc * 10 + d, count + 1)
+        None if count > 0 -> Some(#(acc, count, s))
+        None -> None
       }
   }
 }
@@ -494,9 +484,9 @@ pub fn parse_annotations(
         "!" <> rr -> #(True, rr)
         _ -> #(False, r)
       }
-      use #(body, rest) <- option.then(split_bracket(r, ""))
-      case string.split_once(body, "=") {
-        Ok(#(key, val)) ->
+      use #(body, rest) <- option.then(split_bracket(r))
+      case utf8.split_once(body, "=") {
+        Some(#(key, val)) ->
           case is_annotation_key(key) && val != "" {
             False -> None
             True ->
@@ -517,7 +507,7 @@ pub fn parse_annotations(
                   }
               }
           }
-        Error(Nil) ->
+        None ->
           case tz, cal, is_tz_annotation(body) {
             None, None, True ->
               parse_annotations(rest, Some(body), cal, cal_critical)
@@ -529,27 +519,26 @@ pub fn parse_annotations(
   }
 }
 
-fn split_bracket(s: String, acc: String) -> Option(#(String, String)) {
-  case string.pop_grapheme(s) {
-    Ok(#("]", rest)) ->
-      case acc {
-        "" -> None
-        _ -> Some(#(acc, rest))
-      }
-    Ok(#(c, rest)) -> split_bracket(rest, acc <> c)
-    Error(Nil) -> None
+fn split_bracket(s: String) -> Option(#(String, String)) {
+  case utf8.split_once(s, "]") {
+    Some(#("", _)) | None -> None
+    Some(#(body, rest)) -> Some(#(body, rest))
   }
 }
 
 fn is_annotation_key(s: String) -> Bool {
   s != ""
-  && list.all(string.to_graphemes(s), fn(c) {
-    is_lower_alpha(c) || c == "-" || c == "_" || digits.digit_value(c) != None
+  && list.all(codes(s), fn(c) {
+    is_lower_alpha(c) || c == 0x2d || c == 0x5f || digits.is_decimal_code(c)
   })
 }
 
-fn is_lower_alpha(c: String) -> Bool {
-  string.contains("abcdefghijklmnopqrstuvwxyz", c) && c != ""
+fn codes(s: String) -> List(Int) {
+  string.to_utf_codepoints(s) |> list.map(string.utf_codepoint_to_int)
+}
+
+fn is_lower_alpha(c: Int) -> Bool {
+  c >= 0x61 && c <= 0x7a
 }
 
 pub fn is_tz_annotation(s: String) -> Bool {
@@ -557,26 +546,24 @@ pub fn is_tz_annotation(s: String) -> Bool {
     "+" <> _ | "-" <> _ -> True
     _ ->
       s != ""
-      && list.all(string.split(s, "/"), fn(part) {
-        case string.pop_grapheme(part) {
-          Error(Nil) -> False
-          Ok(#(first, rest)) ->
-            is_tz_leading_char(first)
-            && list.all(string.to_graphemes(rest), is_tz_char)
+      && list.all(utf8.pieces(s, "/"), fn(part) {
+        case codes(part) {
+          [] -> False
+          [first, ..rest] ->
+            is_tz_leading_char(first) && list.all(rest, is_tz_char)
         }
       })
   }
 }
 
-fn is_tz_leading_char(c: String) -> Bool {
-  is_lower_alpha(c)
-  || string.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c)
-  || c == "."
-  || c == "_"
+// a letter, . or _
+fn is_tz_leading_char(c: Int) -> Bool {
+  digits.is_ascii_alpha_code(c) || c == 0x2e || c == 0x5f
 }
 
-fn is_tz_char(c: String) -> Bool {
-  is_tz_leading_char(c) || digits.digit_value(c) != None || c == "-" || c == "+"
+// also a digit, - or +
+fn is_tz_char(c: Int) -> Bool {
+  is_tz_leading_char(c) || digits.is_decimal_code(c) || c == 0x2d || c == 0x2b
 }
 
 pub fn parse_iso_datetime_string(s: String) -> Option(ParsedIso) {

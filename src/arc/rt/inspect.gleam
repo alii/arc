@@ -25,6 +25,7 @@ import arc/rt/types.{
   Shared, StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj,
   WeakMapObj, WeakSetObj, WrapForValidIteratorObj, classify,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/dict
@@ -68,11 +69,11 @@ fn inspect_at_depth(
 
 fn escape_string(s: String) -> String {
   s
-  |> string.replace("\\", "\\\\")
-  |> string.replace("'", "\\'")
-  |> string.replace("\n", "\\n")
-  |> string.replace("\r", "\\r")
-  |> string.replace("\t", "\\t")
+  |> utf8.replace_literal("\\", "\\\\", all: True)
+  |> utf8.replace_literal("'", "\\'", all: True)
+  |> utf8.replace_literal("\n", "\\n", all: True)
+  |> utf8.replace_literal("\r", "\\r", all: True)
+  |> utf8.replace_literal("\t", "\\t", all: True)
 }
 
 fn inspect_object(

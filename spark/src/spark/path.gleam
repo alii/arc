@@ -1,5 +1,6 @@
 import arc/host.{HostMethod}
 import arc/rt/types.{mk_bool, mk_string}
+import arc/rt/utf8
 import gleam/list
 import gleam/string
 import spark/builtin.{type Builtin, Builtin}
@@ -80,7 +81,7 @@ fn normalize_string(
   separator: String,
 ) -> String {
   let path = case separator {
-    "\\" -> string.replace(path, "/", "\\")
+    "\\" -> utf8.replace_literal(path, "/", "\\", all: True)
     _ -> path
   }
   split.at_each(path, separator)

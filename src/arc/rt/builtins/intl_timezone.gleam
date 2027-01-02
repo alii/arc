@@ -3,6 +3,7 @@ import arc/rt/builtins/temporal_time_zone
 import arc/rt/intl_data.{type FormatTimeZone, FixedZone, HostZone, NamedZone}
 import arc/rt/temporal_data.{type TemporalZone, IanaZone, OffsetZone, UtcZone}
 import arc/rt/types.{type Agent}
+import arc/rt/utf8
 import arc/time_zone
 import gleam/int
 import gleam/option.{type Option, None, Some}
@@ -12,7 +13,7 @@ pub fn lookup(st: Agent, s: String) -> #(Option(FormatTimeZone), Agent) {
   case parse_utc_offset_minutes(s) {
     Some(minutes) -> #(Some(FixedZone(offset_zone_name(minutes), minutes)), st)
     None ->
-      case etc_gmt_zone(string.lowercase(s)) {
+      case etc_gmt_zone(utf8.lowercase(s)) {
         Some(zone) -> #(Some(zone), st)
         None -> named_zone(st, s)
       }
@@ -81,20 +82,25 @@ fn etc_gmt_fixed(
 }
 
 fn parse_utc_offset_minutes(s: String) -> Option(Int) {
-  use #(sign, rest) <- option.then(case string.pop_grapheme(s) {
-    Ok(#("+", rest)) -> Some(#(1, rest))
-    Ok(#("-", rest)) -> Some(#(-1, rest))
+  use #(sign, rest) <- option.then(case s {
+    "+" <> rest -> Some(#(1, rest))
+    "-" <> rest -> Some(#(-1, rest))
     _ -> None
   })
-  let minutes = case string.split(rest, ":") {
+  let minutes = case utf8.pieces(rest, ":") {
     [hh, mm] ->
-      case string.length(hh), int.parse(hh), string.length(mm), int.parse(mm) {
+      case
+        string.byte_size(hh),
+        int.parse(hh),
+        string.byte_size(mm),
+        int.parse(mm)
+      {
         2, Ok(h), 2, Ok(m) if h >= 0 && h <= 23 && m >= 0 && m <= 59 ->
           Some(h * 60 + m)
         _, _, _, _ -> None
       }
     [hhmm] ->
-      case string.length(hhmm), int.parse(hhmm) {
+      case string.byte_size(hhmm), int.parse(hhmm) {
         2, Ok(h) if h >= 0 && h <= 23 -> Some(h * 60)
         4, Ok(v) -> {
           let h = v / 100

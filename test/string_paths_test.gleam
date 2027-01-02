@@ -264,3 +264,8 @@ pub fn unescape_test() {
     )
     == "'Aéé|A한|😀!|😀|%|%u|%4|%4g|%A|%u12|%u004|%uG123|%+1|%u+123|%u00A|éÃ©|%41|'"
 }
+
+// an accent is a character of its own, also after the letter it belongs to
+pub fn accents_are_characters_test() {
+  assert eval_string("'i\\u0307'.toLocaleUpperCase('tr').length") == "2"
+}

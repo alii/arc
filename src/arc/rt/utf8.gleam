@@ -32,6 +32,19 @@ pub fn matches(s: String, search: String, all all: Bool) -> List(Int)
 @external(erlang, "arc_rt_utf8_ffi", "split")
 pub fn split(s: String, separator: String, limit: Int) -> List(String)
 
+// gleam/string has these too, but its graphemes load 1.2 MB of unicode tables
+
+// every piece. The separator is not empty
+@external(erlang, "arc_rt_utf8_ffi", "pieces")
+pub fn pieces(s: String, separator: String) -> List(String)
+
+// what is before the first separator and what is after it
+@external(erlang, "arc_rt_utf8_ffi", "split_once")
+pub fn split_once(s: String, separator: String) -> Option(#(String, String))
+
+@external(erlang, "arc_rt_utf8_ffi", "pop")
+pub fn pop(s: String) -> Option(#(String, String))
+
 // both count bytes, and the slice starts and ends between characters
 @external(erlang, "binary", "part")
 pub fn byte_slice(s: String, start: Int, size: Int) -> String

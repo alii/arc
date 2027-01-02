@@ -1,9 +1,8 @@
 import arc/host.{type HostMethod, HostMethod}
+import arc/rt/utf8
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
-import gleam/string
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
@@ -239,7 +238,7 @@ fn command(ctx, args, next) {
   use stdio, ctx <- texts(ctx, args, 4)
   let env =
     list.map(pairs, fn(pair) {
-      string.split_once(pair, "=") |> result.unwrap(#(pair, ""))
+      utf8.split_once(pair, "=") |> option.unwrap(#(pair, ""))
     })
   let stdio = list.map(stdio, child_stream)
   next(Command(file:, called:, args: arguments, env:, cwd:, stdio:), ctx)

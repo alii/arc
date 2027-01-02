@@ -42,12 +42,12 @@ import arc/rt/types.{
   TimeHour, TimeMicrosecond, TimeMillisecond, TimeMinute, TimeNanosecond,
   TimeSecond, classify, mk_bool, mk_int, mk_string,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 
 const all_time_getters = [
   TimeHour,
@@ -475,9 +475,9 @@ fn parse_time_with_annotations(s: String) -> Option(IsoTime) {
 
 // time string that also matches date syntax is ambiguous, reject
 fn time_string_is_ambiguous(s: String) -> Bool {
-  let base = case string.split_once(s, "[") {
-    Ok(#(b, _)) -> b
-    Error(Nil) -> s
+  let base = case utf8.split_once(s, "[") {
+    Some(#(b, _)) -> b
+    None -> s
   }
   is_year_month_like(base) || is_month_day_like(base)
 }

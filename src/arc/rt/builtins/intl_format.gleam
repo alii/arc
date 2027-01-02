@@ -208,7 +208,7 @@ pub fn format_range_combine(
       let #(y_pre, y_core, y_suf) = split_range_affixes(y_parts)
       let affix_cp =
         list.fold(list.append(x_pre, x_suf), 0, fn(acc, p: Part) {
-          acc + string.length(p.value)
+          acc + utf8.length(p.value)
         })
       case x_pre == y_pre && x_suf == y_suf && affix_cp != 1 {
         True ->
@@ -314,9 +314,9 @@ pub fn locale_key(tag: String) -> LocaleKey {
 }
 
 fn before(text: String, separator: String) -> String {
-  string.split_once(text, separator)
-  |> result.map(pair.first)
-  |> result.unwrap(text)
+  utf8.split_once(text, separator)
+  |> option.map(pair.first)
+  |> option.unwrap(text)
 }
 
 fn decimal_sep(key: LocaleKey) -> String {
@@ -858,13 +858,13 @@ fn unit_name_long(unit: String, one one: Bool) -> String {
       other -> other <> "s"
     }
   }
-  case string.split_once(unit, "-per-") {
-    Ok(#(num, den)) ->
+  case utf8.split_once(unit, "-per-") {
+    Some(#(num, den)) ->
       case one {
         True -> singular(num) <> " per " <> singular(den)
         False -> plural(num) <> " per " <> singular(den)
       }
-    Error(Nil) ->
+    None ->
       case one {
         True -> singular(unit)
         False -> plural(unit)
@@ -943,8 +943,8 @@ fn unit_name(unit: String, narrow narrow: Bool, one one: Bool) -> String {
       _, _ -> simple(u)
     }
   }
-  case string.split_once(unit, "-per-") {
-    Ok(#(num, den)) -> {
+  case utf8.split_once(unit, "-per-") {
+    Some(#(num, den)) -> {
       let den_text = case den {
         "hour" -> "h"
         "second" -> "s"
@@ -952,7 +952,7 @@ fn unit_name(unit: String, narrow narrow: Bool, one one: Bool) -> String {
       }
       counted(num) <> "/" <> den_text
     }
-    Error(Nil) -> counted(unit)
+    None -> counted(unit)
   }
 }
 
@@ -973,10 +973,10 @@ pub fn is_well_formed_unit(unit: String) -> Bool {
   case list.contains(sanctioned, unit) {
     True -> True
     False ->
-      case string.split_once(unit, "-per-") {
-        Ok(#(num, den)) ->
+      case utf8.split_once(unit, "-per-") {
+        Some(#(num, den)) ->
           list.contains(sanctioned, num) && list.contains(sanctioned, den)
-        Error(Nil) -> False
+        None -> False
       }
   }
 }
@@ -1752,7 +1752,7 @@ pub fn apply_numbering_system(
 fn translit_digits(s: String, nu: String) -> String {
   case nu {
     "hanidec" ->
-      string.to_graphemes(s)
+      utf8.explode(s)
       |> list.map(fn(c) {
         case c {
           "0" -> "〇"
@@ -1773,7 +1773,7 @@ fn translit_digits(s: String, nu: String) -> String {
       case numbering_base(nu) {
         None -> s
         Some(base) ->
-          string.to_graphemes(s)
+          utf8.explode(s)
           |> list.map(fn(c) {
             case int.parse(c) {
               Ok(d) ->

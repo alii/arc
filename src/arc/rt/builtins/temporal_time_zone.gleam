@@ -12,11 +12,11 @@ import arc/rt/temporal_data.{
 import arc/rt/types.{
   type Agent, type JsVal, KHandle, KStr, SObject, TemporalObj, classify,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import arc/time_zone
 import gleam/int
 import gleam/option.{type Option, None, Some}
-import gleam/string
 
 import arc/rt/builtins/temporal_rounding.{HalfExpand, round_to_increment}
 
@@ -40,7 +40,7 @@ pub fn parse_time_zone_identifier(
   st: Agent,
   id: String,
 ) -> #(Result(TemporalZone, TimeZoneIdError), Agent) {
-  case string.uppercase(id) == "UTC" {
+  case utf8.uppercase(id) == "UTC" {
     True -> #(Ok(UtcZone), st)
     False ->
       case parse_offset_tz_id(id) {

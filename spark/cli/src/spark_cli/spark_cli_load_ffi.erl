@@ -13,12 +13,11 @@ now() ->
 
 field(File, N) ->
     {ok, Text} = file:read_file(File),
-    lists:nth(N, string:lexemes(Text, " \n")).
+    lists:nth(N, words(Text)).
 
 number(Text) ->
-    case string:to_float(Text) of
-        {error, no_float} -> float(element(1, string:to_integer(Text)));
-        {Number, _} -> Number
+    try binary_to_float(iolist_to_binary(Text))
+    catch error:badarg -> float(element(1, string:to_integer(Text)))
     end.
 
 kilobytes(Memory, Name) ->
@@ -30,7 +29,7 @@ kilobytes(Memory, Name) ->
 %% the kernel counts these in hundredths of a second
 cpus() ->
     {ok, Stat} = file:read_file("/proc/stat"),
-    Lines = [string:lexemes(Line, " ") || <<"cpu", C, _/binary>> = Line <- lines(Stat), C =/= $\s],
+    Lines = [words(Line) || <<"cpu", C, _/binary>> = Line <- lines(Stat), C =/= $\s],
     Info = case file:read_file("/proc/cpuinfo") of
                {ok, Text} -> lines(Text);
                {error, _} -> []
@@ -40,15 +39,17 @@ cpus() ->
     [begin
          [User, Nice, Sys, Idle, _Wait, Irq] =
              [binary_to_integer(T) * 10 || T <- lists:sublist(Times, 6)],
-         {cpu, nth(N, Models, <<"unknown">>), trunc(number(nth(N, Speeds, <<"0">>))),
+         {cpu, nth(N, Models, <<"unknown">>), trunc(number(nth(N, Speeds, <<"0.0">>))),
           User, Nice, Sys, Idle, Irq}
      end || {N, [_Name | Times]} <- lists:enumerate(Lines)].
 
 lines(Text) -> binary:split(Text, <<"\n">>, [global]).
 
+words(Text) -> binary:split(Text, [<<" ">>, <<"\n">>], [global, trim_all]).
+
 values(Info, Name) ->
-    [string:trim(Value) || Line <- Info, [Key, Value] <- [binary:split(Line, <<":">>)],
-                           string:trim(Key) =:= Name].
+    [arc_rt_utf8_ffi:trim_js_ws(Value) || Line <- Info, [Key, Value] <- [binary:split(Line, <<":">>)],
+                           arc_rt_utf8_ffi:trim_js_ws(Key) =:= Name].
 
 nth(N, Items, _) when N =< length(Items) -> lists:nth(N, Items);
 nth(_, _, Default) -> Default.

@@ -164,7 +164,7 @@ machine() -> uname("-m").
 uname(Flag) ->
     case os:type() of
         {unix, _} ->
-            unicode:characters_to_binary(string:trim(os:cmd("uname " ++ Flag)));
+            arc_rt_utf8_ffi:trim_js_ws(unicode:characters_to_binary(os:cmd("uname " ++ Flag)));
         _ ->
             <<>>
     end.
