@@ -29,13 +29,22 @@ import spark/wasm/module.{
 pub fn compile(bytes: BitArray) -> Result(Compiled, String) {
   use <- bool.guard(bytes == <<>>, Error("BufferSource argument is empty"))
   {
-    use module <- result.try(decode.decode(bytes))
+    use module <- result.try(
+      decode.decode(bytes, fn(module, code, type_) {
+        lower.constant(module, code, type_) |> result.replace(Nil)
+      }),
+    )
     let declared = lower.declared(module)
     use declared <- result.try(declared)
-    use Nil <- result.try(constants(module))
     let imported =
       tuple_array.size(module.functions) - tuple_array.size(module.bodies)
-    use Nil <- result.map(functions(module, declared, imported, 0))
+    use Nil <- result.map(functions(
+      module,
+      declared,
+      imported,
+      0,
+      lower.NoHandling,
+    ))
     Compiled(module:, bytes:, declared:)
   }
   |> result.map_error(fn(problem) {
@@ -48,98 +57,22 @@ fn functions(
   declared,
   imported: Int,
   index: Int,
+  handling: lower.Handling,
 ) -> Result(Nil, Problem) {
   use <- bool.guard(index >= tuple_array.size(module.bodies), Ok(Nil))
-  case lower.function(module, declared, index) {
-    Ok(_) -> functions(module, declared, imported, index + 1)
+  case lower.function(module, declared, index, handling) {
+    Ok(#(_, handling)) ->
+      functions(module, declared, imported, index + 1, handling)
     Error(Problem(message:, offset:)) -> {
       let at = imported + index
-      let name = case
-        list.find(module.exports, fn(export) {
-          export.kind == FuncKind && export.index == at
-        })
-      {
-        Ok(export) -> ":\"" <> export.name <> "\""
-        Error(Nil) -> ""
-      }
+      let name =
+        decode.function_name(module, at)
+        |> option.map(fn(name) { ":\"" <> name <> "\"" })
+        |> option.unwrap("")
       let function = "#" <> int.to_string(at) <> name
       let message = "Compiling function " <> function <> " failed: " <> message
       Error(Problem(message:, offset:))
     }
-  }
-}
-
-fn constants(module: Module) -> Result(Nil, Problem) {
-  let globals = tuple_array.size(module.globals)
-  let imported = globals - list.length(module.global_inits)
-  let check = fn(code, type_, visible) {
-    lower.constant(module, code, type_, visible) |> result.replace(Nil)
-  }
-  let first_table =
-    tuple_array.size(module.tables) - list.length(module.table_inits)
-  let table_inits =
-    list.index_map(module.table_inits, fn(init, index) { #(init, index) })
-  use Nil <- result.try({
-    use #(init, index) <- list.try_each(table_inits)
-    case init {
-      Some(code) -> {
-        let table =
-          tuple_array.get_unchecked(first_table + index, module.tables)
-        check(code, table.element, imported)
-      }
-      None -> Ok(Nil)
-    }
-  })
-  let inits =
-    list.index_map(module.global_inits, fn(init, index) { #(init, index) })
-  use Nil <- result.try({
-    use #(init, index) <- list.try_each(inits)
-    let at = imported + index
-    check(init, tuple_array.get_unchecked(at, module.globals).value, at)
-  })
-  use Nil <- result.try({
-    use segment <- list.try_each(tuple_array.to_list(module.elements))
-    use Nil <- result.try(case segment.placement {
-      Active(index:, offset:) -> {
-        let table = tuple_array.get_unchecked(index, module.tables)
-        use <- bool.lazy_guard(
-          !module.is_subtype(segment.type_, of: table.element),
-          fn() {
-            let message =
-              "Element segment of type "
-              <> lower.type_name(Some(segment.type_))
-              <> " is not a subtype of referenced table "
-              <> int.to_string(index)
-              <> " (type "
-              <> lower.type_name(Some(table.element))
-              <> ")"
-            Error(Problem(message:, offset: offset.offset))
-          },
-        )
-        check(offset, address_type(table.limits), globals)
-      }
-      Passive | Declared -> Ok(Nil)
-    })
-    case segment.items {
-      module.Functions(_) -> Ok(Nil)
-      module.Expressions(codes) ->
-        list.try_each(codes, check(_, segment.type_, globals))
-    }
-  })
-  use segment <- list.try_each(tuple_array.to_list(module.data))
-  case segment.placement {
-    Active(index:, offset:) -> {
-      let limits = tuple_array.get_unchecked(index, module.memories)
-      check(offset, address_type(limits), globals)
-    }
-    Passive | Declared -> Ok(Nil)
-  }
-}
-
-fn address_type(limits: Limits) -> ValueType {
-  case limits.is_64 {
-    True -> module.I64
-    False -> module.I32
   }
 }
 
@@ -477,7 +410,7 @@ fn steps(module: Module) -> List(Start) {
       case segment.placement {
         Active(index: table, offset:) -> {
           let limits = tuple_array.get_unchecked(table, module.tables).limits
-          let offset = constant(offset, address_type(limits))
+          let offset = constant(offset, module.address_type(limits))
           Some(PlaceElements(index:, table:, offset:))
         }
         Declared -> Some(DropElements(index:))
@@ -490,7 +423,7 @@ fn steps(module: Module) -> List(Start) {
       case segment.placement {
         Active(index: memory, offset:) -> {
           let limits = tuple_array.get_unchecked(memory, module.memories)
-          let offset = constant(offset, address_type(limits))
+          let offset = constant(offset, module.address_type(limits))
           Some(PlaceData(index:, offset:))
         }
         Passive | Declared -> None

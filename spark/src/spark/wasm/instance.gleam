@@ -494,7 +494,8 @@ pub fn function_code(entered: Entered, index: Int) -> code.Function {
   let Compiled(module:, declared:, ..) = entered.instance.compiled.value
   let imported = tuple_array.size(entered.instance.functions)
   // it was fine when the module was made
-  let assert Ok(function) = lower.function(module, declared, index - imported)
+  let assert Ok(#(function, _)) =
+    lower.function(module, declared, index - imported, lower.NoHandling)
   function
 }
 
@@ -522,8 +523,7 @@ pub fn constant(
   code: module.Code,
   type_: ValueType,
 ) -> code.Expression {
-  let globals = tuple_array.size(module.globals)
-  let assert Ok(value) = lower.constant(module, code, type_, globals)
+  let assert Ok(value) = lower.constant(module, code, type_)
   value
 }
 

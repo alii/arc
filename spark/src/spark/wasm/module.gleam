@@ -1,7 +1,7 @@
 //// WebAssembly modules, as `spark/wasm/decode` reads them
 
 import arc/internal/tuple_array.{type TupleArray}
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 
 pub type ValueType {
   I32
@@ -90,10 +90,6 @@ pub type Data {
   Data(bytes: BitArray, placement: Placement)
 }
 
-pub type Body {
-  Body(locals: List(ValueType), code: Code)
-}
-
 pub type Module {
   Module(
     types: TupleArray(FuncType),
@@ -106,7 +102,7 @@ pub type Module {
     globals: TupleArray(GlobalType),
     tags: TupleArray(FuncType),
     /// and these leave them out
-    bodies: TupleArray(Body),
+    bodies: TupleArray(Code),
     table_inits: List(Option(Code)),
     global_inits: List(Code),
     start: Option(Int),
@@ -147,5 +143,39 @@ pub fn has_default(type_: ValueType) -> Bool {
   case type_ {
     Ref(nullable:, ..) -> nullable
     I32 | I64 | F32 | F64 -> True
+  }
+}
+
+pub fn address_type(limits: Limits) -> ValueType {
+  case limits.is_64 {
+    True -> I64
+    False -> I32
+  }
+}
+
+/// as V8 writes it. Nothing is for what code that can't be reached leaves
+pub fn type_name(type_: Option(ValueType)) -> String {
+  case type_ {
+    None -> "<bot>"
+    Some(I32) -> "i32"
+    Some(I64) -> "i64"
+    Some(F32) -> "f32"
+    Some(F64) -> "f64"
+    Some(Ref(nullable:, heap:)) ->
+      case nullable, heap {
+        True, AnyFunc -> "funcref"
+        True, AnyExtern -> "externref"
+        True, AnyExn -> "exnref"
+        True, NoFunc -> "nullfuncref"
+        True, NoExtern -> "nullexternref"
+        True, NoExn -> "nullexnref"
+        True, FuncOf(_) -> "(ref null func)"
+        False, AnyFunc | False, FuncOf(_) -> "(ref func)"
+        False, AnyExtern -> "(ref extern)"
+        False, AnyExn -> "(ref exn)"
+        False, NoFunc -> "(ref nofunc)"
+        False, NoExtern -> "(ref noextern)"
+        False, NoExn -> "(ref noexn)"
+      }
   }
 }

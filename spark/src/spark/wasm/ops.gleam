@@ -1,7 +1,10 @@
 //// the instructions of WebAssembly that work on numbers, and what goes in and out
 //// of them
 
+import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
 import spark/wasm/module.{type ValueType, F32, F64, I32, I64}
 
 /// named as in the standard. `spark_wasm_numbers_ffi` and `spark_wasm_code_ffi`
@@ -336,4 +339,57 @@ pub fn saturating(code: Int) -> Option(Shape) {
     7 -> Some(Unary(I64TruncSatU, F64, I64))
     _ -> None
   }
+}
+
+// the names of the instructions that are a byte
+const names = "unreachable nop block loop if else try catch throw rethrow throw_ref end "
+  <> "br br_if br_table return call call_indirect return_call "
+  <> "return_call_indirect call_ref return_call_ref nop_for_testing unknown "
+  <> "delegate catch_all drop select select unknown unknown try_table "
+  <> "local.get local.set local.tee global.get global.set table.get table.set "
+  <> "unknown i32.load i64.load f32.load f64.load i32.load8_s i32.load8_u "
+  <> "i32.load16_s i32.load16_u i64.load8_s i64.load8_u i64.load16_s "
+  <> "i64.load16_u i64.load32_s i64.load32_u i32.store i64.store f32.store "
+  <> "f64.store i32.store8 i32.store16 i64.store8 i64.store16 i64.store32 "
+  <> "memory.size memory.grow i32.const i64.const f32.const f64.const i32.eqz "
+  <> "i32.eq i32.ne i32.lt_s i32.lt_u i32.gt_s i32.gt_u i32.le_s i32.le_u "
+  <> "i32.ge_s i32.ge_u i64.eqz i64.eq i64.ne i64.lt_s i64.lt_u i64.gt_s "
+  <> "i64.gt_u i64.le_s i64.le_u i64.ge_s i64.ge_u f32.eq f32.ne f32.lt f32.gt "
+  <> "f32.le f32.ge f64.eq f64.ne f64.lt f64.gt f64.le f64.ge i32.clz i32.ctz "
+  <> "i32.popcnt i32.add i32.sub i32.mul i32.div_s i32.div_u i32.rem_s "
+  <> "i32.rem_u i32.and i32.or i32.xor i32.shl i32.shr_s i32.shr_u i32.rotl "
+  <> "i32.rotr i64.clz i64.ctz i64.popcnt i64.add i64.sub i64.mul i64.div_s "
+  <> "i64.div_u i64.rem_s i64.rem_u i64.and i64.or i64.xor i64.shl i64.shr_s "
+  <> "i64.shr_u i64.rotl i64.rotr f32.abs f32.neg f32.ceil f32.floor f32.trunc "
+  <> "f32.nearest f32.sqrt f32.add f32.sub f32.mul f32.div f32.min f32.max "
+  <> "f32.copysign f64.abs f64.neg f64.ceil f64.floor f64.trunc f64.nearest "
+  <> "f64.sqrt f64.add f64.sub f64.mul f64.div f64.min f64.max f64.copysign "
+  <> "i32.wrap_i64 i32.trunc_f32_s i32.trunc_f32_u i32.trunc_f64_s "
+  <> "i32.trunc_f64_u i64.extend_i32_s i64.extend_i32_u i64.trunc_f32_s "
+  <> "i64.trunc_f32_u i64.trunc_f64_s i64.trunc_f64_u f32.convert_i32_s "
+  <> "f32.convert_i32_u f32.convert_i64_s f32.convert_i64_u f32.demote_f64 "
+  <> "f64.convert_i32_s f64.convert_i32_u f64.convert_i64_s f64.convert_i64_u "
+  <> "f64.promote_f32 i32.reinterpret_f32 i64.reinterpret_f64 "
+  <> "f32.reinterpret_i32 f64.reinterpret_i64 i32.extend8_s i32.extend16_s "
+  <> "i64.extend8_s i64.extend16_s i64.extend32_s unknown unknown unknown "
+  <> "unknown unknown unknown unknown unknown unknown unknown unknown ref.null "
+  <> "ref.is_null ref.func ref.eq ref.as_non_null br_on_null br_on_non_null"
+
+// and of those after 0xfc
+const more_names = "i32.trunc_sat_f32_s i32.trunc_sat_f32_u i32.trunc_sat_f64_s "
+  <> "i32.trunc_sat_f64_u i64.trunc_sat_f32_s i64.trunc_sat_f32_u "
+  <> "i64.trunc_sat_f64_s i64.trunc_sat_f64_u memory.init data.drop "
+  <> "memory.copy memory.fill table.init elem.drop table.copy table.grow "
+  <> "table.size table.fill"
+
+/// for messages. What has two bytes is 0xfc00 and up
+pub fn name(code: Int) -> String {
+  let #(names, at) = case code >= 0xfc00 {
+    True -> #(more_names, code - 0xfc00)
+    False -> #(names, code)
+  }
+  string.split(names, " ")
+  |> list.drop(at)
+  |> list.first
+  |> result.unwrap("unknown")
 }
