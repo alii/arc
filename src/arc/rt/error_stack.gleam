@@ -40,15 +40,27 @@ pub fn capture_below(
   message: JsVal,
   function: #(String, Int),
 ) -> ErrorStack {
+  let limit = limit(st)
   let is_other = fn(frame) {
     case frame {
       FrameInfo(name:, unit_id:, ..) -> #(name, unit_id) != function
       Unlisted(..) -> True
     }
   }
-  case list.drop_while(innermost(st.frames, every_frame), is_other) {
-    [] | [_] -> capture(st, name, message)
-    [_, ..below] -> Stack(name:, message:, frames: list.take(below, limit(st)))
+  let below = fn(frames) {
+    list.drop_while(frames, is_other) |> list.drop(1) |> list.take(limit)
+  }
+  // the call is among the innermost few, as a rule
+  let few = limit + 4
+  let near = innermost(st.frames, few)
+  let frames = below(near)
+  let frames = case list.length(frames) < limit && list.length(near) == few {
+    True -> below(innermost(st.frames, every_frame))
+    False -> frames
+  }
+  case frames {
+    [] -> capture(st, name, message)
+    _ -> Stack(name:, message:, frames:)
   }
 }
 

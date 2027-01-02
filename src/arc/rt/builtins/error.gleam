@@ -159,7 +159,7 @@ fn call_error_ctor(
   let #(proto, st) = proto_from_new_target(st, new_target, fallback_proto)
   // tostring(message) runs before reading cause
   let #(message, st) = message_string(st, message)
-  let #(h, st) = alloc_error(st, proto, message, options)
+  let #(h, st) = alloc_error(st, proto, message, options, new_target)
   #(mk_object(h), st)
 }
 
@@ -183,7 +183,7 @@ fn aggregate_error_ctor(
   let #(errors, message, options) = helpers.three_args_or_undefined(args)
   let #(proto, st) = proto_from_new_target(st, new_target, fallback_proto)
   let #(message, st) = message_string(st, message)
-  let #(h, st) = alloc_error(st, proto, message, options)
+  let #(h, st) = alloc_error(st, proto, message, options, new_target)
   let #(rec, st) = iter_protocol.get_iterator_sync(st, errors)
   let #(collected, st) = iter_protocol.iterator_to_list(st, rec)
   let #(arr_h, st) = common.alloc_array(st, collected, st.realm.array.prototype)
@@ -201,7 +201,7 @@ fn suppressed_error_ctor(
   let #(err, suppressed, message) = helpers.three_args_or_undefined(args)
   let #(proto, st) = proto_from_new_target(st, new_target, fallback_proto)
   let #(message, st) = message_string(st, message)
-  alloc_suppressed(st, proto, message, err, suppressed)
+  alloc_suppressed(st, proto, message, err, suppressed, new_target)
 }
 
 fn alloc_suppressed(
@@ -210,6 +210,7 @@ fn alloc_suppressed(
   message: JsVal,
   err: JsVal,
   suppressed: JsVal,
+  new_target: JsVal,
 ) -> #(JsVal, Agent) {
   let #(message_props, st) = message_properties(st, message)
   let #(err_prop, st) = rt_store.builtin_property(st, err)
@@ -218,7 +219,7 @@ fn alloc_suppressed(
     message_props
     |> prop_map.insert(named("error"), err_prop)
     |> prop_map.insert(named("suppressed"), sup_prop)
-  let stack = error_stack.capture(st, "SuppressedError", message)
+  let stack = capture_from(st, "SuppressedError", message, new_target)
   let #(h, st) = common.alloc_error_object(st, proto, props, stack)
   #(mk_object(h), st)
 }
@@ -247,6 +248,7 @@ pub fn make_suppressed(
     mk_undefined(),
     err,
     suppressed,
+    mk_undefined(),
   )
 }
 
@@ -295,9 +297,11 @@ fn alloc_error(
   proto: Handle,
   message: JsVal,
   options: JsVal,
+  new_target: JsVal,
 ) -> #(Handle, Agent) {
   let #(props, st) = message_properties(st, message)
-  let stack = error_stack.capture(st, error_name(st, Some(proto), 100), message)
+  let name = error_name(st, Some(proto), 100)
+  let stack = capture_from(st, name, message, new_target)
   let #(h, st) = common.alloc_error_object(st, proto, props, stack)
   install_error_cause(st, h, options)
 }
@@ -373,10 +377,7 @@ fn attach_stack(st: Agent, h: Handle, above: JsVal) -> Agent {
         Some(#(_, message)) -> message
         None -> mk_undefined()
       }
-      let stack = case bytecode_function(st, above) {
-        Some(function) -> error_stack.capture_below(st, name, message, function)
-        None -> error_stack.capture(st, name, message)
-      }
+      let stack = capture_from(st, name, message, above)
       case kind {
         ErrorObj(..) -> {
           let props = prop_map.delete(props, names.stack)
@@ -401,6 +402,20 @@ fn with_property(cell: Cell, key: PropertyKey, property: Property) -> Cell {
     SObject(props:, ..) ->
       SObject(..cell, props: prop_map.insert(props, key, property))
     _ -> cell
+  }
+}
+
+// the calls below that of the function `above`. An error of a class is made in
+// the class's constructor, which its stack leaves out that way
+fn capture_from(
+  st: Agent,
+  name: String,
+  message: JsVal,
+  above: JsVal,
+) -> ErrorStack {
+  case bytecode_function(st, above) {
+    Some(function) -> error_stack.capture_below(st, name, message, function)
+    None -> error_stack.capture(st, name, message)
   }
 }
 

@@ -214,6 +214,36 @@ pub fn capture_stack_trace_leaves_out_a_function_test() {
     == "Error: a|    at user (script:2)"
 }
 
+pub fn an_errors_own_constructors_are_left_out_test() {
+  let first_two = fn(source) {
+    eval_string("class A extends Error { constructor(m) { super(m); } }
+       class B extends A { constructor(m) { super(m); this.own = 1; } }
+       class C extends B {}
+       class Many extends AggregateError { constructor(m) { super([], m); } }
+       function user(make) { const e = make(); return [e.stack, 1]; }
+       user(" <> source <> ")[0].split('\\n').slice(0, 3).join('|')")
+  }
+  let called_by_user = "Error: a|    at script:6|    at user (script:5)"
+  assert first_two("() => { const e = new A('a'); return e; }")
+    == called_by_user
+  assert first_two("() => { const e = new C('a'); return e; }")
+    == called_by_user
+  assert first_two("() => { const e = new Many('a'); return e; }")
+    == "AggregateError: a|    at script:6|    at user (script:5)"
+  // the constructor of a class that makes another class's error is shown
+  assert first_two(
+      "() => { class T { constructor() { this.e = new B('a'); } } return new T().e; }",
+    )
+    == "Error: a|    at T (script:6)|    at script:6"
+  // also where much was called between it and the error
+  assert eval_string(
+      "function up(n, f) { if (n) up(n - 1, f); else f(); return 1; }
+       class A extends Error { constructor() { up(30, () => { super('b'); }); } }
+       (function user() { const e = new A(); return [e.stack, 1]; })()[0].split('\\n').slice(0, 2).join('|')",
+    )
+    == "Error: b|    at user (script:3)"
+}
+
 pub fn an_embedder_may_write_the_stack_test() {
   let st = rt_builtins.new_agent(rt_helpers.quiet_hooks())
   // calls what the program left as `write` in the error's own realm
