@@ -25,6 +25,7 @@ pub type PatternError {
   InvalidClassSetOperation(pos: Int)
   InvalidClassCharacter(pos: Int)
   ReservedDoublePunctuator(pos: Int)
+  NegatedClassOfStrings(pos: Int)
   UnterminatedGroupName(pos: Int)
   EmptyGroupName(pos: Int)
   InvalidGroupName(pos: Int)
@@ -81,6 +82,8 @@ pub fn pattern_error_message(e: PatternError) -> String {
       "Invalid regular expression: invalid character in character class"
     ReservedDoublePunctuator(_) ->
       "Invalid regular expression: reserved double punctuator in character class"
+    NegatedClassOfStrings(_) ->
+      "Invalid regular expression: negated character class may contain strings"
     UnterminatedGroupName(_) ->
       "Invalid regular expression: unterminated group name"
     EmptyGroupName(_) -> "Invalid regular expression: empty group name"
