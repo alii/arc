@@ -1053,12 +1053,12 @@ fn collect_above(
     use #(acc, weak), id <- list.fold(older, #(roots, weak))
     case arena.get_option(id, cells), arena.get_option(id, before) {
       Some(cell), Some(before) if full -> #(
-        diff_cells(without_weak_values(before), without_weak_values(cell), acc),
+        diff_cells(without_weak(before), without_weak(cell), acc),
         weak,
       )
       Some(cell), Some(before) -> #(diff_cells(before, cell, acc), weak)
       Some(cell), None if full -> #(
-        cell_refs(without_weak_values(cell), acc),
+        cell_refs(without_weak(cell), acc),
         case is_weak_cell(cell) {
           True -> [id, ..weak]
           False -> weak
@@ -1146,11 +1146,22 @@ pub fn is_weak_cell(cell: Cell) -> Bool {
   }
 }
 
-// called by name from arc_rt_gc_ffi
-pub fn without_weak_values(cell: Cell) -> Cell {
+/// what a cell keeps alive by itself. Called by name from arc_rt_gc_ffi
+pub fn without_weak(cell: Cell) -> Cell {
   case cell {
     SObject(kind: WeakMapObj(..), ..) ->
       SObject(..cell, kind: WeakMapObj(entries: dict.new()))
+    SObject(kind: WeakSetObj(..), ..) ->
+      SObject(..cell, kind: WeakSetObj(entries: dict.new()))
+    SObject(kind: WeakRefObj(..), ..) ->
+      SObject(..cell, kind: WeakRefObj(target: None))
+    SObject(kind: FinalizationRegistryObj(callback:, registrations:), ..) -> {
+      let registrations = {
+        use r <- list.map(registrations)
+        Registration(..r, target: types.mk_undefined(), unregister_token: None)
+      }
+      SObject(..cell, kind: FinalizationRegistryObj(callback:, registrations:))
+    }
     _ -> cell
   }
 }

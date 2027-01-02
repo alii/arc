@@ -244,7 +244,7 @@ visit_other(Id, Cell, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         false -> {Cell, Weak};
         true ->
             case Weak of
-                {by_key, Ids} -> {'arc@rt@gc':without_weak_values(Cell), {by_key, [Id | Ids]}};
+                {by_key, Ids} -> {'arc@rt@gc':without_weak(Cell), {by_key, [Id | Ids]}};
                 Ids -> {Cell, [Id | Ids]}
             end
     end,
