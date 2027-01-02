@@ -66,11 +66,11 @@ pub fn typed_array_reads_have_the_right_values_test() {
   function first(a) { var i = 0; return a[i]; }
   function last(a) { var i = a.length - 1; return a[i]; }
   [Uint8Array, Int8Array, Uint8ClampedArray, Uint16Array, Int16Array, Uint32Array, Int32Array,
-   Float32Array, Float64Array, BigInt64Array, BigUint64Array].forEach(function (T) {
+   Float16Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array].forEach(function (T) {
     var a = new T(buf); out.push(String(first(a)) + '/' + String(last(a)));
   });
   out.join()
   ",
     )
-    == "'255/63,-1/63,255/63,511/16368,511/16368,8389119/1072693248,8389119/1072693248,1.1755659571738145e-38/1.875,1.0000000018627586/1.0000000018627586,4607182418808406527/4607182418808406527,4607182418808406527/4607182418808406527'"
+    == "'255/63,-1/63,255/63,511/16368,511/16368,8389119/1072693248,8389119/1072693248,0.00003045797348022461/1.984375,1.1755659571738145e-38/1.875,1.0000000018627586/1.0000000018627586,4607182418808406527/4607182418808406527,4607182418808406527/4607182418808406527'"
 }

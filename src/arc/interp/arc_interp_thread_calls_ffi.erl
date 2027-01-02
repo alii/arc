@@ -244,6 +244,17 @@ callee(#bytecode_fn{template = #func_template{code = ?CODE(Takes, Entry, Start, 
     {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
 callee(_) -> none.
 
+%% a call that gives {value, agent} without running code or throwing, or is not_plain
+-define(PLAINLY(Call),
+        case Call of
+            {V, #agent{next_id = Id, gc_at = Due} = A1}
+              when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
+                ?GO(?NEXT, V, St,
+                    ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+            {V, A1} -> ?GO(?NEXT, V, St, A1);
+            not_plain -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+        end).
+
 %% §20.2.3.3 function.prototype.call
 call_native(_, St, ?ENV, Site, Args, This, {function_n, function_call}) ->
     case Args of
@@ -376,11 +387,25 @@ call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         Has -> ?GO(?NEXT, Has, St)
     end;
+call_native(Fn, St, ?ENV, Site, [S], This, {json_n, {json_parse, Realm}})
+  when ?IS_STR(S), Realm =:= element(?REALM_ID, A#agent.realm) ->
+    parse_json(Fn, St, ?ENV, Site, S, This);
+call_native(Fn, St, ?ENV, Site, Args, This, Token)
+  when Token =:= ?TOKEN_DATE_VALUE_OF; Token =:= ?TOKEN_DATE_GET_TIME;
+       Token =:= ?TOKEN_OBJECT_TO_STRING; Token =:= ?TOKEN_ERROR_TO_STRING ->
+    case arc_rt_to_primitive_ffi:method(A, This, Token) of
+        miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
+        V -> ?GO(?NEXT, V, St)
+    end;
 call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token)
   when Group =:= map_n; Group =:= set_n; Group =:= weak_n;
+       Group =:= date_n, Which =/= date_now, Args =:= [];
        Which =:= array_prototype_includes; Which =:= array_prototype_index_of;
        Which =:= array_is_array; Which =:= typed_array_get_length ->
     call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+call_native(Fn, St, ?ENV, Site, Args, This, {Group, _} = Token)
+  when Group =:= typed_array_n; Group =:= data_view_n; Group =:= array_buffer_n ->
+    ?PLAINLY(arc_rt_typed_calls_ffi:method(A, Token, This, Args));
 call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
@@ -429,6 +454,19 @@ call_plain(Fn, St, ?ENV, Site, Args, This, Token) ->
 dispatch(Fn, St, ?ENV, Site, Args, This, Token) ->
     ?NATIVELY(A1, 'arc@rt@builtins':dispatch_native(A1, Token, This, Args),
               call_general(Fn, St, ?ENV, Site, Args, This)).
+
+%% §25.5.1 with no reviver. only text with an error in it needs the preparation
+parse_json(Fn, St, ?ENV, Site, S, This) ->
+    Text = arc_rt_js_string_ffi:text(S),
+    case arc_rt_json_ffi:plain_parse(A, Text) of
+        {parsed, V, #agent{next_id = Id, gc_at = Due} = A1}
+          when Id >= Due, Id - F#frame.began >= ?NESTED_ROOM ->
+            ?GO(?NEXT, V, St, ?CORE:collected([V | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+        {parsed, V, A1} -> ?GO(?NEXT, V, St, A1);
+        parse_miss ->
+            ?NATIVELY(A1, 'arc@rt@builtins@json':parse_unusual(A1, Text),
+                      call_general(Fn, St, ?ENV, Site, [S], This))
+    end.
 
 %% a loop that only calls has no safepoint, and neither has every callee
 call_general(Fn, St, ?ENV, Site, Args, This)

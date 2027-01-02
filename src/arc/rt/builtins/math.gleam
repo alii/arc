@@ -8,11 +8,11 @@ import arc/rt/types.{
   type Agent, type Handle, type IteratorRecord, type JsNum, type JsVal,
   type MathNative, JFloat, JInt, JNan, JNegInf, JPosInf, KNum, MathAbs, MathAcos,
   MathAcosh, MathAsin, MathAsinh, MathAtan, MathAtan2, MathAtanh, MathCbrt,
-  MathCeil, MathClz32, MathCos, MathCosh, MathExp, MathExpm1, MathFloor,
-  MathFround, MathHypot, MathImul, MathLog, MathLog10, MathLog1p, MathLog2,
-  MathMax, MathMin, MathN, MathPow, MathRandom, MathRound, MathSign, MathSin,
-  MathSinh, MathSqrt, MathSumPrecise, MathTan, MathTanh, MathTrunc, classify,
-  mk_number,
+  MathCeil, MathClz32, MathCos, MathCosh, MathExp, MathExpm1, MathF16round,
+  MathFloor, MathFround, MathHypot, MathImul, MathLog, MathLog10, MathLog1p,
+  MathLog2, MathMax, MathMin, MathN, MathPow, MathRandom, MathRound, MathSign,
+  MathSin, MathSinh, MathSqrt, MathSumPrecise, MathTan, MathTanh, MathTrunc,
+  classify, mk_number,
 }
 import arc/rt/val as rt_val
 import gleam/float
@@ -73,6 +73,7 @@ pub fn init(
       #("cbrt", MathN(MathCbrt), 1),
       #("hypot", MathN(MathHypot), 2),
       #("fround", MathN(MathFround), 1),
+      #("f16round", MathN(MathF16round), 1),
       #("clz32", MathN(MathClz32), 1),
       #("imul", MathN(MathImul), 2),
       #("expm1", MathN(MathExpm1), 1),
@@ -142,6 +143,7 @@ fn dispatch_general(
     MathCbrt -> math_cbrt(st, args)
     MathHypot -> math_hypot(st, args)
     MathFround -> math_fround(st, args)
+    MathF16round -> math_f16round(st, args)
     MathClz32 -> math_clz32(st, args)
     MathImul -> math_imul(st, args)
     MathExpm1 -> math_expm1(st, args)
@@ -428,6 +430,11 @@ fn math_fround(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     JInt(_) | JFloat(_) -> to_float32(finite_to_float(x))
     other -> other
   }
+}
+
+fn math_f16round(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
+  use x <- math_unary(st, args)
+  typed_array_bytes.decode_f16_bits(typed_array_bytes.f16_bits(x))
 }
 
 fn math_sinh(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {

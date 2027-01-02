@@ -286,6 +286,13 @@ const constantsFor = {
 const constants = constantsFor[given.platform];
 // node's can't be changed, other than the objects they're in
 Object.freeze(constants.signals);
+for (const object of [constants, ...Object.values(constants)]) {
+  for (const name in object) {
+    if (typeof object[name] === "number") {
+      Object.defineProperty(object, name, { writable: false, configurable: false });
+    }
+  }
+}
 
 // node lets these be used where a string is wanted: `${os.platform}`
 function reader(read) {
