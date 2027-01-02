@@ -502,6 +502,8 @@ collect(Port, Out, Then) ->
     end.
 
 %% follows every symlink, one path part at a time
+realpath(<<>>) ->
+    failure(enoent);
 realpath(Path) ->
     follow(filename:split(filename:absname(Path)), [], 0).
 
