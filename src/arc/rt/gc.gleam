@@ -492,14 +492,27 @@ pub fn is_wanted(st: Agent) -> Bool {
   is_due(st) || st.store.meta.minors_since_major >= always_major
 }
 
-/// a gc at the next point where one can run, and a full one before the next turn
+/// a gc at the next point where one can run, and a full one before the next turn, which
+/// gives the memory back too
 pub fn collect_soon(st: Agent) -> Agent {
   let store = st.store
-  let meta = types.StoreMeta(..store.meta, minors_since_major: always_major)
+  let meta =
+    types.StoreMeta(
+      ..store.meta,
+      minors_since_major: store.meta.run_major_minors + always_major,
+    )
   Agent(..st, gc_at: 0, store: Store(..store, meta:))
 }
 
 const always_major = 1_000_000_000
+
+// whether `collect_soon` was called since the last major gc, and if so the process's
+// own one comes after this
+fn free_if_asked(minors: Int) -> Bool {
+  use <- bool.guard(minors < always_major, False)
+  rt_store.free_after()
+  True
+}
 
 /// how many cells may be made between collections
 pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
@@ -589,11 +602,14 @@ pub fn collect_in_run(
 ) -> Agent {
   case began < 0 {
     True -> collect_some(st, extra_roots)
-    False ->
-      case is_run_major_wanted(st.store.meta, began) {
+    False -> {
+      let meta = st.store.meta
+      let asked = free_if_asked(meta.minors_since_major - meta.run_major_minors)
+      case asked || is_run_major_wanted(meta, began) {
         True -> collect_run(st, extra_roots, began)
         False -> collect_run_minor(st, extra_roots, began)
       }
+    }
   }
 }
 
@@ -705,6 +721,7 @@ pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
   let meta = st.store.meta
   let due =
     rt_store.binaries_piled_up()
+    || free_if_asked(meta.minors_since_major)
     || is_major_due(meta, meta.major_live, meta.minors_since_major)
   case meta.young_start > 0 && !due {
     True -> collect_minor(st, extra_roots, meta.young_start)
