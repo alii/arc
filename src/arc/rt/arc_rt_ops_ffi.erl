@@ -50,7 +50,7 @@ add(A, B) when ?IS_NUM(A), ?IS_NUM(B) ->
     end;
 add(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
 add(A, B) when is_binary(A), ?IS_INT(B) ->
-    Digits = integer_to_binary(B),
+    Digits = ?DIGITS(B),
     ?JOINED(A, Digits);
 add(A, B) when ?IS_STR(A) ->
     case str_of(B) of

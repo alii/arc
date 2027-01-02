@@ -87,7 +87,7 @@ new(St, Kind, Fn, [Of | More]) when Of =< ?QUICK_ZEROS, ?IS_INT(Of), Of >= 0; ?I
                 {?ARRAYBUFFEROBJ_TAG, Storage} -> over(St, Kind, Pair, Of, Storage, More);
                 {?TYPEDARRAYOBJ_TAG, _, _, _, _} ->
                     case source(St, Of, Kind) of
-                        {?SOME, Bytes} when byte_size(Bytes) =< ?QUICK_BYTES ->
+                        {?SOME, Bytes} when is_binary(Bytes), byte_size(Bytes) =< ?QUICK_BYTES ->
                             holding(St, Realm, Kind, Pair, Bytes);
                         _ -> not_plain
                     end;
@@ -144,7 +144,7 @@ kind(Cells, Id) ->
     end.
 
 %% the bytes of a buffer, or miss where it is shared, immutable or detached
-total({bytes, Bin, _}) -> byte_size(Bin);
+total({bytes, Bin, _}) when is_binary(Bin) -> byte_size(Bin);
 total(Storage) when element(1, Storage) =:= chunked -> element(3, Storage);
 total(_) -> miss.
 
@@ -210,7 +210,7 @@ typed(typed_array_prototype_set, St, View, _, [Id | More]) when ?IS_HANDLE(Id) -
     #view{buffer = Buffer, storage = Storage, kind = Kind, size = Size, offset = Offset,
           len = Len} = View,
     case ?IS_INT(Start) andalso Start >= 0 andalso source(St, Id, Kind) of
-        {?SOME, Bytes} when Start * Size + byte_size(Bytes) =< Len * Size ->
+        {?SOME, Bytes} when is_binary(Bytes), Start * Size + byte_size(Bytes) =< Len * Size ->
             {undefined, written(St, Buffer, Storage, Offset + Start * Size, Bytes)};
         _ -> not_plain
     end;

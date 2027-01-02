@@ -564,6 +564,8 @@ items(What, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) ->
         true when Props =:= #{} ->
             case Elems of
                 {?ELEMS_DENSE, Items} -> in_slots(arc_tree_array_ffi:to_list(Items), 0, What);
+                {?ELEMS_SHIFTED, Off, Items} ->
+                    in_slots(arc_tree_array_ffi:list_from(Off, Items), 0, What);
                 _ -> [item(What, I, V) || {I, V} <- arc_rt_elements_ffi:numbered(Elems)]
             end;
         true when map_size(Props) >= ?LARGE_DICTIONARY ->
@@ -763,11 +765,12 @@ named_first({?KEY_NAMED, _, Text}, Names) -> [arc_rt_js_string_ffi:from_text(Tex
 named_first(_, Names) -> Names.
 
 %% §14.7.5.9 key list when the whole chain is plain named data
-for_in(St, Obj) when ?IS_HANDLE(Obj) ->
+for_in(St0, Obj) when ?IS_HANDLE(Obj) ->
+    St = knowing_unlisted(St0),
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
-            case lists_nothing(Cells, ?SHAPED_PROTO(Cell), ?MAX_PROTO_HOPS) of
+            case lists_nothing(St, Cells, ?SHAPED_PROTO(Cell)) of
                 true ->
                     {Names, St1} = names(St, Cell),
                     {plain_keys, tuple_to_list(Names), St1};
@@ -781,17 +784,25 @@ for_in(_, _) -> miss.
 %% what a loop over Obj has yet to go to, with Obj and what tells that it still has all of
 %% it: [Who | Keys], or [Who | I] when the rest is the elements from I on, whose keys
 %% are made on the way. So are the keys that stand in Keys as an integer, a PLACE
-loop(St, Obj) ->
+loop(St0, Obj) ->
+    St = knowing_unlisted(St0),
     Cells = element(?AGENT_CELLS, St),
     case ?IS_HANDLE(Obj) andalso arc_rt_arena_ffi:get(Obj, Cells) of
         {?SARRAY_TAG, Items, Proto} ->
-            case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS)
+            case lists_nothing(St, Cells, Proto)
                  andalso arc_tree_array_ffi:is_whole(Items) of
                 true -> {[{for_in, Obj, ?ITEM_COUNT(Items)} | 0], St};
                 false -> loop_over(Obj, for_in(St, Obj))
             end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Items}, _}
+          when Props =:= #{} ->
+            case lists_nothing(St, Cells, Proto)
+                 andalso arc_tree_array_ffi:range_list(Items, Off, Len) =/= ?NONE of
+                true -> {[{for_in, Obj, Len} | 0], St};
+                false -> loop_over(Obj, for_in(St, Obj))
+            end;
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
-            case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS) andalso places(Props, Elems) of
+            case lists_nothing(St, Cells, Proto) andalso places(Props, Elems) of
                 false -> loop_over(Obj, for_in(St, Obj));
                 Places -> {[{for_in, Obj, none} | Places], St}
             end;
@@ -847,11 +858,16 @@ places([], Most, Found) -> in_order(Found, Most).
 loop_over(Obj, {plain_keys, Keys, St}) -> {listed(St, Obj, Keys), St};
 loop_over(_, miss) -> miss.
 
-%% an object that still has the shape it had at the start has all the keys
+%% an object that still has the shape it had at the start has all the keys, when none of
+%% them is a prototype's
 listed(St, Obj, Keys) ->
-    Shape = case ?IS_HANDLE(Obj)
-                 andalso arc_rt_arena_ffi:get(Obj, element(?AGENT_CELLS, St)) of
-        Cell when ?IS_SHAPED(Cell) -> ?SHAPE_ID(Cell);
+    Cells = element(?AGENT_CELLS, St),
+    Shape = case ?IS_HANDLE(Obj) andalso arc_rt_arena_ffi:get(Obj, Cells) of
+        Cell when ?IS_SHAPED(Cell) ->
+            case lists_nothing(St, Cells, ?SHAPED_PROTO(Cell)) of
+                true -> ?SHAPE_ID(Cell);
+                false -> none
+            end;
         _ -> none
     end,
     [{for_in, Obj, Shape} | Keys].
@@ -889,6 +905,8 @@ next_listed(Cells, [{_, Obj, Size} = Who | I]) when is_integer(I), I < Size ->
     Cell = arc_rt_arena_ffi:get(Obj, Cells),
     Has = case Cell of
         {?SARRAY_TAG, Items, _} -> arc_tree_array_ffi:get_or_hole(I, Items) =/= ?ELEMS_HOLE;
+        {?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, Off, Items}, _} ->
+            arc_tree_array_ffi:get_or_hole(Off + I, Items) =/= ?ELEMS_HOLE;
         _ -> false
     end orelse may_have(Cells, Cell, {?KEY_INDEX, I}, ?MAX_PROTO_HOPS),
     case Has of
@@ -933,16 +951,48 @@ has_element(Els, {?KEY_INDEX, I}) -> ?ELEM_AT(Els, I) =/= ?ELEMS_HOLE;
 has_element(_, _) -> false.
 
 %% whether a chain has no property that a loop could come by, which is most often so
-lists_nothing(_, ?NONE, _) -> true;
-lists_nothing(Cells, {?SOME, Id}, Fuel) when Fuel > 0 ->
+lists_nothing(St, Cells, Chain) ->
+    lists_nothing(Cells, Chain, element(?CALLEES_UNLISTED, ?STORED(?STORE_CALLEES, St)),
+                  ?MAX_PROTO_HOPS).
+
+lists_nothing(_, ?NONE, _, _) -> true;
+lists_nothing(_, {?SOME, Object}, {_, Object}, _) -> true;
+lists_nothing(Cells, {?SOME, Array}, {Array, _}, _) ->
+    element(?SOBJECT_ELEMENTS, arc_rt_arena_ffi:get(Array, Cells)) =:= ?ELEMS_NONE;
+lists_nothing(Cells, {?SOME, Id}, Unlisted, Fuel) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {Held, Proto} when is_tuple(Held) -> lists_nothing(Cells, Proto, Fuel - 1);
+        {Held, Proto} when is_tuple(Held) -> lists_nothing(Cells, Proto, Unlisted, Fuel - 1);
         {?SOBJECT_TAG, Kind, Proto, Props, ?ELEMS_NONE, _}
           when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
-            all_hidden(maps:values(Props)) andalso lists_nothing(Cells, Proto, Fuel - 1);
+            all_hidden(maps:values(Props)) andalso lists_nothing(Cells, Proto, Unlisted, Fuel - 1);
         _ -> false
     end;
-lists_nothing(_, _, _) -> false.
+lists_nothing(_, _, _, _) -> false.
+
+%% Every loop comes by the prototypes that arrays and objects have from the start, so the
+%% agent keeps whether these two hide all they have
+knowing_unlisted(St) ->
+    case element(?CALLEES_UNLISTED, ?STORED(?STORE_CALLEES, St)) of
+        none -> learn_unlisted(St, builtin_proto(St, ?REALM_ARRAY), builtin_proto(St, ?REALM_OBJECT));
+        _ -> St
+    end.
+
+builtin_proto(St, Which) ->
+    element(?BUILTINPAIR_PROTOTYPE, element(Which, element(?AGENT_REALM, St))).
+
+learn_unlisted(St, Array, Object) ->
+    Cells = element(?AGENT_CELLS, St),
+    What = case {arc_rt_arena_ffi:get(Array, Cells), arc_rt_arena_ffi:get(Object, Cells)} of
+        {{?SOBJECT_TAG, _, {?SOME, Object}, _, _, _}, {?SOBJECT_TAG, _, ?NONE, _, _, _}} ->
+            case lists_nothing(Cells, {?SOME, Array}, none, ?MAX_PROTO_HOPS) of
+                true -> {Array, Object};
+                false -> unknown
+            end;
+        _ -> unknown
+    end,
+    St1 = arc_rt_store_ffi:watched(Object, arc_rt_store_ffi:watched(Array, St)),
+    ?SET_STORED(?STORE_CALLEES, St1,
+                arc_rt_callees_ffi:hiding(What, Array, Object, ?STORED(?STORE_CALLEES, St1))).
 
 all_hidden([[_ | Meta] | Entries]) when not ?IS_ENUMERABLE(Meta) -> all_hidden(Entries);
 all_hidden([{_, _, Meta} | Entries]) when not ?IS_ENUMERABLE(Meta) -> all_hidden(Entries);
@@ -995,7 +1045,7 @@ for_in_next(St, Cells, Proto, Own, Hidden, Keys, Below, Fuel) ->
             Seen = #{K => [] || Names <- Below, K <- Names},
             Keys ++ [K || K <- Own, not is_map_key(K, Seen)]
     end,
-    case lists_nothing(Cells, Proto, Fuel - 1) of
+    case lists_nothing(St, Cells, Proto) of
         true -> Keys1;
         false -> for_in_chain(St, Cells, Proto, Keys1, [Own, Hidden | Below], Fuel - 1)
     end.

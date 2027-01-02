@@ -5,8 +5,8 @@
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2, in_node/2]}).
 -export([new/0, from_list/1, from_parts/2, nothing_yet/0, with_more/2, whole/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
-         reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, is_whole_from/2, dense_list/2, append_list/2, joined/2,
-         range_list/3, map_leaves/3, drop_first/3, moved/2, inserted/3, prepend/3, splice/5]).
+         reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
+         range_list/3, list_from/2, map_leaves/3, drop_first/3, moved/2, inserted/3, prepend/3, splice/5]).
 
 %% how many empty slots to leave in front of N values, for the next to go in
 -define(ROOM_BEFORE(N), (((N) bsr 7) + 1) bsl ?LEVEL_BITS).
@@ -421,6 +421,13 @@ range_list(A, From, Count) when From >= 0 ->
     end;
 range_list(_, _, _) -> ?NONE.
 
+%% what every slot from From on holds
+list_from(From, A) ->
+    case size(A) of
+        Size when From < Size -> between(A, From, Size - 1);
+        _ -> []
+    end.
+
 % every slot from Lo to Hi, which are both within the size
 between({?VEC_TAG, _, _, _, HotIx, Hot}, Lo, Hi)
   when Lo bsr ?LEVEL_BITS =:= HotIx, Hi bsr ?LEVEL_BITS =:= HotIx ->
@@ -541,20 +548,6 @@ is_set(T, I) -> element(I, T) =/= ?HOLE andalso is_set(T, I - 1).
 
 %% whether no slot from From on is a hole. A hole before From may give false too, but
 %% where most slots come before it they aren't looked at
-is_whole_from({?VEC_TAG, Size, _, _, _, _} = A, From) when Size - From < From ->
-    are_set_from(From, A, Size);
-is_whole_from(A, _) -> is_whole(A).
-
-are_set_from(I, _, Size) when I >= Size -> true;
-are_set_from(I, A, Size) ->
-    {Start, Leaf} = run_at(I, A),
-    are_set_between(Leaf, I - Start, min(Size - Start, ?FANOUT))
-        andalso are_set_from(Start + ?FANOUT, A, Size).
-
-are_set_between(_, Hi, Hi) -> true;
-are_set_between(Leaf, Lo, Hi) ->
-    element(Lo + 1, Leaf) =/= ?HOLE andalso are_set_between(Leaf, Lo + 1, Hi).
-
 %% the rest is for values that begin at slot Off, with only holes before it, and
 %% gives {Off, A} again
 
@@ -620,15 +613,17 @@ set_all([V | Vs], I, A) -> set_all(Vs, I + 1, set(I, V, A));
 set_all([], _, A) -> A.
 
 %% with Items in place of the Count values from Start on. What comes before them stays
-%% where it is
+%% where it is, unless that is so little that it moves instead of what comes after them
+splice(Off, {?VEC_TAG, Size, _, _, _, _} = A, Start, Count, Items)
+  when Size - Off - Start - Count > ?FLAT_MAX,
+       (Start + Count + length(Items)) bsl 5 < Size - Off ->
+    Before = between(A, Off, Off + Start - 1),
+    {Off1, After} = drop_first(Off, A, Start + Count),
+    prepend(Off1, After, Before ++ Items);
 splice(Off, {?VEC_TAG, Size, _, _, _, _} = A, Start, Count, Items) when Off + Start =< Size ->
     From = Off + Start + Count,
-    After = if
-        From < Size -> between(A, From, Size - 1);
-        true -> []
-    end,
     Written = length(Items) + max(Size - From, 0),
-    {Off, written(A, Off + Start, Items ++ After, Written)};
+    {Off, written(A, Off + Start, Items ++ list_from(From, A), Written)};
 splice(Off, A, Start, Count, Items) ->
     {Before, Rest} = split(Start, drop(Off, to_list(A)), []),
     {0, from_list(Before ++ Items ++ drop(Count, Rest))}.

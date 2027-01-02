@@ -40,6 +40,7 @@
 -define(CALLEES_SPECIES, 3).
 -define(CALLEES_PROMISES, 4).
 -define(CALLEES_INDEXLESS, 5).
+-define(CALLEES_UNLISTED, 6).
 -define(STORE_SHAPES, 3).
 -define(STORE_NEXT_SHAPE, 4).
 -define(STORE_ICS, 5).
@@ -157,15 +158,23 @@
 -define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?UNINDEXED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
 %% looks like a long string being built up; a sized segment is a plain copy. A huge B
-%% gets that room too: more often comes after it, and room not used is never touched
+%% gets that room too: more often comes after it, and room not used is never touched.
+%% Where one is empty the other is given back itself, as the next append to a copy
+%% would have to copy it all again
 -define(HUGE_TEXT, 1048576).
 -define(JOINED(A, B),
         (case byte_size(A) of
-             JoinedSize when JoinedSize + byte_size(B) =< 64;
-                             JoinedSize < byte_size(B), byte_size(B) < ?HUGE_TEXT ->
+             0 -> B;
+             JoinedSize when JoinedSize + byte_size(B) =< 64
+                             orelse (JoinedSize < byte_size(B)
+                                     andalso byte_size(B) < ?HUGE_TEXT) ->
                  <<A:JoinedSize/binary, B/binary>>;
+             _ when byte_size(B) =:= 0 -> A;
              _ -> <<A/binary, B/binary>>
          end)).
+%% the text of an integer. erlc doesn't know that it is a binary, and then asks for its
+%% size in C
+-define(DIGITS(I), (case integer_to_binary(I) of Written when is_binary(Written) -> Written end)).
 %% a binary built by appending is off the heap, with room for more. a short one
 %% takes less on the heap
 -define(SETTLED(B),
@@ -197,6 +206,7 @@
         (case Size of
              1 -> ?ASCII_CHAR(binary:at(B, From));
              0 -> <<>>;
+             Long when Long > 64, Long =:= byte_size(B) -> B;
              %% the vm copies a shorter one by itself, and this may too
              Long when Long > 64 -> arc_bytes_ffi:part(B, From, Long);
              _ -> binary_part(B, From, Size)
@@ -269,7 +279,7 @@
 -define(ITEM_COUNT(Items),
         (case Items of
              {?VEC_TAG, ItemCount, _, _, _, _} -> ItemCount;
-             _ -> tuple_size(Items)
+             _ when is_tuple(Items) -> tuple_size(Items)
          end)).
 
 %% a function of the interpreter's that is as it was made, and made without a

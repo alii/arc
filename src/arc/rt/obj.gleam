@@ -736,7 +736,30 @@ pub fn set_prototype_of(
   obj: Handle,
   new_proto: Option(Handle),
 ) -> #(Result(Nil, SetProtoFail), Agent) {
-  let st = devolve(st, obj)
+  case read_object(st, obj) {
+    // the shape says nothing of the prototype
+    SShapedObject(shape:, proto: current, ..) as cell -> {
+      use <- bool.guard(new_proto == current, #(Ok(Nil), st))
+      use <- bool.guard(shape_integrity(shape) != integrity.True, #(
+        Error(NotExtensible),
+        st,
+      ))
+      use <- bool.guard(would_create_cycle(st, obj, new_proto), #(
+        Error(Cyclic),
+        st,
+      ))
+      let cell = SShapedObject(..cell, proto: new_proto)
+      #(Ok(Nil), rt_store.cell_set(st, obj, cell))
+    }
+    _ -> set_prototype_of_unshaped(st, obj, new_proto)
+  }
+}
+
+fn set_prototype_of_unshaped(
+  st: Agent,
+  obj: Handle,
+  new_proto: Option(Handle),
+) -> #(Result(Nil, SetProtoFail), Agent) {
   let assert SObject(kind:, proto: current, extensible:, ..) =
     read_object(st, obj)
   use <- proxy_or(kind, fn(p) {

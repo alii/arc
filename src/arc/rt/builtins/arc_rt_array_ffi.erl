@@ -129,7 +129,7 @@ forward(_, _, _, Idx, End) when Idx >= End -> absent;
 forward(How, Slots, Search, Idx, End) ->
     case arc_tree_array_ffi:run_at(Idx, Slots) of
         none -> {hole_at, Idx};
-        {Idx, Run} when End - Idx >= ?RUN, tuple_size(Run) =:= ?RUN ->
+        {Idx, Run} when End - Idx >= ?RUN, is_tuple(Run), tuple_size(Run) =:= ?RUN ->
             case ends_search(Run, Search) of
                 false -> forward(How, Slots, Search, Idx + ?RUN, End);
                 true -> in_run(How, Slots, Search, Idx, End, Idx, Run)
@@ -330,6 +330,17 @@ push_one(St, Id, {?SARRAY_TAG, Items, Proto}, V) ->
             end;
         _ -> push_miss
     end;
+push_one(St, Id, {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, A}, true}, V)
+  when Props =:= #{}, Len < ?MAX_DENSE_INDEX ->
+    Cells = element(?AGENT_CELLS, St),
+    case arc_tree_array_ffi:size(A) =:= Off + Len andalso ?WITH_FREE_INDEX(St, Cells, Proto, Len) of
+        St1 when is_tuple(St1) ->
+            Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len + 1}, Proto, Props,
+                    {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:set(Off + Len, V, A)}, true},
+            St2 = setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+            {pushed, Len + 1, ?GROWN(St2, Len, Len + 1)};
+        _ -> push(St, Id, [V])
+    end;
 push_one(St, Id, _, V) -> push(St, Id, [V]).
 
 %% true | false | {true, St1}
@@ -387,6 +398,16 @@ pop(St, Id) when ?IS_HANDLE(Id) ->
                     {popped, V,
                      setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
             end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Slots}, true}
+          when Len > 0, Props =:= #{} ->
+            case arc_tree_array_ffi:get_or_hole(Off + Len - 1, Slots) of
+                ?ELEMS_HOLE -> pop_miss;
+                V ->
+                    Els = {?ELEMS_SHIFTED, Off, arc_tree_array_ffi:resize(Slots, Off + Len - 1)},
+                    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len - 1}, Proto, Props, Els, true},
+                    {popped, V,
+                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
+            end;
         _ -> pop_miss
     end;
 pop(_, _) -> pop_miss.
@@ -394,6 +415,7 @@ pop(_, _) -> pop_miss.
 %% the string of some values between Sep, missing on any whose own string might
 %% take running code
 join([], _, _) -> {joined, <<>>};
+join([S], _, _) when ?IS_STR(S) -> {joined, S};
 join([First | Rest], Sep, MaxBytes) ->
     try [text(First) | texts(Rest, arc_rt_js_string_ffi:text(Sep))] of
         Texts ->

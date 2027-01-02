@@ -26,7 +26,8 @@ get(Buffer, {_, _, Offset, {?SOME, Len}}, Element, Idx, More) ->
             case ?STORAGE_IN(Buffer) of
                 Bin when is_binary(Bin), ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
                     decode(Element, Little, Bin, Offset + Idx);
-                {bytes, Bin, _} when ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
+                {bytes, Bin, _}
+                  when is_binary(Bin), ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
                     decode(Element, Little, Bin, Offset + Idx);
                 {chunked, _, Total, _, _, _, _} = Storage
                   when ?IS_IN(Idx, Size, Offset, Len, Total) ->
@@ -59,7 +60,8 @@ set(Buffer, {_, _, Offset, {?SOME, Len}}, {Type, _} = Element, Idx, Value, More)
                     {?SBUFFER_TAG,
                      arc_rt_typed_array_bytes_ffi:splice(Bin, Offset + Idx, Region), Proto};
                 {bytes, Bin, Max}
-                  when byte_size(Bin) =< 64, ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
+                  when is_binary(Bin), byte_size(Bin) =< 64,
+                       ?IS_IN(Idx, Size, Offset, Len, byte_size(Bin)) ->
                     Region = encode(Element, Little, Value),
                     Bin1 = arc_rt_typed_array_bytes_ffi:splice(Bin, Offset + Idx, Region),
                     setelement(?SOBJECT_KIND, Buffer, {?ARRAYBUFFEROBJ_TAG, {bytes, Bin1, Max}});

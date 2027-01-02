@@ -13,18 +13,18 @@
 %%   places by function
 %%   by prototype, what was looked up through it, and the shape it had before
 %%   the free places
-%% The four after it, of arc_rt_iteration_ffi, arc_rt_species_ffi, arc_rt_async_ffi and
-%% arc_interp_prop_ffi, rest on what is watched too
+%% The five after it, of arc_rt_iteration_ffi, arc_rt_species_ffi, arc_rt_async_ffi,
+%% arc_interp_prop_ffi and arc_rt_copying_ffi, rest on what is watched too
 -module(arc_rt_callees_ffi).
 -export([new/0, add/5, fill/3, unfilled/2, watch/3, is_listed/2, iterating/2, makes_arrays/3,
-         promising/3, without_elements/3, forget/2, keep/2]).
+         promising/3, without_elements/3, hiding/4, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
 -define(NO_PROMISES, {none, ?NONE, false, false}).
 -define(NONE_INDEXLESS, {none, none}).
 
-new() -> {{1, #{}, #{}, #{}, []}, 0, none, ?NO_PROMISES, ?NONE_INDEXLESS}.
+new() -> {{1, #{}, #{}, #{}, []}, 0, none, ?NO_PROMISES, ?NONE_INDEXLESS, none}.
 
 %% {place, number, callees} for a value found by looking up Sought, by way of the
 %% prototypes Through. Facts are what calling it takes, {} while that isn't known
@@ -77,6 +77,12 @@ promising(Facts, Class, Callees) ->
 without_elements(Array, Object, Callees) ->
     resting(indexless, [Array, Object],
             setelement(?CALLEES_INDEXLESS, Callees, {Array, Object})).
+
+%% ?CALLEES_UNLISTED is What for as long as nobody writes to either of these prototypes:
+%% {Array, Object} when no loop over names comes by a property of theirs. Object has
+%% nothing behind it, and Array has Object. What is pushed onto Array goes unnoticed here too
+hiding(What, Array, Object, Callees) ->
+    resting(unlisted, [Array, Object], setelement(?CALLEES_UNLISTED, Callees, What)).
 
 resting(What, Through, Callees) ->
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
@@ -161,7 +167,11 @@ forget(P, Callees) ->
                 true -> setelement(?CALLEES_INDEXLESS, Callees4, ?NONE_INDEXLESS);
                 false -> Callees4
             end,
-            {Was, without(Soughts, Callees5)};
+            Callees6 = case lists:member(unlisted, Soughts) of
+                true -> setelement(?CALLEES_UNLISTED, Callees5, none);
+                false -> Callees5
+            end,
+            {Was, without(Soughts, Callees6)};
         _ -> {none, Callees}
     end.
 
@@ -184,9 +194,11 @@ without(Soughts, Callees) ->
 %% only what is of cells still there, whose ids may go to others
 keep(Callees0, Cells) ->
     Lives = fun(H) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
-    Callees1 = setelement(?CALLEES_INDEXLESS,
-                          setelement(?CALLEES_SPECIES, still_iterating(Callees0, Lives), none),
-                          ?NONE_INDEXLESS),
+    Callees1 = lists:foldl(
+        fun({Place, None}, C) -> setelement(Place, C, None) end,
+        still_iterating(Callees0, Lives),
+        [{?CALLEES_SPECIES, none}, {?CALLEES_INDEXLESS, ?NONE_INDEXLESS},
+         {?CALLEES_UNLISTED, none}]),
     Callees = case element(1, element(?CALLEES_PROMISES, Callees1)) of
         none -> Callees1;
         Promises ->
