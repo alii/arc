@@ -61490,7 +61490,7 @@ const { 0: hooks, 1: jsTagItem } = native.start(
   (thrown) => (isOne(Exception, thrown) ? items.get(thrown) : isFinal(thrown)),
   (name) => {
     const error = trapped(name);
-    final.add(error);
+    if (name !== \"cannot_suspend\") final.add(error);
     return error;
   },
 );
@@ -61896,9 +61896,12 @@ function Memory(descriptor) {
   hold(this, Memory, native.newMemory(initial, maximum, isShared, is64));
 }
 
+const canGrow = (buffer) => (isShared(buffer) ? buffer.growable : buffer.resizable);
+
 function bufferOf(item) {
   const buffer = native.memoryBuffer(item);
   internal.transferable.pinned.add(buffer);
+  if (isShared(buffer)) ObjectFreeze(buffer);
   return buffer;
 }
 
@@ -61917,7 +61920,7 @@ prototype(Memory, {
   },
   toFixedLengthBuffer() {
     const item = own(\"WebAssembly.Memory.toFixedLengthBuffer()\", Memory, this);
-    if (native.memoryBuffer(item).resizable) native.bufferAgain(item, false);
+    if (canGrow(native.memoryBuffer(item))) native.bufferAgain(item, false);
     return bufferOf(item);
   },
   toResizableBuffer() {
@@ -61925,7 +61928,7 @@ prototype(Memory, {
     const item = own(what, Memory, this);
     if (native.memoryLimits(item)[0] === undefined)
       throw new TypeError(`${what}: Memory must have a maximum`);
-    if (!native.memoryBuffer(item).resizable) native.bufferAgain(item, true);
+    if (!canGrow(native.memoryBuffer(item))) native.bufferAgain(item, true);
     return bufferOf(item);
   },
 });

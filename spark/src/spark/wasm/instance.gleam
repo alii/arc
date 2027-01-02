@@ -331,8 +331,11 @@ fn memory_blocks(
     Chunked(pieces:, byte_length:, ..) -> #(pieces, byte_length, ctx)
     Bytes(bytes: <<>>, ..) | Detached(..) -> #(tree_array.new(), 0, ctx)
     Bytes(bytes:, ..) -> {
-      let blocks = split(bytes)
+      // js can have resized it to any length, and only whole pages count
       let size = bit_array.byte_size(bytes)
+      let size = size - size % page
+      let assert <<whole:bytes-size(size), _:bytes>> = bytes
+      let blocks = split(whole)
       #(blocks, size, with_blocks(ctx, memory, blocks, size))
     }
     _ -> panic as "the memory is another thread's too"
@@ -347,11 +350,10 @@ fn with_blocks(
 ) -> Context(Item) {
   let buffer = buffer_of(ctx, memory)
   let assert Some(storage) = rt_buffer.storage(ctx.agent, buffer)
-  let held = storage_of(blocks, size, _)
   let storage = case storage {
-    Shared(max_byte_length:, ..) ->
-      Shared(block: LocalBlock(held: held(max_byte_length)), max_byte_length:)
-    _ -> held(rt_buffer.storage_max_byte_length(storage))
+    Shared(max_byte_length:, ..) -> shared(blocks, size, max_byte_length)
+    _ ->
+      storage_of(blocks, size, rt_buffer.storage_max_byte_length(storage))
   }
   Context(..ctx, agent: rt_buffer.set_storage(ctx.agent, buffer, storage))
 }
@@ -374,11 +376,8 @@ pub fn grow_memory(
   let assert Some(storage) = rt_buffer.storage(ctx.agent, buffer)
   let ctx = case rt_buffer.storage_max_byte_length(storage), storage {
     Some(_), _ -> with_blocks(ctx, memory, blocks, size)
-    None, Shared(..) -> {
-      let held = Chunked(pieces: blocks, byte_length: size, max_byte_length: None)
-      let storage = Shared(block: LocalBlock(held:), max_byte_length: None)
-      with_new_buffer(ctx, memory, storage)
-    }
+    None, Shared(..) ->
+      with_new_buffer(ctx, memory, shared(blocks, size, None))
     None, _ ->
       with_new_buffer(ctx, memory, storage_of(blocks, size, None))
   }
@@ -398,6 +397,17 @@ fn storage_of(
     0 -> Bytes(bytes: <<>>, max_byte_length:)
     _ -> Chunked(pieces: blocks, byte_length: size, max_byte_length:)
   }
+}
+
+fn shared(
+  blocks: Blocks,
+  size: Int,
+  max_byte_length: Option(Int),
+) -> types.BufferStorage {
+  Shared(
+    block: LocalBlock(held: storage_of(blocks, size, None)),
+    max_byte_length:,
+  )
 }
 
 /// the buffer there was is detached, unless other threads can have it too
@@ -438,11 +448,7 @@ pub fn new_memory(
   let size = limits.min * page
   let storage = case limits.is_shared {
     False -> storage_of(zeros(size), size, None)
-    True -> {
-      let max_byte_length = None
-      let held = storage_of(zeros(size), size, max_byte_length)
-      Shared(block: LocalBlock(held:), max_byte_length:)
-    }
+    True -> shared(zeros(size), size, None)
   }
   let #(buffer, ctx) = new_buffer(ctx, storage)
   host.alloc_host_object(ctx, MemoryItem(buffer:, limits:), None)
@@ -460,7 +466,11 @@ pub fn with_resizable(
     True -> option.map(limits.max, fn(max) { max * page })
     False -> None
   }
-  with_new_buffer(ctx, memory, storage_of(blocks, size, max))
+  let storage = case limits.is_shared {
+    True -> shared(blocks, size, max)
+    False -> storage_of(blocks, size, max)
+  }
+  with_new_buffer(ctx, memory, storage)
 }
 
 @external(erlang, "arc_rt_buffer_ffi", "zeros")
@@ -633,11 +643,9 @@ fn or_exception(
 }
 
 pub type Suspending {
-  /// it gave no promise
-  Ready(List(Value))
+  /// it threw
   Failed(Exception)
   Waiting(promise: JsVal)
-  CannotWait
 }
 
 pub fn call_suspending(
@@ -648,29 +656,23 @@ pub fn call_suspending(
 ) -> #(Suspending, State) {
   let entered = parts(state).entered
   let hooks = entered.instance.hooks
-  use <- bool.guard(!entered.can_suspend, #(CannotWait, state))
-  let #(result, ctx) =
-    called(leave(state), hooks, function, type_, arguments)
+  let ctx = leave(state)
+  let #(result, ctx) = case entered.can_suspend {
+    True -> called(ctx, hooks, function, type_, arguments)
+    False -> {
+      let #(thrown, ctx) = error(ctx, hooks, "cannot_suspend")
+      #(Error(thrown), ctx)
+    }
+  }
   let #(answer, ctx) = case result {
-    Ok(result) ->
-      case rt_val.handle_of(result) {
-        // a promise, or another object that may have a `then`
-        Some(_) -> #(Waiting(result), ctx)
-        None -> {
-          let #(result, ctx) = results_to_wasm(ctx, hooks, type_, result)
-          let #(result, ctx) = or_exception(ctx, hooks, result)
-          case result {
-            Ok(values) -> #(Ready(values), ctx)
-            Error(exception) -> #(Failed(exception), ctx)
-          }
-        }
-      }
+    // what isn't a promise is waited for too
+    Ok(result) -> #(Waiting(result), ctx)
     Error(thrown) -> {
       let #(exception, ctx) = caught(ctx, hooks, thrown)
       #(Failed(exception), ctx)
     }
   }
-  #(answer, enter(ctx, entered.at, can_suspend: True))
+  #(answer, enter(ctx, entered.at, can_suspend: entered.can_suspend))
 }
 
 /// what js threw, as the code sees it

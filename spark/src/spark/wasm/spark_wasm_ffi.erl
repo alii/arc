@@ -220,11 +220,9 @@ call_import(Index, Arguments, #state{entered = Entered} = S, K) ->
             end;
         {js_function, Function, Type, true} ->
             case ?INSTANCE:call_suspending(S, Function, Type, Arguments) of
-                {{ready, Values}, S1} -> ?CODE:return(packed(Values), S1, K);
                 {{failed, Exception}, S1} -> ?CODE:unwind(Exception, none, S1, K);
                 {{waiting, Promise}, S1} ->
-                    {suspended, S1, Promise, Type, K, held(K, [])};
-                {cannot_wait, S1} -> ?MEMORY:trap(cannot_suspend, S1)
+                    {suspended, S1, Promise, Type, K, held(K, [])}
             end
     end.
 
