@@ -7,6 +7,7 @@
          get_elem/2, get_elem_keep/2, get_elem_locals/5, get_elem_post_inc/5,
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
+         with_get/6, with_ref/5,
          get_boxed/4, get_env_boxed/4, get_settled/6, get_env_settled/6, put_boxed/3, put_env_boxed/3, box_local/2,
          first_fields/6, next_value/20, next_entry/20, new_cell/20, new_function/20,
          define_private_method/2]).
@@ -1526,6 +1527,75 @@ put_global({_, Id, Text} = K, Strict, N, Pc) when ?IS_OP(N) ->
                     A1 -> ?GO(N, T, St, A1#agent{globals = Globals#{Id => {Text, T}}})
                 end
         end
+    end.
+
+-define(IN_SCOPE(K, Miss, Op, Pc, V, Found),
+        case T of
+            H when ?IS_HANDLE(H) ->
+                ?LOOK(H),
+                case in_scope(Near1, K, ?CELLS(A)) of
+                    absent -> ?GO1(Miss, undefined, St);
+                    miss -> ?CORE:via_jumping(Op, [T | St], ?ENV1, Pc);
+                    V -> Found
+                end;
+            _ -> ?GO(Miss, undefined, St)
+        end).
+
+%% a name inside `with`, whose object is in T
+with_get(KeepThis, K, Hit, Miss, Op, Pc) when ?IS_OP(Hit), ?IS_OP(Miss) ->
+    ?FN -> ?IN_SCOPE(K, Miss, Op, Pc, V,
+                     case KeepThis of
+                         true -> ?GO1(Hit, V, [T | St]);
+                         false -> ?GO1(Hit, V, St)
+                     end)
+    end.
+
+with_ref(K, Hit, Miss, Op, Pc) when ?IS_OP(Hit), ?IS_OP(Miss) ->
+    ?FN -> ?IN_SCOPE(K, Miss, Op, Pc, _, ?GO1(Hit, T, St)) end.
+
+-define(HIDES_NAMES(Props), is_map_key(?KEY_ID(?SYMBOL_UNSCOPABLES), Props)).
+
+%% §9.1.1.2.1 hasbinding and the value: absent when the object has no K, and miss
+%% when finding out could be observed
+in_scope(Cell, {_, Id, Text} = K, Cells) ->
+    case Cell of
+        {?SOBJECT_TAG, _, _, Props, _, _} when ?HIDES_NAMES(Props) -> miss;
+        {?SOBJECT_TAG, Kind, Above, Props, _, _} ->
+            case named_plain(Kind, K) of
+                true ->
+                    case Props of
+                        #{Id := [V | _]} -> unless_hidden(Above, V, Cells);
+                        #{Id := {Text, V, _}} -> unless_hidden(Above, V, Cells);
+                        #{Id := _} -> miss;
+                        _ -> in_scope_above(Above, K, Cells)
+                    end;
+                false -> miss
+            end;
+        _ when ?IS_SHAPED(Cell) ->
+            case ?OFFSETS(Cell) of
+                Offs when ?HIDES_NAMES(Offs) -> miss;
+                #{Id := {{_, _, Text}, Off}} ->
+                    unless_hidden(?SHAPED_PROTO(Cell), ?SLOT(Cell, Off), Cells);
+                _ -> in_scope_above(?SHAPED_PROTO(Cell), K, Cells)
+            end;
+        _ -> miss
+    end.
+
+in_scope_above({?SOME, P}, K, Cells) -> in_scope(arena_get(P, Cells), K, Cells);
+in_scope_above(?NONE, _, _) -> absent.
+
+%% V, unless the objects from here on could have a Symbol.unscopables
+unless_hidden(?NONE, V, _) -> V;
+unless_hidden({?SOME, P}, V, Cells) ->
+    case arena_get(P, Cells) of
+        {?SOBJECT_TAG, Kind, Above, Props, _, _} when not ?HIDES_NAMES(Props) ->
+            case named_plain(Kind, ?SYMBOL_UNSCOPABLES) of
+                true -> unless_hidden(Above, V, Cells);
+                false -> miss
+            end;
+        Cell when ?IS_SHAPED(Cell), not ?HIDES_NAMES(?OFFSETS(Cell)) ->
+            unless_hidden(?SHAPED_PROTO(Cell), V, Cells);
+        _ -> miss
     end.
 
 get_boxed(I, S, N, Pc) when ?IS_OP(N) -> ?PLACED(I, S, X, unbox(X, St, ?ENV, N, Pc)).

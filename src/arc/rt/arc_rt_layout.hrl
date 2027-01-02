@@ -730,6 +730,7 @@
 -define(SYMBOL_IS_CONCAT_SPREADABLE, ?WELL_KNOWN(4, sym_is_concat_spreadable)).
 -define(SYMBOL_TO_PRIMITIVE, ?WELL_KNOWN(5, sym_to_primitive)).
 -define(SYMBOL_SPECIES, ?WELL_KNOWN(6, sym_species)).
+-define(SYMBOL_UNSCOPABLES, ?WELL_KNOWN(13, sym_unscopables)).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).

@@ -1,7 +1,8 @@
 %% builds a function's threaded code and runs it; see arc_interp_thread.hrl
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2, kept_arguments/2, reads_arguments/1]).
--export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
+-export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_jumping/19,
+         via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20, next_pair/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
          resume_asyncgen/4, take_from_generator/8, resume_turns/1,
@@ -1098,6 +1099,8 @@ share({?KEY_NAMED, Id, _} = K, Keys) when not ?ID_IS_EXACT(Id), not is_map_key(I
     Keys#{Id => K};
 share(_, Keys) -> Keys.
 
+name(Text, X) -> key(arc_bytecode_key_ffi:named(Text), X).
+
 key({?KEY_NAMED, Id, Text} = K, #cx{keys = Keys}) when not ?ID_IS_EXACT(Id) ->
     case Keys of
         #{Id := {_, _, Text} = Shared} -> Shared;
@@ -1154,6 +1157,11 @@ wants(Op) ->
         jump_if_true_or_pop -> c;
         jump_if_not_nullish_or_pop -> c;
         jump_undefined_if_nullish -> c;
+        with_get_var -> c;
+        with_get_var_this -> c;
+        with_make_ref -> c;
+        with_get_ref_value -> c;
+        with_put_ref_value -> c;
         iterate_view -> c;
         unpack_array -> c;
         spread -> c;
@@ -1850,6 +1858,14 @@ taking({jump_if_true_or_pop, To}, Pc, X) -> ?ARITH:branch(from(To, c, X), ?ON(e)
 taking({jump_if_nullish, To}, Pc, X) -> on_nullish(from(To, e, X), ?ON(e));
 taking({jump_if_not_nullish, To}, Pc, X) -> on_nullish(?ON(e), from(To, e, X));
 taking({jump_if_not_nullish_or_pop, To}, Pc, X) -> on_nullish(?ON(e), from(To, c, X));
+taking({with_get_var, Name, To} = Op, Pc, X) ->
+    ?PROPS:with_get(false, name(Name, X), from(To, c, X), from(Pc + 1, e, X), Op, Pc);
+taking({with_get_var_this, Name, To} = Op, Pc, X) ->
+    ?PROPS:with_get(true, name(Name, X), from(To, c, X), from(Pc + 1, e, X), Op, Pc);
+taking({with_make_ref, Name, To} = Op, Pc, X) ->
+    ?PROPS:with_ref(name(Name, X), from(To, c, X), from(Pc + 1, e, X), Op, Pc);
+taking({with_get_ref_value, _, _} = Op, Pc, X) -> with_base(from(Pc + 1, e, X), Op, Pc);
+taking({with_put_ref_value, _, _} = Op, Pc, X) -> with_base(from(Pc + 1, e, X), Op, Pc);
 taking({jump_undefined_if_nullish, To}, Pc, X) ->
     Yes = from(To, c, X),
     No = ?ON(c),
@@ -2773,6 +2789,16 @@ collected(St, ?ENV, Pc) ->
             A1 = ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent,
             arc_rt_store_ffi:collected(),
             A1
+    end.
+
+%% a reference made inside `with` whose base is in T, or not an object when the name
+%% wasn't found in one
+with_base(N, Op, Pc) when ?IS_OP(N) ->
+    ?FN ->
+        case T of
+            _ when ?IS_HANDLE(T) -> via_jumping(Op, [T | St], ?ENV, Pc);
+            _ -> ?GO(N, undefined, St)
+        end
     end.
 
 %% whatever is left goes by the general path

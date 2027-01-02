@@ -732,6 +732,7 @@ pub fn keys_and_elements_test() {
   assert dyn(names.symbol_to_string_tag) == tag("SYMBOL_TO_STRING_TAG")
   assert dyn(names.symbol_is_concat_spreadable)
     == tag("SYMBOL_IS_CONCAT_SPREADABLE")
+  assert dyn(names.symbol_unscopables) == tag("SYMBOL_UNSCOPABLES")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   assert dyn(integrity.Sealed) == tag("SEALED")
   assert dyn(integrity.Frozen) == tag("FROZEN")
