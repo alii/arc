@@ -643,12 +643,13 @@ fn drain(rt: Runtime(host)) -> rt_async.Drain {
 }
 
 fn run_ticks(st: Agent, core: Core) -> Agent {
-  let #(ran, st) = each_tick(st, core, False)
+  let #(ticks, st) = each_tick(st, core, False)
+  use <- bool.guard(ticks == Held, st)
   let st = {
     use st, thrown <- rt_async.drain_only(st)
-    uncaught_in(st, core, thrown)
+    uncaught_in(st, core, thrown, holds: False)
   }
-  use <- bool.lazy_guard(ran, fn() { run_ticks(st, core) })
+  use <- bool.lazy_guard(ticks == Ran, fn() { run_ticks(st, core) })
   case rt_async.take_unhandled(st) {
     #([], st) -> st
     #(rejections, st) ->
@@ -663,7 +664,14 @@ fn run_ticks(st: Agent, core: Core) -> Agent {
 // all of spark's own js, which a short program should not pay for
 const tick_room = 6_000
 
-fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
+type Ticks {
+  NoTicks
+  Ran
+  // the rest has to wait
+  Held
+}
+
+fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Ticks, Agent) {
   let st = case rt_gc.alloc_since_gc(st) >= tick_room {
     True -> rt_gc.maybe_collect(st)
     False -> st
@@ -671,18 +679,30 @@ fn each_tick(st: Agent, core: Core, ran: Bool) -> #(Bool, Agent) {
   case rt_call.try_call(st, core.run_tick, mk_undefined(), []) {
     #(NormalCompletion(more), st) ->
       case classify(more) {
-        KBool(False) -> #(ran, st)
+        KBool(False) if ran -> #(Ran, st)
+        KBool(False) -> #(NoTicks, st)
+        KUndef -> #(Held, st)
         _ -> each_tick(st, core, True)
       }
     #(ThrowCompletion(thrown), st) ->
-      each_tick(uncaught_in(st, core, thrown), core, True)
+      each_tick(uncaught_in(st, core, thrown, holds: True), core, True)
   }
 }
 
 // asks node:process about an error nobody caught, then reports it and ends
-// the program if no listener took it
-fn uncaught_in(st: Agent, core: Core, thrown: JsVal) -> Agent {
-  rt_call.try_call(st, core.uncaught, mk_undefined(), [thrown, mk_bool(False)])
+// the program if no listener took it. `holds` is whether what's queued waits for
+// the loop's next callback then
+fn uncaught_in(
+  st: Agent,
+  core: Core,
+  thrown: JsVal,
+  holds holds: Bool,
+) -> Agent {
+  rt_call.try_call(st, core.uncaught, mk_undefined(), [
+    thrown,
+    mk_bool(False),
+    mk_bool(holds),
+  ])
   |> end_unless_taken(core, "Uncaught ")
   |> rt_async.set_async_context(mk_undefined())
 }
@@ -751,7 +771,7 @@ pub fn uncaught(rt: Runtime(host), thrown: JsVal) -> Runtime(host) {
     engine.with_context_with(
       rt.engine,
       fn(ctx) {
-        let agent = uncaught_in(ctx.agent, rt.core, thrown)
+        let agent = uncaught_in(ctx.agent, rt.core, thrown, holds: False)
         #(Nil, host.Context(..ctx, agent:))
       },
       drain(rt),
@@ -807,7 +827,7 @@ fn ask_with(
           #(NormalCompletion(value), st) -> #(value, st)
           #(ThrowCompletion(thrown), st) -> #(
             mk_undefined(),
-            uncaught_in(st, rt.core, thrown),
+            uncaught_in(st, rt.core, thrown, holds: True),
           )
         }
         #(answer, host.Context(..ctx, agent:))
