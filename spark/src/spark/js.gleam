@@ -46,6 +46,8 @@ pub fn bootstrap() -> String {
     die() {},
     beforeExit() {},
     exit: () => 0,
+    // spark:handles puts in what gives the program a signal
+    signal: () => false,
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
@@ -314,6 +316,7 @@ pub fn bootstrap() -> String {
     die: (code) => loop.die(code),
     beforeExit: () => loop.beforeExit(),
     exit: () => loop.exit(),
+    signal: (signal) => loop.signal(signal),
   };
 })
 "
@@ -115565,32 +115568,39 @@ class Process extends HandleWrap {
   }
 }
 
+// the Signal handles for each signal that the program listens for
+const listening = new Map();
+
+loop.signal = (signal) => {
+  const handles = listening.get(signal) ?? [];
+  handles.forEach((handle) => {
+    arrive(handle.frame, () => {
+      if (handle[kState].signal === signal) handle.onsignal(signal);
+    });
+  });
+  return handles.length > 0;
+};
+
 class Signal extends HandleWrap {
   start(signal) {
-    const { answer, status } = attempt(\"watchSignal\", signal);
-    if (status !== 0) return status;
-    this[kState].fd = answer;
+    this.stop();
+    const handles = listening.get(signal) ?? [];
+    if (handles.length === 0) {
+      const { status } = attempt(\"watchSignal\", signal);
+      if (status !== 0) return status;
+    }
+    listening.set(signal, handles.concat(this));
+    this[kState].signal = signal;
     this.occupy(true);
-    this.next(signal);
     return 0;
   }
-  next(signal) {
-    const { fd } = this[kState];
-    later(
-      this.frame,
-      (status) => {
-        if (status !== 0 || this[kState].fd !== fd) return;
-        this.next(signal);
-        this.onsignal(signal);
-      },
-      \"nextSignal\",
-      fd,
-    );
-  }
   stop() {
-    const { fd } = this[kState];
-    if (fd !== undefined) attempt(\"hangup\", fd);
-    this[kState].fd = undefined;
+    const { signal } = this[kState];
+    if (signal === undefined) return 0;
+    const handles = listening.get(signal).filter((handle) => handle !== this);
+    listening.set(signal, handles);
+    if (handles.length === 0) attempt(\"unwatchSignal\", signal);
+    this[kState].signal = undefined;
     this.occupy(false);
     return 0;
   }
