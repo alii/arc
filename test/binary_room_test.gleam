@@ -59,13 +59,14 @@ pub fn later_runs_have_the_room_the_last_collection_found_test() {
   assert least_binary_room() == before
 }
 
-pub fn a_big_compile_has_room_for_its_source_test() {
-  let bytes = 1_048_576
+// a function's text keeps all of the text that it is a part of
+pub fn a_compile_has_room_for_more_than_its_own_source_test() {
+  let text = string.repeat("0123456789abcdef", 65_536)
   let inside = {
-    use <- compile_task.run(bytes, lazy: True)
-    least_binary_room()
+    use <- compile_task.run(300_000, lazy: True)
+    #(least_binary_room(), string.byte_size(text))
   }
-  assert inside >= 2 * bytes / 8
+  assert inside.0 >= 2 * inside.1 / 8
 }
 
 pub fn a_run_gets_no_room_for_what_it_has_let_go_of_test() {
