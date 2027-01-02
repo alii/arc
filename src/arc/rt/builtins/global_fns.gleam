@@ -32,7 +32,7 @@ pub type GlobalFns {
 pub fn init(
   st: Agent,
   function_proto: Handle,
-  realm: Int,
+  realm: Handle,
   parse_int parse_int: Handle,
   parse_float parse_float: Handle,
   is_nan is_nan: Handle,
@@ -99,7 +99,11 @@ pub fn dispatch(
   }
 }
 
-fn indirect_eval(st: Agent, realm: Int, args: List(JsVal)) -> #(JsVal, Agent) {
+fn indirect_eval(
+  st: Agent,
+  realm: Handle,
+  args: List(JsVal),
+) -> #(JsVal, Agent) {
   let x = helpers.first_arg_or_undefined(args)
   case types.classify(x) {
     KStr(_) -> {

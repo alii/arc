@@ -124,8 +124,9 @@ fn inside_a_call(st: Agent, body: fn(Agent) -> #(a, Agent)) -> #(a, Agent) {
 }
 
 /// a realm with builtins and globals of its own, and its global object. Scripts
-/// run in it through `rt/realm.with_realm`. It's never freed
-pub fn new_realm(st: Agent) -> #(Int, Handle, Agent) {
+/// run in it through `rt/realm.with_realm`. It goes once nothing in
+/// the heap names it any more, which an object made of its id does
+pub fn new_realm(st: Agent) -> #(Handle, Handle, Agent) {
   let #(realm, st) = builtins.create_realm(st)
   #(realm.id, realm.global_object, st)
 }

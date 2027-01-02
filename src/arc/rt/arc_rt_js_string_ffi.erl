@@ -48,6 +48,8 @@ from_text(Bin) when is_binary(Bin) ->
 
 %% every character of Bin is one of A's or of B's
 from_text_of(Bin, A, B) when is_binary(A), is_binary(B) -> Bin;
+from_text_of(Bin, Bin, _) -> Bin;
+from_text_of(Bin, {?STR_TAG, Bin, _, _} = A, _) -> A;
 from_text_of(Bin, _, _) -> from_text(Bin).
 
 %% text that isn't all ascii, where the first Ascii bytes are
@@ -512,10 +514,15 @@ split(S, Sep, Lim) when is_binary(S), (byte_size(S) =< ?AT_ONCE orelse Lim =< ?F
     arc_tree_array_ffi:from_list(arc_rt_utf8_ffi:split(S, Sep, Lim));
 split(S, Sep, Lim) when is_binary(S) -> split_long(S, fun(Parts) -> Parts end, Sep, Lim);
 split({?STR_TAG, B, _, _} = S, Sep, Lim) ->
-    Strings = fun(Parts) -> [from_text(Part) || Part <- Parts] end,
+    Strings = fun([Whole]) when Whole =:= B -> [S];
+                 (Parts) -> [from_text(Part) || Part <- Parts]
+              end,
     case can_split(S, Sep) of
         true ->
-            Pieces = between(B, 0, matches(S, Sep, true)),
+            Pieces = case matches(S, Sep, true) of
+                [] -> [S];
+                Spans -> between(B, 0, Spans)
+            end,
             arc_tree_array_ffi:from_list(lists:sublist(Pieces, Lim));
         false when is_binary(B), byte_size(B) =< ?AT_ONCE; Lim =< ?FEW_PIECES ->
             arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)));
@@ -536,12 +543,13 @@ split_long(B, Strings, Sep, Lim) ->
                               {Parts, State1} = arc_rt_utf8_ffi:next_parts(State),
                               {Strings(Parts), State1}
                        end, {B, Sep, 0, 0, Lim}),
-            case arc_tree_array_ffi:size(Pieces) =< ?FEW_PIECES of
+            case arc_tree_array_ffi:size(Pieces) of
+                1 -> arc_tree_array_ffi:from_list(Strings([B]));
                 %% so that they don't keep the whole text
-                true ->
+                Few when Few =< ?FEW_PIECES ->
                     Own = [own(Piece) || Piece <- arc_tree_array_ffi:to_list(Pieces)],
                     arc_tree_array_ffi:from_list(Own);
-                false -> Pieces
+                _ -> Pieces
             end;
         %% atomvm has no binary:matches
         _ -> arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)))
@@ -641,6 +649,7 @@ is_less(A, {?STR_TAG, B, _, _}) -> A < B.
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;
 substring(B, Start, N) when is_binary(B) -> ?PIECE(B, Start, N);
+substring({?STR_TAG, _, N, _} = S, 0, N) -> S;
 substring({?STR_TAG, B, _, {_, _}} = S, Start, N) when N =< ?STRIDE ->
     From = byte_offset(S, Start),
     <<_:From/binary, R/binary>> = B,
@@ -716,6 +725,8 @@ whole(Ascii) when is_integer(Ascii) -> {Ascii, Ascii, 0, <<Ascii:32>>};
 whole(Index) -> Index.
 
 concat(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
+concat(<<>>, B) -> B;
+concat(A, <<>>) -> A;
 %% no half can meet another one in ascii
 concat({?STR_TAG, TA, LA, {Kind, Index} = Wide}, B) when is_binary(TA), is_binary(B) ->
     Len = LA + byte_size(B),

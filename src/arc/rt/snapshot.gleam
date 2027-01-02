@@ -5,7 +5,7 @@ import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type ShapeDesc, type TemplateSite, type UnitOrigin, Agent, BodyWaits,
+  type RealmShared, type ShapeDesc, type UnitOrigin, Agent, BodyWaits,
   BytecodeFn, CompiledFn, FulfilledJob, GeneratorObj, HostJob, NativeFn,
   NotCompiled, RegExpConstructor, RegExpN, RegExpObj, RejectedJob,
   ResolveThenableJob, ResumeCompiled, SArguments, SArray, SAsyncContext,
@@ -19,7 +19,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 51
+pub const abi_version = 52
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -50,14 +50,13 @@ type Image {
     regexp_statics: LegacyStatics,
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
-    template_objects: Dict(#(Int, TemplateSite), Handle),
   )
 }
 
-// cells, next_id, shapes, realms and the image. The cells of a saved agent are only
-// those a new one doesn't have just so
+// cells, next_id, shapes, what each realm shares and the image. The cells of a saved
+// agent are only those a new one doesn't have just so
 type Parts(cells) =
-  #(cells, Int, Dict(Int, ShapeDesc), Dict(Int, Realm), Image)
+  #(cells, Int, Dict(Int, ShapeDesc), Dict(Handle, RealmShared), Image)
 
 @external(erlang, "arc_rt_snapshot_ffi", "encode")
 fn encode(
@@ -99,13 +98,18 @@ fn apart_from(start: Agent, st: Agent) -> Result(BitArray, SnapshotError) {
   })
   use Nil <- result.try(check_cells(cells))
   use Nil <- result.map(check_jobs(image.microtasks))
-  let realms = st.store.meta.realms
+  let realms = shared_by_realm(st)
   let saved = #(cells, st.next_id, st.store.shapes, realms, image)
   encode(abi_version, parts(start), saved)
 }
 
 fn parts(st: Agent) -> Parts(Arena(Cell)) {
-  #(st.cells, st.next_id, st.store.shapes, st.store.meta.realms, image(st))
+  #(st.cells, st.next_id, st.store.shapes, shared_by_realm(st), image(st))
+}
+
+fn shared_by_realm(st: Agent) -> Dict(Handle, RealmShared) {
+  use shared, realm <- list.fold(rt_store.realms(st), dict.new())
+  dict.insert(shared, realm.id, realm.shared)
 }
 
 fn image(st: Agent) -> Image {
@@ -158,7 +162,6 @@ fn image(st: Agent) -> Image {
       units_kept: _,
       unit_origins:,
       kept: _,
-      template_objects:,
       host_fns: _,
       realms: _,
       import_hook: _,
@@ -192,7 +195,6 @@ fn image(st: Agent) -> Image {
     unit_origins:,
     regexp_statics:,
     realm:,
-    template_objects:,
   )
 }
 
@@ -233,7 +235,6 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     unit_syntax:,
     regexp_statics:,
     realm:,
-    template_objects:,
     unit_origins:,
   ) = image
   let store =
@@ -262,8 +263,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
         unhandled_rejections:,
         unit_syntax:,
         unit_origins:,
-        template_objects:,
-        realms:,
+        realms: dict.keys(realms),
       ),
     )
   Agent(

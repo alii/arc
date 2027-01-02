@@ -27,8 +27,8 @@ import arc/rt/types.{
   SGenerator, SObject, SPromise, SShapedObject, SetIterator, SetObj, Sparse,
   Store, StringIterator, StringObj, SuspendedFrame, SymbolObj, TemporalObj,
   ThenReaction, ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakRefObj,
-  WeakSetObj, WrapForValidIteratorObj, classify, handle_id, job_queue_aged,
-  job_queue_fresh, job_queue_push, job_queue_to_list,
+  WeakSetObj, WrapForValidIteratorObj, classify, handle_at, handle_id,
+  job_queue_aged, job_queue_fresh, job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -36,6 +36,7 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/set
 
 // every handle id inside any term, fun envs included
@@ -101,11 +102,9 @@ fn roots_with(
       units_kept: _,
       unit_origins: _,
       kept: _,
-      // pinned when made
-      template_objects: _,
       // what they hold is in roots
       host_fns: _,
-      realms:,
+      realms: _,
       import_hook:,
       waiters:,
       tz_zones: _,
@@ -139,25 +138,18 @@ fn roots_with(
   let acc = push_refs(jobs(microtasks), acc)
   let acc = list.append(host, acc)
   let acc = push_refs(waiters, acc)
+  let acc = [st.realm.id, ..acc]
   // what didn't change holds only old cells
-  use <- bool.guard(
-    !full && seen == Some(#(st.realm, realms, import_hook)),
-    acc,
-  )
-  let acc = push_refs(import_hook, acc)
-  // registry copy of the current realm may be stale
-  let realms = dict.insert(realms, st.realm.id, st.realm)
-  dict.fold(realms, acc, fn(acc, _id, realm) {
-    prop_map.fold(realm.lexical_globals, acc, fn(acc, _name, binding) {
-      push_refs(types.lexical_global_value(binding), acc)
-    })
-  })
+  case !full && seen == Some(import_hook) {
+    True -> acc
+    False -> push_refs(import_hook, acc)
+  }
 }
 
 // for the next minor gc, which passes over all that this one saw
 fn roots_seen(st: Agent) -> types.Roots {
   let Store(roots:, meta:, ..) = st.store
-  let seen = Some(#(st.realm, meta.realms, meta.import_hook))
+  let seen = Some(meta.import_hook)
   types.Roots(..roots, fresh: set.new(), seen:)
 }
 
@@ -173,9 +165,8 @@ pub fn push_cell_refs(cell: Cell, acc: List(Handle)) -> List(Handle) {
       push_refs(slots, push_optional_handle(proto, acc))
     SArray(items:, proto:) ->
       push_elements_refs(Dense(items), push_optional_handle(proto, acc))
-    // what its realm has is pinned
-    SClosure(template: _, env:, home_object:, unit: _) ->
-      push_refs(env, push_optional_handle(home_object, acc))
+    SClosure(template: _, env:, home_object:, unit:) ->
+      push_refs(env, push_optional_handle(home_object, [unit.realm, ..acc]))
     SArguments(items:, callee:, shared: _) ->
       push_elements_refs(Dense(items), push_refs(callee, acc))
     SGenerator(proto:, body:) -> push_body_refs(body, [proto, ..acc])
@@ -214,9 +205,9 @@ fn push_resume_refs(resume: Resume, acc: List(Handle)) -> List(Handle) {
       try_stack: _,
       parked: _,
       call_args:,
-      unit: _,
+      unit:,
     ) -> {
-      let acc = push_refs(locals, acc)
+      let acc = push_refs(locals, [unit.realm, ..acc])
       let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
       list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
     }
@@ -269,8 +260,8 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
       let acc = push_refs(code, acc)
       push_refs(direct_entry, acc)
     }
-    BytecodeFn(template: _, env:, home_object:, fields_init:, unit: _, birth:) -> {
-      let acc = push_optional_handle(home_object, acc)
+    BytecodeFn(template: _, env:, home_object:, fields_init:, unit:, birth:) -> {
+      let acc = push_optional_handle(home_object, [unit.realm, ..acc])
       let acc = push_optional_handle(fields_init, acc)
       let acc = push_birth_refs(birth, acc)
       push_refs(env, acc)
@@ -333,7 +324,8 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
         push_refs(r.held, a)
       })
     WeakRefObj(target: _) -> acc
-    types.ShadowRealmObj(realm: _) -> acc
+    types.ShadowRealmObj(realm:) -> [realm, ..acc]
+    types.RealmObj(realm:) -> push_refs(realm, acc)
   }
 }
 
@@ -500,14 +492,27 @@ pub fn is_wanted(st: Agent) -> Bool {
   is_due(st) || st.store.meta.minors_since_major >= always_major
 }
 
-/// a gc at the next point where one can run, and a full one before the next turn
+/// a gc at the next point where one can run, and a full one before the next turn, which
+/// gives the memory back too
 pub fn collect_soon(st: Agent) -> Agent {
   let store = st.store
-  let meta = types.StoreMeta(..store.meta, minors_since_major: always_major)
+  let meta =
+    types.StoreMeta(
+      ..store.meta,
+      minors_since_major: store.meta.run_major_minors + always_major,
+    )
   Agent(..st, gc_at: 0, store: Store(..store, meta:))
 }
 
 const always_major = 1_000_000_000
+
+// whether `collect_soon` was called since the last major gc, and if so the process's
+// own one comes after this
+fn free_if_asked(minors: Int) -> Bool {
+  use <- bool.guard(minors < always_major, False)
+  rt_store.free_after()
+  True
+}
 
 /// how many cells may be made between collections
 pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
@@ -597,11 +602,14 @@ pub fn collect_in_run(
 ) -> Agent {
   case began < 0 {
     True -> collect_some(st, extra_roots)
-    False ->
-      case is_run_major_wanted(st.store.meta, began) {
+    False -> {
+      let meta = st.store.meta
+      let asked = free_if_asked(meta.minors_since_major - meta.run_major_minors)
+      case asked || is_run_major_wanted(meta, began) {
         True -> collect_run(st, extra_roots, began)
         False -> collect_run_minor(st, extra_roots, began)
       }
+    }
   }
 }
 
@@ -713,6 +721,7 @@ pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
   let meta = st.store.meta
   let due =
     rt_store.binaries_piled_up()
+    || free_if_asked(meta.minors_since_major)
     || is_major_due(meta, meta.major_live, meta.minors_since_major)
   case meta.young_start > 0 && !due {
     True -> collect_minor(st, extra_roots, meta.young_start)
@@ -771,7 +780,7 @@ fn collect_above_kept(
   extra_roots: List(Handle),
   kept: Kept,
 ) -> Agent {
-  let st = drop_handled_rejections(st)
+  let st = drop_handled_rejections(st) |> rt_store.save_realm
   let store = st.store
   let meta = store.meta
   let Kept(below:, cells: before, weak_ids:, count:, ..) = kept
@@ -793,6 +802,7 @@ fn collect_above_kept(
     ..st,
     cells:,
     next_id:,
+    regexp_statics: living_statics(st, cells),
     gc_at: next_id + meta.gc_threshold,
     store: Store(
       ..store,
@@ -809,6 +819,7 @@ fn collect_above_kept(
       meta: types.StoreMeta(
         ..meta,
         live_count:,
+        realms: list.filter(meta.realms, is_cell(_, cells)),
         old_gen: cells,
         young_start: next_id,
         major_live: live_count,
@@ -831,6 +842,26 @@ fn collect_above_kept(
       ),
     ),
   )
+}
+
+fn is_cell(h: Handle, cells: Arena(Cell)) -> Bool {
+  arena.get_option(handle_id(h), cells) |> option.is_some
+}
+
+// without those of realms that are gone, whose ids others may get
+fn living_statics(st: Agent, cells: Arena(Cell)) -> types.LegacyStatics {
+  let last = st.regexp_statics
+  let is_living = fn(constructor) { is_cell(handle_at(constructor), cells) }
+  let others = dict.filter(last.others, fn(id, _) { is_living(id) })
+  use <- bool.guard(
+    is_living(last.constructor),
+    types.LegacyStatics(..last, others:),
+  )
+  let running = handle_id(st.realm.regexp.constructor)
+  let now =
+    dict.get(others, running)
+    |> result.lazy_unwrap(fn() { types.no_legacy_statics(running) })
+  types.LegacyStatics(..now, others: dict.delete(others, running))
 }
 
 // finding the shapes that objects have goes through every cell, so there have to
@@ -952,6 +983,7 @@ fn drop_handled_rejections(st: Agent) -> Agent {
 // frees only ids from w up, which is young_start or later. Older cells reach
 // those only if written or made since the last gc
 fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
+  let st = rt_store.save_realm(st)
   let store = st.store
   let meta = store.meta
   let Above(cells:, survivors:, walked:, cleanups:, ..) =
@@ -984,6 +1016,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
       meta: types.StoreMeta(
         ..meta,
         live_count: meta.live_count + w - meta.young_start + survivors,
+        realms: list.filter(meta.realms, is_cell(_, cells)),
         old_gen: cells,
         young_start: st.next_id,
         minors_since_major: meta.minors_since_major + thresholds,
@@ -1049,6 +1082,7 @@ fn still_kept(
 // be alive, so it walks all of those but the kept ones, and since a major of the
 // outermost run may yet free them, ids are not handed out again
 fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
+  let st = rt_store.save_realm(st)
   let store = st.store
   let meta = store.meta
   let before = case meta.kept.below {
@@ -1082,6 +1116,7 @@ fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
       meta: types.StoreMeta(
         ..meta,
         live_count:,
+        realms: list.filter(meta.realms, is_cell(_, cells)),
         old_gen: cells,
         young_start: st.next_id,
         minors_since_major: meta.minors_since_major + 1,

@@ -1,6 +1,6 @@
 %% §25.5.1 json text to json.gleam's JsonValue, by offset into one binary.
 -module(arc_rt_json_ffi).
--export([parse_value/2, parsed_object/2, plain_enumerable_keys/1, shaped_keys/1,
+-export([parse_value/2, parsed_object/2, env/1, object_cell/3, learnt_by/1, plain_enumerable_keys/1, shaped_keys/1,
          plain_parse/2, put_plainly/4]).
 
 -include("../arc_rt_layout.hrl").
@@ -612,6 +612,32 @@ parsed_object([], St, Members) ->
         {Cell, {St1, Seen, _}} -> {parsed_object, Cell, St1};
         {Cell, {St1, Seen1, _}} -> {parsed_object, Cell, seen_keys(St1, Seen1)};
         miss -> repeated_key
+    end.
+
+%% for what reads objects from something else than text
+
+env(St) -> {St, ?SEEN(St), #{}}.
+
+%% {cell, Env} for an object of Members, after Nth others, or miss where it has a name twice
+object_cell(Env, [V | Acc] = Members, Nth) ->
+    case known_cell(Env, Acc, V) of
+        miss ->
+            case object_cell(Env, Members) of
+                {Cell, Env1} ->
+                    Made = [element(?AGENT_NEXT_ID, element(1, Env1)) + Nth],
+                    {Cell, learnt(Env1, Cell, Acc, Made)};
+                miss -> miss
+            end;
+        Cell -> {Cell, Env}
+    end;
+object_cell(Env, [], _) ->
+    {{?PLAIN_EMPTY_HELD, object_proto(element(1, Env))}, Env}.
+
+%% the agent, with the lists of keys that were met
+learnt_by({St, Seen, _}) ->
+    case ?SEEN(St) of
+        Seen -> St;
+        _ -> seen_keys(St, Seen)
     end.
 
 %% Members has the values and keys in turns, the last first. a shape is there for good,

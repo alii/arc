@@ -3,7 +3,8 @@
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3,
          kept_set/3, code_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, is_watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
-         shared_start/1, once_for_start/2, shared_as/2, with_room/2, binaries_piled_up/0, collected/0, without_garbage/1,
+         shared_start/1, once_for_start/2, shared_as/2, with_room/2, binaries_piled_up/0, collected/0, free_after/0,
+         without_garbage/1,
          weighed/2, with_large/3, with_shared/2, much_in/2, numbers_grown/3, weighed_text/2,
          with_joined/2, with_joined/3, with_made/2, small_promise/3, new_array/2, new_array_of/2,
          compact_array/1]).
@@ -513,11 +514,16 @@ look_at_old(Needed, Minors) ->
 
 
 piled_up(Now, Alive) when is_integer(Alive), Now - Alive >= max(?MUCH_MORE, Alive) ->
-    put(?BINARIES, freeing),
+    free_after(),
     true;
 piled_up(Now, Alive) ->
     Now < Alive andalso put(?BINARIES, Now),
     false.
+
+%% the VM's own full collection follows the engine's next one
+free_after() ->
+    put(?BINARIES, freeing),
+    nil.
 
 %% once the engine has let go of them
 free_binaries() ->

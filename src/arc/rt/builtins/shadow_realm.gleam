@@ -28,7 +28,7 @@ pub fn init(
   st: Agent,
   object_proto: Handle,
   fn_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(BuiltinPair, Agent) {
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -99,7 +99,7 @@ fn construct(
 }
 
 // §3.1.1 validateshadowrealmobject
-fn require_shadow_realm(st: Agent, this: JsVal, method: String) -> Int {
+fn require_shadow_realm(st: Agent, this: JsVal, method: String) -> Handle {
   let brand =
     helpers.brand_of(st, this, fn(kind) {
       case kind {
@@ -119,7 +119,7 @@ fn require_shadow_realm(st: Agent, this: JsVal, method: String) -> Int {
 
 fn try_run_in_realm(
   st: Agent,
-  id: Int,
+  id: Handle,
   body: fn(Agent) -> #(a, Agent),
 ) -> #(rt_call.Completion(a), Agent) {
   use st <- rt_call.try_run(st)
@@ -129,8 +129,8 @@ fn try_run_in_realm(
 // §2.3 getwrappedvalue moves a value from the source realm into the target realm
 fn get_wrapped_value(
   st: Agent,
-  from: Int,
-  into: Int,
+  from: Handle,
+  into: Handle,
   val: JsVal,
 ) -> #(JsVal, Agent) {
   case classify(val) {
@@ -149,8 +149,8 @@ fn get_wrapped_value(
 
 fn wrap_all(
   st: Agent,
-  from: Int,
-  into: Int,
+  from: Handle,
+  into: Handle,
   vals: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   let #(wrapped, st) =
@@ -165,8 +165,8 @@ fn wrap_all(
 // §2.2 wrappedfunctioncreate, where into is callerrealm
 fn wrapped_function_create(
   st: Agent,
-  from: Int,
-  into: Int,
+  from: Handle,
+  into: Handle,
   target: Handle,
 ) -> #(JsVal, Agent) {
   // run the observable gets in the target's realm
@@ -220,7 +220,7 @@ fn copy_name_and_length(
 // §3.4.1 shadowrealm.prototype.evaluate
 fn evaluate(
   st: Agent,
-  own_realm: Int,
+  own_realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
@@ -248,8 +248,8 @@ fn evaluate(
 fn perform_shadow_realm_eval(
   st: Agent,
   source: String,
-  caller_realm: Int,
-  eval_realm: Int,
+  caller_realm: Handle,
+  eval_realm: Handle,
 ) -> #(JsVal, Agent) {
   let early = {
     use #(body, scopes) <- result.try(
@@ -283,8 +283,8 @@ fn perform_shadow_realm_eval(
 fn wrapped_function_call(
   st: Agent,
   target: Handle,
-  caller_realm: Int,
-  target_realm: Int,
+  caller_realm: Handle,
+  target_realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
@@ -309,7 +309,7 @@ fn wrapped_function_call(
 // §3.4.2 importvalue validates its arguments, then always rejects because we have no module loader
 fn import_value(
   st: Agent,
-  own_realm: Int,
+  own_realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {

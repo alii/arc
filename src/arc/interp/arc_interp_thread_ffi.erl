@@ -1572,6 +1572,16 @@ compared(V) -> V.
         ?PROPS:new_cell(T, Stack, ?ENV, N,
                         {?SARRAY_TAG, Items,
                          ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm)})).
+-define(LITERAL_PROTO(Given),
+        (case Given of
+             _ when ?IS_HANDLE(Given) -> {?SOME, Given};
+             null -> ?NONE;
+             _ -> ?OBJECT_PROTO
+         end)).
+%% whether nobody can tell that an array which nothing else can reach is iterated
+-define(ITER_OF_LITERAL,
+        arc_rt_iteration_ffi:of_array(
+            A, ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm))).
 %% the code another closure over this template has already been given
 -define(THREADED(Id, Name, Child),
         (case ?META(A)#store_meta.threaded of
@@ -1713,8 +1723,16 @@ op({cmp_local_const_jump, I, V, Op, Yes, No}, Pc, S, X) ->
     ?ARITH:compare(Op, local_const, place(I, X), compared(V), from(Yes, S, X), from(No, S, X),
                    ?SIGNED(Pc, S));
 op(new_object, Pc, S, X) ->
-    N = ?ON(c),
-    ?PUSHING(S, ?OBJECT({?PLAIN_EMPTY_HELD, ?OBJECT_PROTO}, St));
+    case after_proto(Pc, X) of
+        none ->
+            N = ?ON(c),
+            ?PUSHING(S, ?OBJECT({?PLAIN_EMPTY_HELD, ?OBJECT_PROTO}, St));
+        N ->
+            ?PUSHING(S, begin
+                [Proto | St1] = St,
+                ?OBJECT({?PLAIN_EMPTY_HELD, ?LITERAL_PROTO(Proto)}, St1)
+            end)
+    end;
 op({new_object_with, [], 0}, Pc, S, X) -> op(new_object, Pc, S, X);
 op({new_object_with, Keys0, Count}, Pc, S, X) ->
     Keys = [key(K, X) || K <- Keys0],
@@ -1726,7 +1744,10 @@ op({new_object_with, Keys0, Count}, Pc, S, X) ->
 op({new_object_shaped, Keys0, Count}, Pc, S, X) ->
     Keys = [key(K, X) || K <- Keys0],
     Step = 'arc@rt@obj':literal_step(Keys),
-    N = ?ON(c),
+    {Proto, N} = case after_proto(Pc, X) of
+        none -> {none, ?ON(c)};
+        After -> {given, After}
+    end,
     case literal_shape(X#cx.shapes, Step) of
         %% a shape is there for good, so a literal that never runs gets none
         miss ->
@@ -1734,30 +1755,17 @@ op({new_object_shaped, Keys0, Count}, Pc, S, X) ->
                 case literal_shape((A#agent.store)#store.shapes, Step) of
                     miss ->
                         {Shape, A1} = 'arc@rt@obj':literal_shape(A, Keys),
-                        ?GO((literal(Shape, Count, S, N)), T, St, A1);
-                    Shape -> ?GO((literal(Shape, Count, S, N)), T, St)
+                        ?GO((literal(Proto, Shape, Count, S, N)), T, St, A1);
+                    Shape -> ?GO((literal(Proto, Shape, Count, S, N)), T, St)
                 end
             end;
-        Shape -> literal(Shape, Count, S, N)
+        Shape -> literal(Proto, Shape, Count, S, N)
     end;
-op({array_from, Count}, Pc, S, X) ->
-    N = ?ON(c),
-    case {Count, S} of
-        {0, _} -> ?PUSHING(S, ?ARRAY({}, St));
-        {1, c} -> ?FN -> ?ARRAY({T}, St) end;
-        {2, c} -> fun(T, [U | St], ?ENV) -> ?ARRAY({U, T}, St) end;
-        {3, c} -> fun(T, [V, U | St], ?ENV) -> ?ARRAY({U, V, T}, St) end;
-        _ when Count > 64 ->
-            ?PUSHING(S, begin
-                {Items, St1} = popped(Count, St, []),
-                {Array, A1} = arc_rt_store_ffi:new_array(A, Items),
-                ?GO(N, Array, St1, A1)
-            end);
-        _ ->
-            ?PUSHING(S, begin
-                {Items, St1} = popped(Count, St, []),
-                ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
-            end)
+op({array_from, Count}, Pc, S, #cx{ops = Ops, pcs = Pcs} = X) ->
+    case element(Pc + 1, Ops) of
+        {unpack_array, Wanted, To} when not ?IN_MAP(Pc + 1, Pcs) ->
+            unpacked_literal(Count, Wanted, from(To, c, X), from(Pc + 2, c, X), S);
+        _ -> array_of(Count, Pc, S, X)
     end;
 op({array_of_constants, Items}, Pc, S, X) ->
     N = ?ON(c),
@@ -1791,8 +1799,8 @@ op({create_rest_array, From}, Pc, S, X) ->
 op({get_template_object, Site, _} = Op, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
-        Key = {element(?REALM_ID, A#agent.realm), ?UNIT_SITE(F#frame.unit#unit.id, Site)},
-        case ?META(A)#store_meta.template_objects of
+        Key = ?UNIT_SITE(F#frame.unit#unit.id, Site),
+        case element(?REALM_TEMPLATE_OBJECTS, A#agent.realm) of
             #{Key := Object} -> ?GO(N, Object, St);
             _ -> via(Op, St, ?ENV, N, Pc, c)
         end
@@ -2867,6 +2875,56 @@ closes_quietly(A, {?ARC_ITER, _, _, _, _} = Record) ->
     arc_interp_prop_ffi:get_field(A, Proto, ?RETURN_KEY) =:= undefined;
 closes_quietly(_, _) -> false.
 
+array_of(Count, Pc, S, X) ->
+    N = ?ON(c),
+    case {Count, S} of
+        {0, _} -> ?PUSHING(S, ?ARRAY({}, St));
+        {1, c} -> ?FN -> ?ARRAY({T}, St) end;
+        {2, c} -> fun(T, [U | St], ?ENV) -> ?ARRAY({U, T}, St) end;
+        {3, c} -> fun(T, [V, U | St], ?ENV) -> ?ARRAY({U, V, T}, St) end;
+        _ when Count > 64 ->
+            ?PUSHING(S, begin
+                {Items, St1} = popped(Count, St, []),
+                {Array, A1} = arc_rt_store_ffi:new_array(A, Items),
+                ?GO(N, Array, St1, A1)
+            end);
+        _ ->
+            ?PUSHING(S, begin
+                {Items, St1} = popped(Count, St, []),
+                ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
+            end)
+    end.
+
+%% [a, b] = [b, a]: no array is made, for as long as nobody can tell. N takes the first
+%% of the values in T, and Missed the array
+unpacked_literal(2, 2, Missed, N, c) ->
+    fun(T, [V | St] = St0, ?ENV) ->
+        case ?ITER_OF_LITERAL of
+            true -> ?GO(N, V, [T | St]);
+            Lesson -> unpacked_literal(Lesson, 2, 2, Missed, N, [T | St0], ?ENV)
+        end
+    end;
+unpacked_literal(Count, Wanted, Missed, N, S) ->
+    ?PUSHING(S, unpacked_literal(?ITER_OF_LITERAL, Count, Wanted, Missed, N, St, ?ENV)).
+
+unpacked_literal(Lesson, Count, Wanted, Missed, N, St, ?ENV) ->
+    {Values, St1} = popped(Count, St, []),
+    case Lesson of
+        false ->
+            {Array, A1} = arc_rt_store_ffi:new_array(A, Values),
+            ?GO(Missed, Array, St1, A1);
+        _ ->
+            [T | St2] = first_of(Wanted, Values, St1),
+            case Lesson of
+                true -> ?GO(N, T, St2);
+                _ -> ?GO(N, T, St2, arc_rt_iteration_ffi:learn(A, Lesson))
+            end
+    end.
+
+first_of(0, _, St) -> St;
+first_of(Wanted, [V | Values], St) -> [V | first_of(Wanted - 1, Values, St)];
+first_of(Wanted, [], St) -> [undefined | first_of(Wanted - 1, [], St)].
+
 popped(0, St, Items) -> {Items, St};
 popped(Count, [V | St], Items) -> popped(Count - 1, St, [V | Items]).
 
@@ -2896,7 +2954,20 @@ dropped(Count, [_ | List]) -> dropped(Count - 1, List).
 
 literal_shape(Shapes, Step) -> arc_rt_shapes_ffi:next(Shapes, ?BEFORE_LITERALS_SHAPE, Step).
 
-literal(Shape, Count, S, N) when ?IS_OP(N) ->
+%% {__proto__: p, ..}: where to go on after the two ops that give the object its prototype,
+%% which lies below the values of its first properties
+after_proto(Pc, #cx{ops = Ops, pcs = Pcs} = X)
+  when element(Pc + 1, Ops) =:= swap, element(Pc + 2, Ops) =:= set_proto,
+       not ?IN_MAP(Pc + 1, Pcs), not ?IN_MAP(Pc + 2, Pcs) ->
+    from(Pc + 3, c, X);
+after_proto(_, _) -> none.
+
+literal(given, Shape, Count, S, N) when ?IS_OP(N) ->
+    ?PUSHING(S, begin
+        {Values, [Proto | St1]} = popped(Count, St, []),
+        ?OBJECT(list_to_tuple([Shape, ?LITERAL_PROTO(Proto) | Values]), St1)
+    end);
+literal(none, Shape, Count, S, N) when ?IS_OP(N) ->
     case {Count, S} of
         {1, c} -> ?FN -> ?OBJECT({Shape, ?OBJECT_PROTO, T}, St) end;
         {2, c} -> fun(T, [U | St], ?ENV) -> ?OBJECT({Shape, ?OBJECT_PROTO, U, T}, St) end;

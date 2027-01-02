@@ -22,7 +22,7 @@ import gleam/result
 import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
-import spark/natives.{in_realm, text, texts, whole}
+import spark/natives.{in_realm, realm, text, texts, whole}
 import spark/syntax.{AsFunctionBody, AsModule, AsScript}
 
 /// what node's loader of es modules stands on: single modules that arc
@@ -56,7 +56,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
       use name, ctx <- text(ctx, args, 1)
       use first_line, ctx <- whole(ctx, args, 2)
       use source, ctx <- text(ctx, args, 3)
-      use realm, ctx <- whole(ctx, args, 4)
+      use realm, ctx <- realm(ctx, args, 4)
       let origin = UnitOrigin(name:, first_line:, referrer: key)
       case module.compile_alone(specifier.resolved(key), origin, source) {
         Error(error) -> {
@@ -80,7 +80,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
     // it asks for, and import.meta. Gives back each one's namespace and what
     // `run` takes
     HostMethod("link", 1, fn(ctx, args, _this) {
-      use realm, ctx <- whole(ctx, args, 0)
+      use realm, ctx <- realm(ctx, args, 0)
       let modules = list.drop(args, 1)
       case parts(ctx, brand, modules, []) {
         None -> host.type_error(ctx, "not a module")
@@ -94,7 +94,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
     // runs a module in a realm. If it waits at a top-level await, gives a promise
     // and what `line` takes
     HostMethod("run", 2, fn(ctx, args, _this) {
-      use realm, ctx <- whole(ctx, args, 1)
+      use realm, ctx <- realm(ctx, args, 1)
       case held(ctx, brand, host.arg_at(args, 0)) {
         Some(Ready(body:)) -> {
           let #(outcome, ctx) = {
@@ -123,9 +123,9 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
       }
       #(Ok(option.map(line, mk_int) |> option.unwrap(mk_undefined())), ctx)
     }),
-    // the number of the realm that asks
+    // the realm that asks
     HostMethod("realm", 0, fn(ctx, _args, _this) {
-      #(Ok(mk_int(ctx.agent.realm.id)), ctx)
+      #(Ok(mk_object(ctx.agent.realm.id)), ctx)
     }),
     // where the first thing is that makes a source invalid: its line and how
     // far into that it is, both from 0. Nothing if it's valid. After the source
@@ -182,7 +182,7 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
         HostFnEntry(call: fn(agent, args, this, _new_target) {
           let #(result, ctx) =
             host.from_agent(agent, brand)
-            |> host.call(callback, this, [mk_int(agent.realm.id), ..args])
+            |> host.call(callback, this, [mk_object(agent.realm.id), ..args])
           #(result, ctx.agent)
         })
       let agent = ctx.agent

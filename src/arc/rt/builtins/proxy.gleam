@@ -47,7 +47,6 @@ pub fn init(
         ]),
       ),
     )
-  let st = rt_store.pin_root(st, ctor_h)
   #(types.builtin_pair(prototype: object_proto, constructor: ctor_h), st)
 }
 

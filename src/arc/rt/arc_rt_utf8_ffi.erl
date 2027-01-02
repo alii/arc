@@ -167,7 +167,8 @@ split(Hay, Sep, Lim) when is_binary(Hay), byte_size(Hay) =< ?SHORT_SEARCH; Lim =
     parts(Hay, Sep, 0, Lim);
 split(Hay, Sep, Lim) ->
     Parts = binary:split(Hay, Sep, [global]),
-    case length(Parts) of
+    case erlang:length(Parts) of
+        1 -> [Hay];
         N when N > Lim -> lists:sublist(Parts, Lim);
         N when N =< ?FEW_PARTS, byte_size(Hay) > ?WORTH_LETTING_GO ->
             [arc_bytes_ffi:own(Part) || Part <- Parts];
@@ -199,7 +200,10 @@ next_parts({Hay, Sep, Start, Seen, Lim}) ->
 %% search is non-empty. atomvm's replace refuses an empty text
 replace_literal(<<>>, _, _, _) -> <<>>;
 replace_literal(Hay, Search, Repl, true) when is_binary(Hay), byte_size(Hay) =< ?PART ->
-    binary:replace(Hay, Search, Repl, [global]);
+    case find(Hay, Search, 0) of
+        nomatch -> Hay;
+        _ -> binary:replace(Hay, Search, Repl, [global])
+    end;
 replace_literal(Hay, Search, Repl, true) -> replace_parts(Hay, Search, Repl, 0, 0, []);
 replace_literal(Hay, Search, Repl, false) ->
     case find(Hay, Search, 0) of
@@ -231,6 +235,7 @@ replaced([], _, _, Done, Acc) -> {Done, Acc}.
 repeat(Bin, N) when N > 1024, byte_size(Bin) < 1024 ->
     Block = binary:copy(Bin, 1024),
     iolist_to_binary([binary:copy(Bin, N rem 1024) | lists:duplicate(N div 1024, Block)]);
+repeat(Bin, 1) -> Bin;
 repeat(Bin, N) when N > 0 -> binary:copy(Bin, N);
 repeat(_, _) -> <<>>.
 
@@ -346,19 +351,27 @@ lower(Rest, Acc) -> <<Acc/binary, (string:lowercase(Rest))/binary>>.
 
 trim_js_ws(Bin) -> trim_trailing_js_ws(trim_leading_js_ws(Bin)).
 
-trim_leading_js_ws(<<C, R/binary>>)
+%% a text with nothing to trim is given back itself and not as a piece of itself, since
+%% the next append to a piece copies it
+trim_leading_js_ws(Bin) ->
+    case after_js_ws(Bin) of
+        Rest when byte_size(Rest) =:= byte_size(Bin) -> Bin;
+        Rest -> Rest
+    end.
+
+after_js_ws(<<C, R/binary>>)
     when C =:= 16#09; C =:= 16#0A; C =:= 16#0B; C =:= 16#0C; C =:= 16#0D;
          C =:= 16#20 ->
-    trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#C2, 16#A0, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E1, 16#9A, 16#80, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E2, 16#80, C, R/binary>>)
+    after_js_ws(R);
+after_js_ws(<<16#C2, 16#A0, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#E1, 16#9A, 16#80, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#E2, 16#80, C, R/binary>>)
     when C >= 16#80, C =< 16#8A; C =:= 16#A8; C =:= 16#A9; C =:= 16#AF ->
-    trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E2, 16#81, 16#9F, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#E3, 16#80, 16#80, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(<<16#EF, 16#BB, 16#BF, R/binary>>) -> trim_leading_js_ws(R);
-trim_leading_js_ws(Bin) -> Bin.
+    after_js_ws(R);
+after_js_ws(<<16#E2, 16#81, 16#9F, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#E3, 16#80, 16#80, R/binary>>) -> after_js_ws(R);
+after_js_ws(<<16#EF, 16#BB, 16#BF, R/binary>>) -> after_js_ws(R);
+after_js_ws(Bin) -> Bin.
 
 trim_trailing_js_ws(Bin) when is_binary(Bin) ->
     Size = byte_size(Bin),

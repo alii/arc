@@ -1,6 +1,7 @@
 // how much a run may keep outside its process's heap before every collection is a full one
 
 import arc/compiler/compile_task
+import arc/rt/gc as rt_gc
 import arc/rt/store
 import arc/rt/utf8
 import gleam/string
@@ -8,6 +9,9 @@ import rt_helpers
 
 @external(erlang, "rt_helpers_ffi", "least_binary_room")
 fn least_binary_room() -> Int
+
+@external(erlang, "rt_helpers_ffi", "held_in_binaries")
+fn held_in_binaries() -> Int
 
 @external(erlang, "rt_helpers_ffi", "collect")
 fn collect() -> Nil
@@ -107,4 +111,34 @@ pub fn much_that_is_kept_has_room_and_may_double_test() {
   let most = utf8.repeat("0123456789abcdef", 2_000_000)
   assert store.binaries_piled_up()
   assert string.byte_size(text <> more <> most) == 104_000_000
+}
+
+pub fn a_collection_a_program_asked_for_gives_memory_back_test() {
+  use <- in_another_process
+  use <- store.with_room(rt_helpers.agent())
+  let st = rt_gc.collect_some(rt_helpers.agent(), [])
+  drop_a_long_text()
+  let st = rt_gc.collect_some(st, [])
+  store.collected()
+  assert held_in_binaries() >= 1_048_576
+  // in a run twice, then between two
+  let st = rt_gc.collect_in_run(rt_gc.collect_soon(st), [], st.next_id)
+  store.collected()
+  assert held_in_binaries() < 1_048_576
+  drop_a_long_text()
+  let st = rt_gc.collect_in_run(st, [], st.next_id)
+  store.collected()
+  assert held_in_binaries() >= 1_048_576
+  let st = rt_gc.collect_in_run(rt_gc.collect_soon(st), [], st.next_id)
+  store.collected()
+  assert held_in_binaries() < 1_048_576
+  drop_a_long_text()
+  let _ = rt_gc.collect_some(st, [])
+  store.collected()
+  assert held_in_binaries() < 1_048_576
+}
+
+fn drop_a_long_text() -> Nil {
+  let text = utf8.repeat("0123456789abcdef", 65_536)
+  assert string.byte_size(text) == 1_048_576
 }

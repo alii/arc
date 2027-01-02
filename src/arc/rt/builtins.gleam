@@ -67,14 +67,20 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 
 pub fn new_agent(hooks: HostHooks) -> Agent {
-  let st = {
+  seed_ops(rt_store.with_hooks(start(hooks), hooks))
+}
+
+fn start(hooks: HostHooks) -> Agent {
+  {
     use <- shared_start
     let #(realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
     let regexp_statics =
       types.no_legacy_statics(types.handle_id(realm.regexp.constructor))
-    rt_gc.keep_all(known_from_the_start(Agent(..st, regexp_statics:)))
+    Agent(..st, regexp_statics:)
+    |> rt_store.pin_root(realm.id)
+    |> known_from_the_start
+    |> rt_gc.keep_all
   }
-  seed_ops(rt_store.with_hooks(st, hooks))
 }
 
 @external(erlang, "arc_rt_iteration_ffi", "known_from_the_start")
@@ -85,12 +91,10 @@ fn known_from_the_start(st: Agent) -> Agent
 @external(erlang, "arc_rt_store_ffi", "shared_start")
 fn shared_start(make: fn() -> Agent) -> Agent
 
-// allocation order matters for prototype wiring
+// allocation order matters for prototype wiring. Functions name the realm by its
+// cell, which comes first and gets what was made at the end
 fn init_realm(st: Agent) -> #(Realm, Agent) {
-  let id =
-    dict.fold(st.store.meta.realms, st.realm.id + 1, fn(next, known, _realm) {
-      int.max(next, known + 1)
-    })
+  let #(id, st) = rt_store.cell_new(st, rt_store.realm_cell(st.realm))
   let #(object_proto, st) = common.alloc_proto(st, None, prop_map.new())
   let #(#(function, throw_type_error), st) =
     b_function.init(st, object_proto, id)
@@ -272,84 +276,25 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         regexp_props:,
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
+      template_objects: dict.new(),
     )
-  let assert KHandle(values) = classify(array_values)
-  let st = list.fold([values, ..realm_handles(realm)], st, rt_store.pin_root)
-  let realms = dict.insert(st.store.meta.realms, id, realm)
-  let st = rt_store.with_meta(st, types.StoreMeta(..st.store.meta, realms:))
-  let st = Agent(..st, realm:, globals: dict.new())
-  #(realm, st)
+  let st = rt_store.cell_set(st, id, rt_store.realm_cell(realm))
+  let meta = st.store.meta
+  let st =
+    rt_store.with_meta(st, types.StoreMeta(..meta, realms: [id, ..meta.realms]))
+  #(realm, Agent(..st, realm:, globals: dict.new()))
 }
 
-// must stay exhaustive over the realm record fields
-fn realm_handles(r: Realm) -> List(Handle) {
-  let pair = fn(bt: BuiltinPair) { [bt.prototype, bt.constructor] }
-  let typed_arrays =
-    dict.fold(r.typed_arrays.by_kind, [], fn(acc, _kind, bt) {
-      [bt.prototype, bt.constructor, ..acc]
-    })
-  list.flatten([
-    pair(r.object),
-    pair(r.function),
-    pair(r.array),
-    pair(r.string),
-    pair(r.number),
-    pair(r.boolean),
-    pair(r.symbol),
-    pair(r.bigint),
-    pair(r.error),
-    pair(r.type_error),
-    pair(r.reference_error),
-    pair(r.range_error),
-    pair(r.syntax_error),
-    pair(r.eval_error),
-    pair(r.uri_error),
-    pair(r.aggregate_error),
-    pair(r.suppressed_error),
-    pair(r.map),
-    pair(r.set),
-    pair(r.weak_map),
-    pair(r.weak_set),
-    pair(r.date),
-    pair(r.regexp),
-    pair(r.promise),
-    pair(r.proxy),
-    pair(r.array_buffer),
-    pair(r.shared_array_buffer),
-    pair(r.data_view),
-    pair(r.iterator),
-    pair(r.generator),
-    pair(r.generator_fn),
-    pair(r.async_fn),
-    pair(r.async_gen),
-    typed_arrays,
-    [
-      r.math,
-      r.json,
-      r.reflect,
-      r.console,
-      r.atomics,
-      r.iterator_proto,
-      r.array_iter_proto,
-      r.string_iter_proto,
-      r.map_iter_proto,
-      r.set_iter_proto,
-      r.async_iterator_proto,
-      r.async_from_sync_proto,
-      r.iterator_helper_proto,
-      r.wrap_for_valid_proto,
-      r.regexp_string_iter_proto,
-      r.throw_type_error,
-      r.global_object,
-    ],
-  ])
-}
-
+/// a realm besides the running one. It goes once nothing names it any more
 pub fn create_realm(st: Agent) -> #(Realm, Agent) {
-  let origin = st.realm
-  let #(realm, st) = init_realm(Agent(..st, realm: types.unset_realm()))
-  #(realm, Agent(..st, realm: origin, globals: dict.new()))
+  let #(realm, st) = copied(start(st.store.meta.hooks), st)
+  let meta = st.store.meta
+  let realms = [realm.id, ..meta.realms]
+  #(realm, rt_store.with_meta(st, types.StoreMeta(..meta, realms:)))
 }
+
+@external(erlang, "arc_rt_copied_realm_ffi", "copied")
+fn copied(start: Agent, st: Agent) -> #(Realm, Agent)
 
 pub fn seed_ops(st: Agent) -> Agent {
   let store = st.store
@@ -527,7 +472,6 @@ fn alloc_global_object(
         common.named_props(props),
       ),
     )
-  let st = rt_store.pin_root(st, global_h)
   let #(self_prop, st) = rt_store.builtin_property(st, mk_object(global_h))
   let st = common.add_named_property(st, global_h, "globalThis", self_prop)
   #(global_h, st)

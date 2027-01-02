@@ -82,7 +82,7 @@ method(string_prototype_repeat, S, [N]) when ?IS_INT(N), N >= 0 ->
     case text(S) of
         Text when byte_size(Text) * N > ?MAX_ANSWER -> miss;
         S -> ?TEXT:repeat(S, N);
-        Text -> ?STRING:from_text(?TEXT:repeat(Text, N))
+        Text -> ?STRING:from_text_of(?TEXT:repeat(Text, N), S, S)
     end;
 method(string_prototype_pad_start, S, [To]) when ?IS_INT(To), To =< ?MAX_ANSWER ->
     joined(filler(To - size(S), <<" ">>), S);

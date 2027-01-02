@@ -19,7 +19,7 @@ pub fn init(
   iterator_proto: Handle,
   fn_proto: Handle,
   fn_ctor: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(#(BuiltinPair, BuiltinPair), Agent) {
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -52,7 +52,7 @@ pub fn init_async(
   async_iterator_proto: Handle,
   fn_proto: Handle,
   fn_ctor: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(#(BuiltinPair, BuiltinPair), Agent) {
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -87,7 +87,7 @@ pub fn init_async_function(
   st: Agent,
   fn_proto: Handle,
   fn_ctor: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(BuiltinPair, Agent) {
   init_function_intrinsic(
     st,
@@ -130,7 +130,6 @@ fn init_function_intrinsic(
         ]),
       ),
     )
-  let st = rt_store.pin_root(st, ctor_h)
   let #(ctor_prop, st) = rt_store.frozen_property(st, mk_object(ctor_h))
   let ctor_prop = common.make_configurable(ctor_prop)
   let #(proto_props, st) = case generator_proto {

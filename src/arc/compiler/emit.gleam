@@ -11,6 +11,7 @@ import arc/bytecode/opcode.{
   IrUnpackArray, IterCloseGuard,
 }
 import arc/compiler/ast_util
+import arc/compiler/compile_task
 import arc/compiler/const_fold
 import arc/compiler/name_id
 import arc/compiler/scope.{
@@ -18,11 +19,13 @@ import arc/compiler/scope.{
   GlobalLexical, LetBinding, LocalLexical, ParamBinding, ToGlobal, ToHolder,
   VarBinding, root_scope_id,
 }
+import arc/compiler/template.{type FunctionCode, type Stub, FunctionCode, Stub}
 import arc/internal/bytes
 import arc/internal/tree_array
 import arc/module/summary
 import arc/parser/ast
 import arc/parser/regex
+import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/limits
 import arc/rt/types.{
   type JsVal, mk_bigint, mk_bool, mk_null, mk_string, mk_tdz, mk_undefined,
@@ -34,56 +37,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
-
-/// the code of a function or of a whole unit, and what its frame has to hold
-pub type FunctionCode {
-  FunctionCode(
-    scope_id: ScopeId,
-    name: Option(String),
-    arity: Int,
-    length: Int,
-    // newest first
-    code: List(IrOp),
-    children: List(Child),
-    // with the scratch slots
-    local_count: Int,
-    // how many captures sit together in a tuple instead of in slots
-    nested_captures: Int,
-    // which of its own lexical slots the code reads
-    lexical_read: lexical.LexicalRefs,
-    // for each closure of a waiting function, the slots it captures
-    lent: List(List(Int)),
-    is_strict: Bool,
-    is_arrow: Bool,
-    is_derived_constructor: Bool,
-    is_generator: Bool,
-    is_async: Bool,
-    is_constructor: Bool,
-    is_class_constructor: Bool,
-    references_arguments: Bool,
-    code_kind: lexical.CodeKind,
-  )
-}
-
-pub type Child {
-  Compiled(FunctionCode)
-  // left for its first call to compile. All that are alike in this share one
-  // child, and the rest is in the op that makes the closure
-  Waits(Stub)
-}
-
-pub type Stub {
-  Stub(
-    // the captured values and the function's record
-    env_size: Int,
-    is_strict: Bool,
-    is_arrow: Bool,
-    is_generator: Bool,
-    is_async: Bool,
-    is_constructor: Bool,
-    code_kind: lexical.CodeKind,
-  )
-}
 
 pub type ModuleCode {
   ModuleCode(
@@ -147,7 +100,8 @@ type Place {
 // what the code so far has asked for
 type Made {
   Made(
-    children: List(Child),
+    // newest first
+    children: List(FuncTemplate),
     next_child: Int,
     // the child each kind of lazy function shares
     stub_indices: Dict(Stub, Int),
@@ -857,10 +811,7 @@ fn emit_classic_loop(
   let e = emit_ir(e, IrLabel(loop_continue))
   let e = list.fold(per_iter, e, emit_var_rebox)
   use e <- result.map(case update {
-    Some(upd) -> {
-      use e <- result.map(emit_expr(e, for_effect(upd)))
-      emit_op(e, opcode.Pop)
-    }
+    Some(upd) -> emit_effect(e, upd)
     None -> Ok(e)
   })
   let e = Emitter(..e, code: list.append(test_code, e.code))
@@ -2217,13 +2168,17 @@ fn add_child(e: Emitter, child: FunctionCode) -> #(Int, Emitter) {
     False -> e
   }
   let index = e.made.next_child
-  let children = [Compiled(child), ..e.made.children]
+  compile_task.after_full_collection()
+  // its code takes many times the room that the template does
+  let child = template.of_function(child, e.function.tree, e.function.info)
+  let children = [child, ..e.made.children]
   #(index, Emitter(..e, made: Made(..e.made, children:, next_child: index + 1)))
 }
 
 // the op that makes a closure of a function that waits. Its stub is shared with
 // those before it that are alike
 fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
+  compile_task.after_full_collection()
   let LazyClosure(slots:, record:) = closure
   let lent = [slots, ..e.made.lent]
   let #(stub_index, made) = case dict.get(e.made.stub_indices, stub) {
@@ -2234,7 +2189,7 @@ fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
         Made(
           ..e.made,
           lent:,
-          children: [Waits(stub), ..e.made.children],
+          children: [template.of_stub(stub), ..e.made.children],
           next_child: index + 1,
           stub_indices: dict.insert(e.made.stub_indices, stub, index),
         )
@@ -3224,20 +3179,57 @@ fn splice_arguments_setup(
   Emitter(..e, code: list.flatten([code, args_setup_rev, pre_args_code]))
 }
 
-// postfix x++ for effect takes the prefix lowering
-fn for_effect(expr: ast.Expression) -> ast.Expression {
+/// runs an expression that nothing asks the value of, and leaves nothing behind
+fn emit_effect(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
   case expr {
+    // x++ needs no old value kept then
     ast.UpdateExpression(span, op, False, arg) ->
       ast.UpdateExpression(span, op, prefix: True, argument: arg)
-    ast.SequenceExpression(span, exprs) ->
-      case list.reverse(exprs) {
-        [last, ..init] ->
-          ast.SequenceExpression(span, list.reverse([for_effect(last), ..init]))
-        [] -> expr
+      |> emit_expr(e, _)
+      |> result.map(emit_op(_, opcode.Pop))
+    ast.SequenceExpression(_, exprs) -> list.try_fold(exprs, e, emit_effect)
+    ast.AssignmentExpression(_, ast.Assign, target, right) ->
+      case ast_util.unwrap_parens(target) {
+        ast.ArrayExpression(_, elements) -> {
+          use #(fresh, e) <- result.try(emit_unpacked(e, right))
+          emit_array_assign(e, elements, fresh:)
+        }
+        ast.ObjectExpression(..) as pattern -> {
+          use e <- result.try(emit_expr(e, right))
+          emit_destructuring_assign(e, pattern)
+        }
+        _ -> result.map(emit_expr(e, expr), emit_op(_, opcode.Pop))
       }
-    _ -> expr
+    _ -> result.map(emit_expr(e, expr), emit_op(_, opcode.Pop))
   }
 }
+
+/// A value that an array pattern takes apart. True when it is an array literal,
+/// which nothing else can reach: then the array needs no making, as the ops for
+/// making it and taking it apart are run as one (see unpacked_literal in
+/// arc_interp_thread_ffi)
+fn emit_unpacked(
+  e: Emitter,
+  source: ast.Expression,
+) -> Result(#(Bool, Emitter), EmitError) {
+  let elements = case source {
+    ast.ArrayExpression(_, elements) -> elements
+    ast.ConstantArray(_, values) -> const_fold.literals(values)
+    _ -> []
+  }
+  let as_one =
+    elements != []
+    && list.length(elements) <= max_unpacked_literal
+    && !list.contains(elements, None)
+    && !ast_util.has_spread_element(elements)
+  use <- bool.lazy_guard(!as_one, fn() {
+    result.map(emit_expr(e, source), fn(e) { #(False, e) })
+  })
+  use #(count, _, e) <- result.map(emit_elements(e, elements))
+  #(True, emit_op(e, opcode.ArrayFrom(count)))
+}
+
+const max_unpacked_literal = 16
 
 fn emit_stmts(
   e: Emitter,
@@ -3275,8 +3267,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
     ast.ExpressionStatement(expression: expr, ..) ->
       case e.place.completion_var {
         Some(v) -> result.map(emit_expr(e, expr), emit_scratch_put(_, v))
-        None ->
-          result.map(emit_expr(e, for_effect(expr)), emit_op(_, opcode.Pop))
+        None -> emit_effect(e, expr)
       }
 
     ast.BlockStatement(body) -> emit_block(e, body, tail: False)
@@ -3489,6 +3480,10 @@ fn emit_variable_declarator(
         None, True -> Ok(init_lex(push_const(e, mk_undefined()), name))
         None, False -> Ok(e)
       }
+    }
+    ast.VariableDeclarator(ast.ArrayPattern(elements), Some(init_expr)) -> {
+      use #(fresh, e) <- result.try(emit_unpacked(e, init_expr))
+      emit_array_bind(e, elements, ast_util.binding_kind_of(kind), fresh:)
     }
     ast.VariableDeclarator(pattern, init) -> {
       use e <- result.try(case init {
@@ -3859,31 +3854,31 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
 
     ast.SequenceExpression(_, exprs) -> emit_sequence(e, exprs)
 
-    // leading static-key data props go into one NewObjectWith
-    ast.ObjectExpression(_, properties) -> {
-      use #(LiteralHead(keys:, names:, rest:, ..), e) <- result.try(
-        emit_literal_head(
-          e,
-          LiteralHead(keys: [], names: [], seen: set.new(), rest: properties),
-        ),
-      )
-      let count = list.length(keys)
-      case keys, rest {
-        [], _ ->
-          emit_op(e, opcode.NewObject)
-          |> list.try_fold(rest, _, emit_object_property)
-        _, _ -> {
-          let e = case
-            count <= limits.max_shape_slots && list.all(rest, keeps_shape)
-          {
-            True ->
-              emit_op(e, opcode.NewObjectShaped(list.reverse(names), count))
-            False -> emit_op(e, opcode.NewObjectWith(keys, count))
-          }
-          list.try_fold(rest, e, emit_object_property)
+    ast.ObjectExpression(_, properties) ->
+      case properties {
+        // the object is made with its prototype
+        [
+          ast.InitProperty(
+            key: ast.IdentifierName(name: "__proto__", ..),
+            value:,
+            shorthand: False,
+          ),
+          ..rest
+        ]
+        | [
+            ast.InitProperty(
+              key: ast.StringName(value: "__proto__", ..),
+              value:,
+              shorthand: False,
+            ),
+            ..rest
+          ] -> {
+          use e <- result.try(emit_expr(e, value))
+          use e <- emit_object_literal(e, rest)
+          e |> emit_op(opcode.Swap) |> emit_op(opcode.SetProto)
         }
+        _ -> emit_object_literal(e, properties, fn(e) { e })
       }
-    }
 
     ast.MemberExpression(_, object, property) ->
       emit_member(e, expr, object, property)
@@ -4530,8 +4525,7 @@ fn emit_sequence(
     [] -> Ok(push_const(e, mk_undefined()))
     [only] -> emit_expr(e, only)
     [first, ..rest] -> {
-      use e <- result.try(emit_expr(e, for_effect(first)))
-      let e = emit_op(e, opcode.Pop)
+      use e <- result.try(emit_effect(e, first))
       emit_sequence(e, rest)
     }
   }
@@ -4624,6 +4618,31 @@ fn emit_arrow_closure(
   emit_closure(e, name, params, body_stmts, shape: Arrow(is_async:))
 }
 
+fn emit_object_literal(
+  e: Emitter,
+  properties: List(ast.Property),
+  // what comes right after the object is made, before all but its head is added
+  once_made: fn(Emitter) -> Emitter,
+) -> Result(Emitter, EmitError) {
+  use #(LiteralHead(keys:, names:, rest:, ..), e) <- result.try(
+    emit_literal_head(
+      e,
+      LiteralHead(keys: [], names: [], seen: set.new(), rest: properties),
+    ),
+  )
+  // leading static-key data props go into one op
+  let count = list.length(keys)
+  let made = case keys {
+    [] -> opcode.NewObject
+    _ ->
+      case count <= limits.max_shape_slots && list.all(rest, keeps_shape) {
+        True -> opcode.NewObjectShaped(list.reverse(names), count)
+        False -> opcode.NewObjectWith(keys, count)
+      }
+  }
+  list.try_fold(rest, once_made(emit_op(e, made)), emit_object_property)
+}
+
 // the leading distinct static-key data members of a literal, the last one first,
 // and what follows them
 type LiteralHead {
@@ -4678,14 +4697,11 @@ fn next_function_reads_home(e: Emitter) -> Bool {
   }
 }
 
-// an object has no shape once it has an accessor, a number for a key or another
-// prototype
+// an object has no shape once it has an accessor or a number for a key
 fn keeps_shape(property: ast.Property) -> Bool {
   case property {
     ast.AccessorProperty(..) -> False
     ast.SpreadProperty(..) -> True
-    ast.InitProperty(key: ast.IdentifierName(name: "__proto__", ..), ..)
-    | ast.InitProperty(key: ast.StringName(value: "__proto__", ..), ..) -> False
     ast.InitProperty(key:, ..) | ast.MethodProperty(key:, ..) ->
       case key {
         ast.NumberName(..) | ast.BigIntName(..) -> False
@@ -5281,16 +5297,8 @@ fn emit_destructuring_bind(
       )
     }
 
-    ast.ArrayPattern(elements) -> {
-      use e <- unpacking_plain_array(
-        e,
-        elements,
-        binds_silently(e, _, binding_kind),
-        fn(e, el) { emit_destructuring_bind(e, el, binding_kind) },
-      )
-      use e, _close_throw <- with_iterator_scaffold(e)
-      emit_array_elements(e, elements, binding_kind)
-    }
+    ast.ArrayPattern(elements) ->
+      emit_array_bind(e, elements, binding_kind, fresh: False)
 
     ast.AssignmentPattern(left, default_expr) -> {
       let name = case left {
@@ -5506,16 +5514,8 @@ fn emit_destructuring_assign(
           emit_destructuring_assign(e, left)
         }
 
-        ast.ArrayExpression(_, elements) -> {
-          use e <- unpacking_plain_array(
-            e,
-            elements,
-            assigns_silently(e, _),
-            emit_destructuring_assign,
-          )
-          use e, close_throw <- with_iterator_scaffold(e)
-          emit_array_assign_elements(e, elements, close_throw)
-        }
+        ast.ArrayExpression(_, elements) ->
+          emit_array_assign(e, elements, fresh: False)
 
         ast.ObjectExpression(_, properties) -> {
           let has_rest =
@@ -5548,6 +5548,58 @@ fn emit_destructuring_assign(
         // §13.15.5 early error the parser cannot always catch, e.g. ({...5} = {})
         _ -> Error(EarlySyntaxError("Invalid destructuring assignment target"))
       }
+  }
+}
+
+fn emit_array_bind(
+  e: Emitter,
+  elements: List(Option(ast.Pattern)),
+  binding_kind: BindingKind,
+  // nothing else can reach the array
+  fresh fresh: Bool,
+) -> Result(Emitter, EmitError) {
+  use e <- unpacking_plain_array(
+    e,
+    elements,
+    fn(element) {
+      case element {
+        ast.IdentifierPattern(..) if fresh -> True
+        _ -> binds_silently(e, element, binding_kind)
+      }
+    },
+    fn(e, element) { emit_destructuring_bind(e, element, binding_kind) },
+  )
+  use e, _close_throw <- with_iterator_scaffold(e)
+  emit_array_elements(e, elements, binding_kind)
+}
+
+fn emit_array_assign(
+  e: Emitter,
+  elements: List(Option(ast.Expression)),
+  fresh fresh: Bool,
+) -> Result(Emitter, EmitError) {
+  use e <- unpacking_plain_array(
+    e,
+    elements,
+    fn(target) { assigns_silently(e, target) || fresh && is_short(target) },
+    emit_destructuring_assign,
+  )
+  use e, close_throw <- with_iterator_scaffold(e)
+  emit_array_assign_elements(e, elements, close_throw)
+}
+
+// one that may be compiled twice: it makes no function and isn't long
+fn is_short(expr: ast.Expression) -> Bool {
+  case expr {
+    ast.Identifier(..)
+    | ast.ThisExpression(..)
+    | ast.NumberLiteral(..)
+    | ast.StringLiteral(..) -> True
+    ast.MemberExpression(_, object, ast.Dot(..)) -> is_short(object)
+    ast.MemberExpression(_, object, ast.Bracket(key)) ->
+      is_short(object) && is_short(key)
+    ast.BinaryExpression(_, _, left, right) -> is_short(left) && is_short(right)
+    _ -> False
   }
 }
 
