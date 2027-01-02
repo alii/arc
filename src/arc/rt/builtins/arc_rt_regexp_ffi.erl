@@ -1,15 +1,16 @@
 %% what regexp.gleam does once or more for every match
 -module(arc_rt_regexp_ffi).
--export([last_index/1, exec_result/5, captures/2, captures/3, by_name/2]).
+-export([only_last_index/1, exec_result/5, captures/2, captures/3, by_name/2]).
 -export([replace_spans/4, fill_spans/4, spliced/5]).
 -compile({inline, [spliced/5]}).
 
 -include("../arc_rt_layout.hrl").
 
-%% a regexp's own lastIndex when reading it can run nobody's code, else -1
-last_index(#{?KEY_ID(?LAST_INDEX_KEY) := {_, {?DATAPROPERTY_TAG, N, _, _, _, _}}})
-  when is_integer(N), N >= 0 -> N;
-last_index(_) -> -1.
+%% a regexp's own lastIndex when it has nothing else and neither reading nor writing
+%% it can run code or fail, else -1
+only_last_index(#{?KEY_ID(?LAST_INDEX_KEY) := {_, {?DATAPROPERTY_TAG, N, true, _, _, _}}} = Props)
+  when is_integer(N), N >= 0, map_size(Props) =:= 1 -> N;
+only_last_index(_) -> -1.
 
 %% §22.2.7.2 from step 20, with no indices. Values are the match and its groups.
 %% No seq handed out since is below 3, so what gets added later comes after these
