@@ -1702,8 +1702,8 @@ op({create_rest_array, From}, Pc, S, X) ->
 op({get_template_object, Site, _} = Op, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, begin
-        Key = {element(?REALM_ID, A#agent.realm), ?UNIT_SITE(F#frame.unit#unit.id, Site)},
-        case ?META(A)#store_meta.template_objects of
+        Key = ?UNIT_SITE(F#frame.unit#unit.id, Site),
+        case element(?REALM_TEMPLATE_OBJECTS, A#agent.realm) of
             #{Key := Object} -> ?GO(N, Object, St);
             _ -> via(Op, St, ?ENV, N, Pc, c)
         end

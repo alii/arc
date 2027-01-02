@@ -91,8 +91,7 @@ pub fn alloc_proto(
   proto: Option(Handle),
   props: PropMap(Property),
 ) -> #(Handle, Agent) {
-  let #(h, st) = rt_store.cell_new(st, plain_object(Ordinary, proto, props))
-  #(h, rt_store.pin_root(st, h))
+  rt_store.cell_new(st, plain_object(Ordinary, proto, props))
 }
 
 /// an object of the running realm. Of a name that is there twice the last counts
@@ -273,18 +272,16 @@ pub fn init_namespace(
   props: List(#(String, Property)),
 ) -> #(Handle, Agent) {
   let #(#(tag_key, tag), st) = string_tag_property(st, tag)
-  let #(h, st) =
-    rt_store.cell_new(
-      st,
-      SObject(
-        kind: Ordinary,
-        proto: Some(object_proto),
-        props: named_props(props) |> prop_map.insert(tag_key, tag),
-        elements: NoElements,
-        extensible: integrity.True,
-      ),
-    )
-  #(h, rt_store.pin_root(st, h))
+  rt_store.cell_new(
+    st,
+    SObject(
+      kind: Ordinary,
+      proto: Some(object_proto),
+      props: named_props(props) |> prop_map.insert(tag_key, tag),
+      elements: NoElements,
+      extensible: integrity.True,
+    ),
+  )
 }
 
 // installs a constructor over an already allocated prototype
@@ -316,7 +313,6 @@ pub fn init_type_on(
         named_props(ctor_all_props),
       ),
     )
-  let st = rt_store.pin_root(st, ctor_h)
   let #(all_proto_props, st) = proto_properties(st, ctor_h, proto_props)
   let st =
     rt_store.cell_update(st, proto_h, fn(cell) {

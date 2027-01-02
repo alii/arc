@@ -33,7 +33,7 @@ import gleam/string
 /// State by position
 pub type Writer {
   // `caller` is the realm that stringify was called from
-  Writer(replacer: Replacer, gap: String, caller: Int)
+  Writer(replacer: Replacer, gap: String, caller: Handle)
 }
 
 /// what the second argument asks for
@@ -58,7 +58,11 @@ pub type Stack
 /// what a property or an item is written under
 pub type Name
 
-pub fn stringify(st: Agent, args: List(JsVal), caller: Int) -> #(JsVal, Agent) {
+pub fn stringify(
+  st: Agent,
+  args: List(JsVal),
+  caller: Handle,
+) -> #(JsVal, Agent) {
   let val = helpers.first_arg_or_undefined(args)
   let #(replacer, st) = build_replacer(st, helpers.arg_at(args, 1), caller)
   let #(gap, st) = compute_gap(st, helpers.arg_at(args, 2))
@@ -458,7 +462,7 @@ fn no_stack() -> Stack {
 fn build_replacer(
   st: Agent,
   replacer: JsVal,
-  caller: Int,
+  caller: Handle,
 ) -> #(Replacer, Agent) {
   case classify(replacer) {
     KHandle(h) ->

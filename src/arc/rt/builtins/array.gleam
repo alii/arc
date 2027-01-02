@@ -42,7 +42,6 @@ import arc/rt/types.{
 }
 import arc/rt/val as rt_val
 import gleam/bool
-import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -1468,9 +1467,7 @@ fn species_general(
 
 fn is_foreign_array_ctor(st: Agent, ctor: Handle) -> Bool {
   ctor != st.realm.array.constructor
-  && list.any(dict.values(st.store.meta.realms), fn(r) {
-    r.array.constructor == ctor
-  })
+  && list.any(rt_store.realms(st), fn(r) { r.array.constructor == ctor })
 }
 
 fn species_construct(

@@ -3,15 +3,17 @@ import arc/bytecode/names
 import arc/host_hooks.{type HostHooks}
 import arc/rt/arena
 import arc/rt/limits
+import arc/rt/prop_map
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
-  type Property, type Store, type StoreMeta, type Unit, type UnitOrigin, Agent,
-  DataProperty, JsOps, Roots, SBox, Store, StoreMeta, Unit, handle_at, handle_id,
+  type Property, type Realm, type Store, type StoreMeta, type Unit,
+  type UnitOrigin, Agent, DataProperty, JsOps, RealmObj, Roots, SBox, SObject,
+  Store, StoreMeta, Unit, handle_at, handle_id,
 }
 import gleam/bool
 import gleam/dict
 import gleam/list
-import gleam/option.{type Option, None}
+import gleam/option.{type Option, None, Some}
 import gleam/set
 
 // young generation size in cells between minor gcs
@@ -140,9 +142,8 @@ pub fn new(hooks: HostHooks) -> Store {
         pins: 0,
         shapes: 0,
       ),
-      template_objects: dict.new(),
       host_fns: dict.new(),
-      realms: dict.new(),
+      realms: [],
       import_hook: None,
       waiters: [],
       tz_zones: dict.new(),
@@ -255,6 +256,39 @@ pub fn box_set(st: Agent, h: Handle, value: JsVal) -> Agent
 
 pub fn cell_update(st: Agent, h: Handle, f: fn(Cell) -> Cell) -> Agent {
   cell_set(st, h, f(cell_get(st, h)))
+}
+
+/// the realm that a handle is the id of, if that is still alive. What the running
+/// one has is in the agent
+pub fn realm_at(st: Agent, id: Handle) -> Option(Realm) {
+  case arena.get_option(handle_id(id), st.cells) {
+    Some(SObject(kind: RealmObj(realm:), ..)) -> Some(realm)
+    _ -> None
+  }
+}
+
+/// all realms, with what the running one has as it is now
+pub fn realms(st: Agent) -> List(Realm) {
+  use realm <- list.filter_map(st.store.meta.realms)
+  case realm == st.realm.id {
+    True -> Ok(st.realm)
+    False -> realm_at(st, realm) |> option.to_result(Nil)
+  }
+}
+
+/// puts what the running realm has now where the others find it
+pub fn save_realm(st: Agent) -> Agent {
+  let realm = st.realm
+  case realm_at(st, realm.id) {
+    Some(saved) if saved == realm -> st
+    Some(_) -> cell_set(st, realm.id, realm_cell(realm))
+    // it's still being made
+    None -> st
+  }
+}
+
+pub fn realm_cell(realm: Realm) -> Cell {
+  types.plain_object(RealmObj(realm:), None, prop_map.new())
 }
 
 pub fn cell_free(st: Agent, h: Handle) -> Agent {

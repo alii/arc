@@ -19,7 +19,6 @@ import arc/rt/types.{
 }
 import arc/rt/val as rt_val
 import gleam/bool
-import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -628,12 +627,15 @@ pub fn object_prototype(realm: Realm) -> Handle {
   realm.object.prototype
 }
 
-pub fn realm_by_id(st: Agent, id: Int) -> Realm {
+pub fn realm_by_id(st: Agent, id: Handle) -> Realm {
   use <- bool.guard(id == st.realm.id, st.realm)
-  case dict.get(st.store.meta.realms, id) {
-    Ok(r) -> r
-    Error(Nil) ->
-      panic as { "rt/call.realm_by_id: no realm with id " <> int.to_string(id) }
+  case rt_store.realm_at(st, id) {
+    Some(realm) -> realm
+    None ->
+      panic as {
+        "rt/call.realm_by_id: no realm with id "
+        <> int.to_string(types.handle_id(id))
+      }
   }
 }
 
@@ -642,7 +644,7 @@ pub fn function_realm(st: Agent, obj: Handle) -> Realm {
 }
 
 // §7.3.24 getfunctionrealm as a realm id
-fn get_function_realm(st: Agent, obj: Handle) -> Int {
+fn get_function_realm(st: Agent, obj: Handle) -> Handle {
   case rt_store.cell_get(st, obj) {
     SObject(kind: BytecodeFn(unit:, ..), ..) -> unit.realm
     SObject(kind: BoundFn(target:, ..), ..) -> get_function_realm(st, target)
@@ -662,7 +664,7 @@ fn get_function_realm(st: Agent, obj: Handle) -> Int {
   }
 }
 
-fn native_realm(token: NativeToken) -> Option(Int) {
+fn native_realm(token: NativeToken) -> Option(Handle) {
   case token {
     types.GlobalN(types.GlobalEval(realm:))
     | types.FunctionN(types.FunctionConstructor(realm:))
@@ -684,14 +686,14 @@ fn native_realm(token: NativeToken) -> Option(Int) {
   }
 }
 
-fn realm_of_function_proto(st: Agent, proto: Option(Handle)) -> Int {
+fn realm_of_function_proto(st: Agent, proto: Option(Handle)) -> Handle {
   let current = st.realm
   case proto {
     None -> current.id
     Some(p) -> {
       use <- bool.guard(is_function_proto_of(st, current, p), current.id)
       let found =
-        list.find(dict.values(st.store.meta.realms), fn(r) {
+        list.find(rt_store.realms(st), fn(r) {
           r.id != current.id && is_function_proto_of(st, r, p)
         })
       case found {

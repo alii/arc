@@ -398,8 +398,7 @@ pub fn get_template_object(
   cooked: List(JsVal),
   raw: List(String),
 ) -> #(JsVal, Agent) {
-  let site = #(st.realm.id, site)
-  case dict.get(st.store.meta.template_objects, site) {
+  case dict.get(st.realm.template_objects, site) {
     Ok(h) -> #(mk_object(h), st)
     Error(Nil) -> {
       let #(raw_v, st) = rt_obj.new_array(st, list.map(raw, mk_string))
@@ -418,20 +417,9 @@ pub fn get_template_object(
           configurable: False,
         )
       let st = b_object.freeze(st, tpl_h)
-      let st = rt_store.pin_root(st, tpl_h)
-      let st =
-        rt_store.with_meta(
-          st,
-          types.StoreMeta(
-            ..st.store.meta,
-            template_objects: dict.insert(
-              st.store.meta.template_objects,
-              site,
-              tpl_h,
-            ),
-          ),
-        )
-      #(tpl_v, st)
+      let template_objects = dict.insert(st.realm.template_objects, site, tpl_h)
+      let realm = types.Realm(..st.realm, template_objects:)
+      #(tpl_v, Agent(..st, realm:))
     }
   }
 }
