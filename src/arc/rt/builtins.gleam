@@ -539,6 +539,7 @@ pub fn plain_answer(
     ArrayN(types.ArrayIsArray), [v] -> b_array.plain_is_array(st, v)
     TypedArrayN(types.TypedArrayGetLength), [] ->
       typed_array.plain_length(st, this)
+    DateN(n), _ -> b_date.plain_answer(st, n, this)
     _, _ -> None
   }
 }
