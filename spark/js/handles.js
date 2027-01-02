@@ -802,12 +802,17 @@ class JSStream extends LibuvStreamWrap {
     return this.onreadstop();
   }
   write(given, bytes) {
-    const wrap = given ?? new WriteWrap();
-    streamBaseState[kBytesWritten] = bytes.byteLength;
-    streamBaseState[kLastWriteWasAsync] = 1;
-    this.bytesWritten += bytes.byteLength;
     const { buffer, byteOffset, byteLength } = bytes;
-    const status = this.onwrite(wrap, [Buffer.from(buffer, byteOffset, byteLength)]);
+    return this.writePieces(given, [Buffer.from(buffer, byteOffset, byteLength)]);
+  }
+  writePieces(given, pieces) {
+    const wrap = given ?? new WriteWrap();
+    const size = pieces.reduce((sum, piece) => sum + piece.byteLength, 0);
+    this.bytesWritten += size;
+    const status = this.onwrite(wrap, pieces);
+    // only now, since that may write to another handle
+    streamBaseState[kBytesWritten] = size;
+    streamBaseState[kLastWriteWasAsync] = 1;
     if (status !== 0) return status;
     return given ? 0 : wrap;
   }

@@ -34,6 +34,8 @@ import spark/fs
 import spark/global
 import spark/handles
 import spark/http
+import spark/http2
+import spark/http2_binding
 import spark/http_binding
 import spark/https
 import spark/minimatch
@@ -114,6 +116,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    http2.builtin(),
+    http2_binding.builtin(),
     https.builtin(),
     http.builtin(),
     http_binding.builtin(),

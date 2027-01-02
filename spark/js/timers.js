@@ -1346,6 +1346,11 @@ let phase = dueTimers;
 let turnedAt;
 let steps = 0;
 let outstanding = false;
+// what node's native side leaves for later, which goes before the immediates
+const natively = [];
+internal.soon = (callback) => {
+  natively.push(callback);
+};
 
 const nextExpiry = () => timers.timerListQueue.peek()?.expiry;
 const hasImmediates = () =>
@@ -1357,6 +1362,10 @@ loop.addSource({
     // other sources may never run out of things to do
     if (phase === answers && ++steps > 1000) phase = setImmediates;
     if (phase === setImmediates) {
+      if (!outstanding && natively.length > 0) {
+        natively.shift()();
+        return true;
+      }
       if (outstanding || hasImmediates()) {
         outstanding = true;
         run(processImmediate);
@@ -1381,11 +1390,11 @@ loop.addSource({
   // answers
   wait() {
     phase = setImmediates;
-    if (immediateInfo[kRefCount] > 0 || immediateInfo[kHasOutstanding] !== 0) return 0;
+    if (natively.length > 0 || immediateInfo[kRefCount] > 0 || immediateInfo[kHasOutstanding] !== 0) return 0;
     const expiry = nextExpiry();
     return expiry === undefined ? -1 : Math.max(expiry - now(), 0);
   },
-  alive: () => timeoutInfo[0] > 0 || immediateInfo[kRefCount] > 0,
+  alive: () => timeoutInfo[0] > 0 || immediateInfo[kRefCount] > 0 || natively.length > 0,
   resources: () => [
     ...new Array(timeoutInfo[0]).fill("Timeout"),
     ...new Array(immediateInfo[kRefCount]).fill("Immediate"),

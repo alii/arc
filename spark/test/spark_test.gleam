@@ -48,6 +48,9 @@ import spark/fs
 import spark/global
 import spark/handles
 import spark/http
+import spark/http2
+import spark/http2/hpack
+import spark/http2_binding
 import spark/http_binding
 import spark/http_parser
 import spark/https
@@ -177,6 +180,8 @@ fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    http2.builtin(),
+    http2_binding.builtin(),
     https.builtin(),
     http.builtin(),
     http_binding.builtin(),
@@ -229,7 +234,11 @@ fn made_up_machine(platform: Platform) -> Facts {
     arch: "pdp11",
     endianness: BigEndian,
     version: "v99.1.2",
-    versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
+    versions: [
+      #("node", "99.1.2"),
+      #("spark", "0.1.0"),
+      #("openssl", "3.5.0"),
+    ],
   )
 }
 
@@ -7075,6 +7084,267 @@ pub fn http_messages_are_read_as_node_does_test() {
   assert read([whole]) == expected
   assert read(cut) == expected
 }
+
+// appendix C.6 of RFC 7541, where a table of 256 bytes has to drop headers
+pub fn http2_headers_are_packed_as_in_the_rfc_test() {
+  let first = [
+    #("cache-control", "private"),
+    #("date", "Mon, 21 Oct 2013 20:13:21 GMT"),
+    #("location", "https://www.example.com"),
+  ]
+  let cookie = "foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1"
+  let blocks = [
+    #(
+      // the first has to say that the table got smaller
+      "3fe101488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3",
+      [#(":status", "302"), ..first],
+    ),
+    #("4883640effc1c0bf", [#(":status", "307"), ..first]),
+    #(
+      "88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007",
+      [
+        #(":status", "200"),
+        #("cache-control", "private"),
+        #("date", "Mon, 21 Oct 2013 20:13:22 GMT"),
+        #("location", "https://www.example.com"),
+        #("content-encoding", "gzip"),
+        #("set-cookie", cookie),
+      ],
+    ),
+  ]
+  use decoder, #(packed, headers) <- list.fold(
+    blocks,
+    hpack.allow(hpack.decoder(), 256),
+  )
+  let assert Ok(block) = bit_array.base16_decode(packed)
+  let assert Ok(#(read, decoder)) = hpack.decode(decoder, block)
+  assert list.map(read, fn(header) { #(text(header.name), text(header.value)) })
+    == headers
+  decoder
+}
+
+// the same script in node 26.11.1 gives these lines. What starts with < is a
+// frame that the server sent
+pub fn http2_frames_match_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const http2 = require('node:http2');
+      const { duplexPair } = require('node:stream');
+      const u32 = (n) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+      const frame = (type, flags, id, body = [], size = body.length) =>
+        Buffer.from([size >> 16, (size >> 8) & 255, size & 255, type, flags, ...u32(id), ...Buffer.from(body)]);
+      const field = (name, value) => [0, name.length, ...Buffer.from(name), value.length, ...Buffer.from(value)];
+      const get = (path, ...more) => [0x82, 0x86, ...field(':path', path), ...field(':authority', 'x'), ...more.flat()];
+      const post = (path, ...more) => [0x83, ...get(path, ...more).slice(1)];
+      const hello = [Buffer.from('PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n'), frame(4, 0, 0)];
+      const names = ['DATA', 'HEADERS', 'PRIORITY', 'RST', 'SETTINGS', 'PUSH', 'PING', 'GOAWAY', 'WINDOW', 'CONTINUATION'];
+      const show = (bytes) => {
+        const all = [];
+        while (bytes.length > 0) {
+          const size = bytes.readUIntBE(0, 3);
+          const body = bytes.subarray(9, 9 + size);
+          const text = bytes[3] === 0 ? body.toString() : body.toString('hex');
+          all.push([names[bytes[3]], bytes[4], bytes.readUInt32BE(5), text].join(' ').trim());
+          bytes = bytes.subarray(9 + size);
+        }
+        return all;
+      };
+      function talk(name, frames) {
+        return new Promise((resolve) => {
+          const [near, far] = duplexPair();
+          const sent = [];
+          const seen = [];
+          far.on('data', (bytes) => sent.push(bytes)).on('error', () => {});
+          const server = http2.createServer();
+          server.on('sessionError', (error) => seen.push('session ' + error.message));
+          server.on('stream', (stream, headers, flags) => {
+            const see = (what) => seen.push(stream.id + ' ' + what);
+            see(headers[':method'] + ' ' + headers[':path'] + ' ' + flags);
+            stream.on('data', (bytes) => see('data ' + bytes)).on('end', () => see('end')).on('aborted', () => see('aborted'));
+            stream.on('trailers', (trailers) => see('trailers ' + JSON.stringify(trailers)));
+            stream.on('error', (error) => see(error.message)).on('close', () => see('close ' + stream.rstCode));
+            if (headers[':path'] === '/wait') return;
+            stream.respond({ ':status': 200, date: 'now' }, { waitForTrailers: headers[':path'] === '/t' });
+            stream.on('wantTrailers', () => stream.sendTrailers({ bye: 'now' }));
+            if (headers[':path'] === '/push') {
+              stream.pushStream({ ':path': '/other' }, (error, pushed) => pushed.respond({ ':status': 204, date: 'now' }));
+            }
+            stream.end('hello there');
+          });
+          server.emit('connection', near);
+          const later = (turns, run) => (turns === 0 ? run() : setImmediate(later, turns - 1, run));
+          const feed = ([next, ...rest]) => {
+            if (next !== undefined) far.write(next);
+            later(next === undefined ? 20 : 5, () => (next === undefined ? done() : feed(rest)));
+          };
+          const done = () => {
+            out.push(name, ...show(Buffer.concat(sent)).map((line) => '  < ' + line), ...seen.map((line) => '  ' + line));
+            near.destroy();
+            resolve();
+          };
+          feed([...hello, ...frames]);
+        });
+      }
+      const cases = {
+        'a get': [frame(4, 1, 0), frame(1, 5, 1, get('/a'))],
+        'a post with trailers both ways': [frame(1, 4, 1, post('/t')), frame(0, 0, 1, 'body'), frame(1, 5, 1, field('sum', '1'))],
+        'padding, a priority and a continuation': [
+          frame(1, 0x2c, 1, [2, ...u32(0), 15, ...post('/a'), 0, 0]),
+          frame(0, 8, 1, [3, ...Buffer.from('ab'), 0, 0, 0]), frame(0, 1, 1, 'c'),
+          frame(1, 1, 3, get('/b').slice(0, 6)), frame(9, 4, 3, get('/b').slice(6)),
+        ],
+        'a small window': [frame(4, 0, 0, [0, 4, ...u32(5)]), frame(1, 5, 1, get('/a')), frame(8, 0, 1, u32(3)), frame(8, 0, 1, u32(9))],
+        'a push': [frame(1, 5, 1, get('/push'))],
+        'a ping and a reset': [frame(6, 0, 0, 'pingpong'), frame(1, 4, 1, post('/wait')), frame(3, 0, 1, u32(8))],
+        'a header that is not allowed': [frame(1, 5, 1, get('/a', field('Upper', 'x')))],
+        'less body than it said': [frame(1, 4, 1, post('/wait', field('content-length', '5'))), frame(0, 1, 1, 'four')],
+        'data for nothing': [frame(0, 0, 1, 'x')],
+        'headers after the end': [frame(1, 5, 1, get('/wait')), frame(1, 5, 1, get('/wait'))],
+        'a bad table index': [frame(1, 5, 1, [0xff, 0xff, 0x01])],
+        'a window too large': [frame(8, 0, 0, u32(2 ** 31 - 1))],
+        'a frame too large': [frame(0, 0, 1, [], 16385)],
+        'a setting out of range': [frame(4, 0, 0, [0, 5, ...u32(1)])],
+        'something between headers': [frame(1, 1, 1, get('/a')), frame(6, 0, 0, 'pingpong')],
+        'no greeting': [],
+      };
+      (async () => {
+        for (const [name, frames] of Object.entries(cases)) {
+          if (name === 'no greeting') hello[0] = Buffer.from('GET / HTTP/1.1\\r\\n\\r\\n');
+          await talk(name, frames);
+        }
+        const packed = http2.getPackedSettings({ headerTableSize: 1, enablePush: false });
+        out.push(packed.toString('hex'), JSON.stringify(http2.getUnpackedSettings(packed)));
+      })();
+      ",
+    )
+  assert out_lines(run_to_end(rt)) == string.split(http2_frames, "\n")
+}
+
+const http2_frames =
+  "a get
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < HEADERS 4 1 8861036e6f77
+  < DATA 1 1 hello there
+  1 GET /a 5
+  1 end
+  1 close 0
+a post with trailers both ways
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < HEADERS 4 1 8861036e6f77
+  < DATA 0 1 hello there
+  < HEADERS 5 1 4003627965036e6f77
+  1 POST /t 4
+  1 data body
+  1 trailers {\"sum\":\"1\"}
+  1 end
+  1 close 0
+padding, a priority and a continuation
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < HEADERS 4 1 8861036e6f77
+  < DATA 1 1 hello there
+  < HEADERS 4 3 88be
+  < DATA 1 3 hello there
+  1 POST /a 44
+  1 data ab
+  1 data c
+  1 end
+  1 close 0
+  3 GET /b 5
+  3 end
+  3 close 0
+a small window
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < SETTINGS 1 0
+  < HEADERS 4 1 8861036e6f77
+  < DATA 0 1 hello
+  < DATA 0 1  th
+  < DATA 1 1 ere
+  1 GET /a 5
+  1 end
+  1 close 0
+a push
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < HEADERS 4 1 8861036e6f77
+  < PUSH 4 1 00000002048560e99cb67f8241017886
+  < HEADERS 5 2 89bf
+  < DATA 1 1 hello there
+  1 GET /push 5
+  1 end
+  1 close 0
+a ping and a reset
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < PING 1 0 70696e67706f6e67
+  1 POST /wait 4
+  1 aborted
+  1 end
+  1 close 8
+a header that is not allowed
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < RST 0 1 00000001
+less body than it said
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < RST 0 1 00000001
+  1 POST /wait 4
+  1 data four
+  1 aborted
+  1 Stream closed with error code NGHTTP2_PROTOCOL_ERROR
+  1 close 1
+data for nothing
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < GOAWAY 0 0 0000000000000001444154413a2073747265616d20696e2069646c65
+  session Protocol error
+headers after the end
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < GOAWAY 0 0 0000000100000005484541444552533a2073747265616d20636c6f736564
+  1 GET /wait 5
+  1 end
+  1 aborted
+  1 Stream was already closed or invalid
+  1 close 2
+  session Stream was already closed or invalid
+a bad table index
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < GOAWAY 0 0 0000000100000009
+  session Protocol error
+a window too large
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < GOAWAY 0 0 0000000000000003
+  session Flow control error
+a frame too large
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < GOAWAY 0 0 0000000000000006746f6f206c61726765206672616d652073697a65
+  session Protocol error
+a setting out of range
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < GOAWAY 0 0 000000000000000153455454494e47533a20696e76616c69642053455454494e47535f4d41585f4652414d455f53495a45
+  session Protocol error
+something between headers
+  < SETTINGS 0 0
+  < SETTINGS 1 0
+  < GOAWAY 0 0 0000000100000001756e6578706563746564206e6f6e2d434f4e54494e554154494f4e206672616d65206f722073747265616d5f696420697320696e76616c6964
+  session Protocol error
+no greeting
+  < SETTINGS 0 0
+  < GOAWAY 0 0 0000000000000002
+  session Received bad client magic byte string
+000100000001000200000000
+{\"headerTableSize\":1,\"enablePush\":false}"
 
 fn either(first: Bool, one: a, other: a) -> a {
   case first {
