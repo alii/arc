@@ -119,7 +119,8 @@ low_bytes(Numbers) ->
 filling(_, 0) -> {some, <<>>};
 filling(<<>>, _) -> none;
 filling(Pattern, Size) ->
-    Whole = binary:copy(Pattern, (Size + byte_size(Pattern) - 1) div byte_size(Pattern)),
+    Times = (Size + byte_size(Pattern) - 1) div byte_size(Pattern),
+    Whole = arc_rt_utf8_ffi:repeat(Pattern, Times),
     {some, binary:part(Whole, 0, Size)}.
 
 compare(A, B) when A < B -> -1;

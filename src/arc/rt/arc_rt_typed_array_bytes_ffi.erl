@@ -37,8 +37,8 @@ set_int(Bin, Off, i16, V) -> set_int_bits(Bin, Off, 16, V);
 set_int(Bin, Off, u16, V) -> set_int_bits(Bin, Off, 16, V);
 set_int(Bin, Off, i32, V) -> set_int_bits(Bin, Off, 32, V);
 set_int(Bin, Off, u32, V) -> set_int_bits(Bin, Off, 32, V);
-set_int(Bin, Off, i64, V) -> set_int_bits(Bin, Off, 64, V);
-set_int(Bin, Off, u64, V) -> set_int_bits(Bin, Off, 64, V).
+set_int(Bin, Off, i64, V) -> set_int_bits(Bin, Off, 64, arc_rt_bigint_ffi:low_64(V));
+set_int(Bin, Off, u64, V) -> set_int_bits(Bin, Off, 64, arc_rt_bigint_ffi:low_64(V)).
 
 set_int_bits(Bin, Off, SizeBits, V) ->
     SizeBytes = SizeBits div 8,

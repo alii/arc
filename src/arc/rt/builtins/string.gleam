@@ -1,6 +1,6 @@
-import arc/bytecode/key
+import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
-import arc/internal/utf16
+import arc/bytecode/symbol
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
@@ -15,28 +15,28 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type StringNative,
-  type SymbolId, JFloat, JInt, JNan, KHandle, KNull, KStr, KUndef, NotCompiled,
-  SObject, StringConstructor, StringFromCharCode, StringFromCodePoint,
-  StringIterator, StringKey, StringN, StringObj, StringPrototypeAnchor,
-  StringPrototypeAt, StringPrototypeBig, StringPrototypeBlink,
-  StringPrototypeBold, StringPrototypeCharAt, StringPrototypeCharCodeAt,
-  StringPrototypeCodePointAt, StringPrototypeConcat, StringPrototypeEndsWith,
-  StringPrototypeFixed, StringPrototypeFontcolor, StringPrototypeFontsize,
-  StringPrototypeIncludes, StringPrototypeIndexOf, StringPrototypeIsWellFormed,
-  StringPrototypeItalics, StringPrototypeLastIndexOf, StringPrototypeLink,
-  StringPrototypeLocaleCompare, StringPrototypeMatch, StringPrototypeMatchAll,
-  StringPrototypeNormalize, StringPrototypePadEnd, StringPrototypePadStart,
-  StringPrototypeRepeat, StringPrototypeReplace, StringPrototypeReplaceAll,
-  StringPrototypeSearch, StringPrototypeSlice, StringPrototypeSmall,
-  StringPrototypeSplit, StringPrototypeStartsWith, StringPrototypeStrike,
-  StringPrototypeSub, StringPrototypeSubstr, StringPrototypeSubstring,
-  StringPrototypeSup, StringPrototypeSymbolIterator,
-  StringPrototypeToLocaleLowerCase, StringPrototypeToLocaleUpperCase,
-  StringPrototypeToLowerCase, StringPrototypeToString,
-  StringPrototypeToUpperCase, StringPrototypeToWellFormed, StringPrototypeTrim,
-  StringPrototypeTrimEnd, StringPrototypeTrimStart, StringPrototypeValueOf,
-  StringRaw, classify, mk_bool, mk_built_string, mk_int, mk_number, mk_object,
-  mk_string, mk_undefined, plain_object, symbol_description,
+  JFloat, JInt, JNan, KHandle, KNull, KStr, KUndef, NotCompiled, SObject,
+  StringConstructor, StringFromCharCode, StringFromCodePoint, StringIterator,
+  StringN, StringObj, StringPrototypeAnchor, StringPrototypeAt,
+  StringPrototypeBig, StringPrototypeBlink, StringPrototypeBold,
+  StringPrototypeCharAt, StringPrototypeCharCodeAt, StringPrototypeCodePointAt,
+  StringPrototypeConcat, StringPrototypeEndsWith, StringPrototypeFixed,
+  StringPrototypeFontcolor, StringPrototypeFontsize, StringPrototypeIncludes,
+  StringPrototypeIndexOf, StringPrototypeIsWellFormed, StringPrototypeItalics,
+  StringPrototypeLastIndexOf, StringPrototypeLink, StringPrototypeLocaleCompare,
+  StringPrototypeMatch, StringPrototypeMatchAll, StringPrototypeNormalize,
+  StringPrototypePadEnd, StringPrototypePadStart, StringPrototypeRepeat,
+  StringPrototypeReplace, StringPrototypeReplaceAll, StringPrototypeSearch,
+  StringPrototypeSlice, StringPrototypeSmall, StringPrototypeSplit,
+  StringPrototypeStartsWith, StringPrototypeStrike, StringPrototypeSub,
+  StringPrototypeSubstr, StringPrototypeSubstring, StringPrototypeSup,
+  StringPrototypeSymbolIterator, StringPrototypeToLocaleLowerCase,
+  StringPrototypeToLocaleUpperCase, StringPrototypeToLowerCase,
+  StringPrototypeToString, StringPrototypeToUpperCase,
+  StringPrototypeToWellFormed, StringPrototypeTrim, StringPrototypeTrimEnd,
+  StringPrototypeTrimStart, StringPrototypeValueOf, StringRaw, classify, mk_bool,
+  mk_built_string, mk_int, mk_number, mk_object, mk_string, mk_undefined,
+  plain_object,
 }
 import arc/rt/unicode_case
 import arc/rt/utf8
@@ -122,7 +122,7 @@ pub fn init(
       "String",
       1,
       static_methods,
-      proto_kind: StringObj(value: ""),
+      proto_kind: StringObj(value: mk_string("")),
     )
   let #(iter_fn, st) =
     common.alloc_rooted_native_fn(
@@ -137,7 +137,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       bt.prototype,
-      types.symbol_iterator,
+      names.symbol_iterator,
       iter_prop,
     )
   #(bt, st)
@@ -165,18 +165,19 @@ pub fn dispatch(
       string_transform(st, this, unicode_case.to_lower_case)
     StringPrototypeToUpperCase | StringPrototypeToLocaleUpperCase ->
       string_transform(st, this, unicode_case.to_upper_case)
-    StringPrototypeTrim -> string_transform(st, this, utf8.trim_js_ws)
-    StringPrototypeTrimStart ->
-      string_transform(st, this, utf8.trim_leading_js_ws)
-    StringPrototypeTrimEnd ->
-      string_transform(st, this, utf8.trim_trailing_js_ws)
+    StringPrototypeTrim -> string_trim(st, this, js_string.trim)
+    StringPrototypeTrimStart -> string_trim(st, this, js_string.trim_start)
+    StringPrototypeTrimEnd -> string_trim(st, this, js_string.trim_end)
     StringPrototypeSplit -> string_split(st, this, args)
     StringPrototypeConcat -> string_concat(st, this, args)
     StringPrototypeToString -> string_this_value(st, this, "toString")
     StringPrototypeValueOf -> string_this_value(st, this, "valueOf")
     StringPrototypeRepeat -> string_repeat(st, this, args)
-    StringPrototypePadStart -> string_pad(st, this, args, limits.pad_start)
-    StringPrototypePadEnd -> string_pad(st, this, args, limits.pad_end)
+    StringPrototypePadStart -> {
+      use s, filler <- string_pad(st, this, args)
+      js_string.concat(filler, s)
+    }
+    StringPrototypePadEnd -> string_pad(st, this, args, js_string.concat)
     StringPrototypeAt -> string_at(st, this, args)
     StringPrototypeCodePointAt -> string_code_point_at(st, this, args)
     StringPrototypeNormalize -> string_normalize(st, this, args)
@@ -214,10 +215,7 @@ fn call_as_function(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     [] -> #(mk_string(""), st)
     [v, ..] ->
       case classify(v) {
-        types.KSym(id) -> #(
-          mk_built_string(types.symbol_descriptive_string(id)),
-          st,
-        )
+        types.KSym(id) -> #(mk_built_string(symbol.descriptive_string(id)), st)
         _ -> {
           let #(s, st) = rt_val.to_string(st, v)
           #(mk_string(s), st)
@@ -269,18 +267,6 @@ fn string_char_code_at(
   }
 }
 
-/// charCodeAt of a string at an integer, which has nothing to coerce and can't throw
-pub fn plain_char_code_at(this: JsVal, idx: JsVal) -> Option(JsVal) {
-  case js_string.is_str(this), rt_val.as_integer(idx) {
-    True, Some(idx) ->
-      case js_string.codepoint_at(this, idx) {
-        Some(cp) -> Some(mk_int(cp))
-        None -> Some(mk_number(JNan))
-      }
-    _, _ -> None
-  }
-}
-
 fn string_index_of(
   st: Agent,
   this: JsVal,
@@ -290,8 +276,7 @@ fn string_index_of(
   let #(search, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
   let #(pos, st) = rt_val.to_integer_or_infinity(st, helpers.arg_at(args, 1))
   let from = int.clamp(pos, 0, js_string.length(s))
-  let result = js_string.index_of(s, search, from)
-  #(mk_int(option.unwrap(result, -1)), st)
+  #(mk_int(js_string.index_of(s, search, from)), st)
 }
 
 fn string_last_index_of(
@@ -307,8 +292,7 @@ fn string_last_index_of(
     JNan -> len
     _ -> int.clamp(rt_val.jsnum_to_integer_or_infinity(num), 0, len)
   }
-  let result = js_string.last_index_of(s, search, from)
-  #(mk_int(option.unwrap(result, -1)), st)
+  #(mk_int(js_string.last_index_of(s, search, from)), st)
 }
 
 fn string_includes(
@@ -438,20 +422,26 @@ fn string_substring(
 }
 
 fn string_concat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
-  string_concat_loop(st, args, [s])
+  let #(s, st) = with_this_str(st, this)
+  string_concat_loop(st, args, s)
 }
 
 fn string_concat_loop(
   st: Agent,
   args: List(JsVal),
-  acc_rev: List(String),
+  acc: JsVal,
 ) -> #(JsVal, Agent) {
   case args {
-    [] -> concat_within_limit(st, acc_rev)
+    [] -> #(acc, st)
     [arg, ..rest] -> {
-      let #(s, st) = rt_val.to_string(st, arg)
-      string_concat_loop(st, rest, [s, ..acc_rev])
+      let #(s, st) = rt_val.to_js_string(st, arg)
+      let size = string.byte_size(js_string.text(acc))
+      case
+        size + string.byte_size(js_string.text(s)) > limits.max_string_bytes
+      {
+        True -> rt_val.throw_range_error(st, "Invalid string length")
+        False -> string_concat_loop(st, rest, js_string.concat(acc, s))
+      }
     }
   }
 }
@@ -485,13 +475,13 @@ fn string_pad(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-  pad_fn: fn(String, Int, String) -> Result(String, Nil),
+  join: fn(JsVal, JsVal) -> JsVal,
 ) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
+  let #(s, st) = with_this_str(st, this)
   let #(max_len, st) =
     rt_val.to_integer_or_infinity(st, helpers.first_arg_or_undefined(args))
   let target_len = int.max(max_len, 0)
-  let #(filler, st) = case args {
+  let #(with, st) = case args {
     [_, v, ..] ->
       case classify(v) {
         KUndef -> #(" ", st)
@@ -499,8 +489,11 @@ fn string_pad(
       }
     _ -> #(" ", st)
   }
-  case pad_fn(s, target_len, filler) {
-    Ok(r) -> #(mk_string(r), st)
+  let needed = target_len - js_string.length(s)
+  let size = string.byte_size(js_string.text(s))
+  case limits.filler(with, needed, beside: size) {
+    Ok("") -> #(s, st)
+    Ok(filler) -> #(join(s, mk_string(filler)), st)
     Error(Nil) -> rt_val.throw_range_error(st, "Invalid string length")
   }
 }
@@ -597,14 +590,12 @@ fn string_this_value(
   this: JsVal,
   method: String,
 ) -> #(JsVal, Agent) {
-  #(mk_string(this_string_value(st, this, method)), st)
+  #(this_string_value(st, this, method), st)
 }
 
 // only looks on objects. a primitive isn't wrapped to consult its prototype
-fn not_a_function(symbol: SymbolId) -> String {
-  symbol_description(symbol)
-  |> option.unwrap("Symbol method")
-  |> string.append(" is not a function")
+fn not_a_function(symbol: PropertyKey) -> String {
+  key.to_text(symbol) <> " is not a function"
 }
 
 /// what a value's method under a symbol gives, if it has one. `usual` is what a
@@ -612,7 +603,7 @@ fn not_a_function(symbol: SymbolId) -> String {
 fn call_method(
   st: Agent,
   val: JsVal,
-  symbol: SymbolId,
+  symbol: PropertyKey,
   usual: fn(Agent, JsVal, List(JsVal)) -> #(JsVal, Agent),
   args: List(JsVal),
 ) -> #(Option(JsVal), Agent) {
@@ -629,7 +620,7 @@ fn call_method(
 fn call_found_method(
   st: Agent,
   val: JsVal,
-  symbol: SymbolId,
+  symbol: PropertyKey,
   args: List(JsVal),
 ) -> #(Option(JsVal), Agent) {
   let #(method, st) = rt_val.get_symbol(st, val, symbol)
@@ -648,7 +639,7 @@ fn delegate_or_regexp(
   st: Agent,
   val: JsVal,
   flags: JsVal,
-  symbol: SymbolId,
+  symbol: PropertyKey,
   usual: fn(Agent, JsVal, List(JsVal)) -> #(JsVal, Agent),
   this: JsVal,
 ) -> #(JsVal, Agent) {
@@ -669,7 +660,7 @@ fn string_match(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     st,
     helpers.first_arg_or_undefined(args),
     mk_undefined(),
-    types.symbol_match,
+    names.symbol_match,
     regexp_symbol.symbol_match,
     this,
   )
@@ -681,7 +672,7 @@ fn string_search(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     st,
     helpers.first_arg_or_undefined(args),
     mk_undefined(),
-    types.symbol_search,
+    names.symbol_search,
     regexp_symbol.symbol_search,
     this,
   )
@@ -699,7 +690,7 @@ fn string_replace(
     call_method(
       st,
       search_val,
-      types.symbol_replace,
+      names.symbol_replace,
       regexp_symbol.symbol_replace,
       [this, replace_val],
     )
@@ -727,7 +718,7 @@ fn string_replace_all(
     call_method(
       st,
       search_val,
-      types.symbol_replace,
+      names.symbol_replace,
       regexp_symbol.symbol_replace,
       [this, replace_val],
     )
@@ -754,7 +745,7 @@ fn string_match_all(
     st,
     regexp_arg,
     mk_string("g"),
-    types.symbol_match_all,
+    names.symbol_match_all,
     regexp_symbol.symbol_match_all,
     this,
   )
@@ -765,7 +756,7 @@ fn string_split(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let sep_val = helpers.first_arg_or_undefined(args)
   let limit_val = helpers.arg_at(args, 1)
   let #(result, st) =
-    call_method(st, sep_val, types.symbol_split, regexp_symbol.symbol_split, [
+    call_method(st, sep_val, names.symbol_split, regexp_symbol.symbol_split, [
       this,
       limit_val,
     ])
@@ -799,7 +790,7 @@ fn string_split_parts(
       let #(sep, st) = rt_val.to_string(st, sep_val)
       case lim {
         0 -> realm_ops.new_array(st, [])
-        _ -> realm_ops.new_array(st, js_string.split(s, sep, lim))
+        _ -> realm_ops.new_array_of(st, js_string.split(s, sep, lim))
       }
     }
   }
@@ -846,7 +837,7 @@ fn replace_hits(
   let size = string.byte_size(search_text)
   let hits = {
     use at <- list.map(utf8.matches(text, search_text, all:))
-    b_regexp.Match(whole: #(at, size), groups: [])
+    types.Match(whole: #(at, size), groups: [])
   }
   replace.matches(st, NotCompiled, hits, s, replacer)
 }
@@ -857,7 +848,7 @@ fn string_raw(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
     [_, ..rest] -> rest
     [] -> []
   }
-  let #(raw_val, st) = rt_obj.get_prop(st, template, StringKey(names.raw))
+  let #(raw_val, st) = rt_obj.get_prop(st, template, names.raw)
   let #(literal_count, st) = rt_abstract_ops.length_of_array_like(st, raw_val)
   case literal_count {
     0 -> #(mk_string(""), st)
@@ -873,7 +864,7 @@ fn string_raw_loop(
   index: Int,
   acc_rev: List(String),
 ) -> #(JsVal, Agent) {
-  let #(lit_val, st) = rt_obj.get_prop(st, raw_val, StringKey(key.index(index)))
+  let #(lit_val, st) = rt_obj.get_prop(st, raw_val, key.index(index))
   let #(lit, st) = rt_val.to_string(st, lit_val)
   let acc_rev = [lit, ..acc_rev]
   case index + 1 == literal_count {
@@ -894,48 +885,17 @@ fn string_raw_loop(
 }
 
 fn string_from_char_code(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  use <- option.lazy_unwrap(
-    option.map(js_string.from_ascii_codes(args), fn(s) { #(s, st) }),
-  )
-  let #(codes, st) = from_char_code_coerce(st, args, [])
-  #(mk_string(char_codes_to_string(list.reverse(codes), [])), st)
-}
-
-fn from_char_code_coerce(
-  st: Agent,
-  args: List(JsVal),
-  acc: List(Int),
-) -> #(List(Int), Agent) {
-  case args {
-    [] -> #(acc, st)
-    [arg, ..rest] -> {
-      let #(num, st) = rt_val.to_number(st, arg)
-      // §7.1.8 touint16
-      let n = case num {
-        JInt(i) -> i
-        JFloat(f) -> rt_val.float_to_int(f)
-        _ -> 0
-      }
-      from_char_code_coerce(st, rest, [modulo_uint16(n), ..acc])
+  let #(codes_rev, st) = {
+    use #(codes_rev, st), arg <- list.fold(args, #([], st))
+    let #(num, st) = rt_val.to_number(st, arg)
+    let code = case num {
+      JInt(i) -> i
+      JFloat(f) -> rt_val.float_to_int(f)
+      _ -> 0
     }
+    #([int.bitwise_and(code, 0xFFFF), ..codes_rev], st)
   }
-}
-
-fn char_codes_to_string(codes: List(Int), acc: List(UtfCodepoint)) -> String {
-  case codes {
-    [] -> string.from_utf_codepoints(list.reverse(acc))
-    [code, ..rest] -> {
-      let #(cp, remaining) = case utf16.is_high(code), rest {
-        True, [low, ..after] ->
-          case utf16.is_low(low) {
-            True -> #(utf16.combine(code, low), after)
-            False -> #(code, rest)
-          }
-        _, _ -> #(code, rest)
-      }
-      char_codes_to_string(remaining, [codepoint_or_replacement(cp), ..acc])
-    }
-  }
+  #(js_string.from_char_codes(list.reverse(codes_rev)), st)
 }
 
 fn string_from_code_point(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
@@ -1027,7 +987,7 @@ fn require_global_when_regexp(
   case is_re {
     False -> st
     True -> {
-      let #(flags, st) = rt_obj.get_prop(st, val, StringKey(names.flags))
+      let #(flags, st) = rt_obj.get_prop(st, val, names.flags)
       let flags = rt_val.require_object_coercible(st, flags)
       let #(s, st) = rt_val.to_string(st, flags)
       case b_regexp.has_flag(s, "g") {
@@ -1056,29 +1016,33 @@ fn require_object_coercible(st: Agent, this: JsVal, name: String) -> Agent {
 }
 
 fn with_this_text(st: Agent, this: JsVal) -> #(String, Agent) {
-  case js_string.is_str(this) {
-    True -> #(js_string.text(this), st)
-    False -> coerce_this_text(st, this)
-  }
+  let #(s, st) = with_this_str(st, this)
+  #(js_string.text(s), st)
 }
 
 // returns the js value itself so length and indexing stay o(1)
 fn with_this_str(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case js_string.is_str(this) {
     True -> #(this, st)
-    False -> {
-      let #(s, st) = coerce_this_text(st, this)
-      #(mk_string(s), st)
-    }
+    False -> coerce_this(st, this)
   }
 }
 
-fn coerce_this_text(st: Agent, this: JsVal) -> #(String, Agent) {
+fn coerce_this(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case classify(this) {
     KNull -> rt_val.throw_type_error(st, "Cannot read properties of null")
     KUndef -> rt_val.throw_type_error(st, "Cannot read properties of undefined")
-    _ -> rt_val.to_string(st, this)
+    _ -> rt_val.to_js_string(st, this)
   }
+}
+
+fn string_trim(
+  st: Agent,
+  this: JsVal,
+  trim: fn(JsVal) -> JsVal,
+) -> #(JsVal, Agent) {
+  let #(s, st) = with_this_str(st, this)
+  #(trim(s), st)
 }
 
 fn string_transform(
@@ -1091,9 +1055,9 @@ fn string_transform(
 }
 
 // §22.1.3 thisstringvalue
-fn this_string_value(st: Agent, this: JsVal, method: String) -> String {
+fn this_string_value(st: Agent, this: JsVal, method: String) -> JsVal {
   case classify(this) {
-    KStr(s) -> s
+    KStr(_) -> this
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
         SObject(kind: StringObj(value: s), ..) -> s
@@ -1117,14 +1081,6 @@ fn concat_within_limit(st: Agent, parts_rev: List(String)) -> #(JsVal, Agent) {
   case total > limits.max_string_bytes {
     True -> rt_val.throw_range_error(st, "Invalid string length")
     False -> #(mk_string(string.concat(parts)), st)
-  }
-}
-
-fn modulo_uint16(n: Int) -> Int {
-  let m = n % 65_536
-  case m < 0 {
-    True -> m + 65_536
-    False -> m
   }
 }
 

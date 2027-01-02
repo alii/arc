@@ -1,8 +1,11 @@
 import arc/bytecode/key.{type PropertyKey, Index, Named, Private}
+import arc/rt/arena
 import arc/rt/prop_map.{type PropMap}
+import arc/rt/types.{type JsVal}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 
 // hand-made keys that crowd into the same few slots. Five names sit on id 8,
@@ -106,4 +109,96 @@ pub fn filter_and_map_keep_everything_findable_test() {
   let double = fn(_k, v) { v * 2 }
   agrees(prop_map.map_values(props, double), dict.map_values(model, double))
   agrees(prop_map.from_list(dict.to_list(model)), model)
+}
+
+fn data(value: JsVal) -> types.Property {
+  types.DataProperty(
+    value:,
+    writable: False,
+    enumerable: True,
+    configurable: False,
+    seq: 3,
+  )
+}
+
+pub fn properties_come_back_as_they_went_in_test() {
+  let getter =
+    types.AccessorProperty(
+      get: Some(types.mk_int(1)),
+      set: None,
+      enumerable: False,
+      configurable: True,
+      seq: 9,
+    )
+  let entries =
+    list.index_map(crowded(), fn(k, i) {
+      case i % 3 {
+        0 -> #(k, getter)
+        1 -> #(k, data(types.mk_int(i)))
+        _ -> #(k, types.plain_property(types.mk_int(i), i))
+      }
+    })
+  let props = prop_map.from_list(entries)
+  list.each(entries, fn(entry) {
+    let #(k, prop) = entry
+    assert prop_map.get(props, k) == Ok(prop)
+    assert prop_map.data_value(props, k)
+      == case prop {
+        types.DataProperty(value:, ..) -> Some(value)
+        types.AccessorProperty(..) -> None
+      }
+    let without = prop_map.delete(props, k)
+    assert prop_map.data_value(without, k) == None
+    assert prop_map.size(without) == list.length(entries) - 1
+  })
+  assert prop_map.data_value(props, Named(24, "nobody")) == None
+  let replaced = prop_map.map_values(props, fn(_, _) { getter })
+  assert prop_map.values(replaced) == list.map(entries, fn(_) { getter })
+  let kept =
+    prop_map.filter(props, fn(_, prop) {
+      case prop {
+        types.DataProperty(..) -> True
+        types.AccessorProperty(..) -> False
+      }
+    })
+  list.each(entries, fn(entry) {
+    let #(k, prop) = entry
+    assert prop_map.get(kept, k)
+      == case prop {
+        types.DataProperty(..) -> Ok(prop)
+        types.AccessorProperty(..) -> Error(Nil)
+      }
+  })
+}
+
+@external(erlang, "arc_rt_gc_ffi", "push_props_refs")
+fn push_props_refs(
+  props: PropMap(types.Property),
+  acc: List(types.Handle),
+) -> List(types.Handle)
+
+pub fn a_collection_sees_properties_that_moved_test() {
+  let object = fn(nth) {
+    types.mk_object(types.handle_at(arena.first_id + nth))
+  }
+  let accessor = fn(id) {
+    types.AccessorProperty(
+      get: Some(object(id)),
+      set: None,
+      enumerable: False,
+      configurable: True,
+      seq: id,
+    )
+  }
+  let entries =
+    list.index_map(crowded(), fn(k, i) {
+      case i % 2 {
+        0 -> #(k, types.plain_property(object(i), i))
+        _ -> #(k, accessor(i))
+      }
+    })
+  assert push_props_refs(prop_map.from_list(entries), [])
+    |> list.map(fn(h) { types.handle_id(h) - arena.first_id })
+    |> list.sort(int.compare)
+    == list.index_map(entries, fn(_, i) { i })
 }

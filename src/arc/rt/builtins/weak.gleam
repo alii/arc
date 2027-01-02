@@ -10,17 +10,16 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type ObjKind,
-  type Realm, type WeakKey, type WeakNative, KHandle, KNull, KSym, KUndef,
-  SObject, StringKey, WeakMapConstructor, WeakMapDelete, WeakMapGet,
-  WeakMapGetOrInsert, WeakMapGetOrInsertComputed, WeakMapHas, WeakMapObj,
-  WeakMapSet, WeakN, WeakObjKey, WeakSetAdd, WeakSetConstructor, WeakSetDelete,
-  WeakSetHas, WeakSetObj, WeakSymKey, classify, mk_bool, mk_object, mk_undefined,
+  type Realm, type WeakNative, KHandle, KNull, KUndef, SObject,
+  WeakMapConstructor, WeakMapDelete, WeakMapGet, WeakMapGetOrInsert,
+  WeakMapGetOrInsertComputed, WeakMapHas, WeakMapObj, WeakMapSet, WeakN,
+  WeakSetAdd, WeakSetConstructor, WeakSetDelete, WeakSetHas, WeakSetObj,
+  classify, mk_bool, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict.{type Dict}
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/set.{type Set}
 
 pub fn init(
   st: Agent,
@@ -117,7 +116,7 @@ pub fn dispatch_construct(
         fn(r: Realm) { r.weak_set.prototype },
         args,
         new_target,
-        WeakSetObj(entries: set.new()),
+        WeakSetObj(entries: dict.new()),
         "WeakSet",
         "add",
         iter_protocol.add_values_from_iterable,
@@ -144,7 +143,7 @@ fn weak_construct(
     KUndef | KNull -> #(coll_h, st)
     _ -> {
       let iterable = first_arg_or_undefined(args)
-      let #(adder, st) = rt_obj.get_prop(st, coll, StringKey(named(adder_name)))
+      let #(adder, st) = rt_obj.get_prop(st, coll, named(adder_name))
       case rt_val.is_callable(st, adder) {
         False ->
           rt_val.throw_type_error(
@@ -167,28 +166,23 @@ fn weak_construct(
 fn weak_map_get(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use weak_map <- require_weak_map(st, this, "get")
   let key = first_arg_or_undefined(args)
-  #(lookup_weak_map(st, weak_map, key) |> option.unwrap(mk_undefined()), st)
+  let found = dict.get(read_weak_map_entries(st, weak_map), key)
+  #(result.unwrap(found, mk_undefined()), st)
 }
 
 /// get on a real WeakMap, which cannot throw
 pub fn plain_map_get(st: Agent, this: JsVal, key: JsVal) -> Option(JsVal) {
   use entries <- option.map(weak_map_entries_of(st, this))
-  case to_weak_key(key) {
-    Some(wk) -> dict.get(entries, wk) |> result.unwrap(mk_undefined())
-    None -> mk_undefined()
-  }
+  dict.get(entries, key) |> result.unwrap(mk_undefined())
 }
 
 /// has on a real WeakMap
 pub fn plain_map_has(st: Agent, this: JsVal, key: JsVal) -> Option(JsVal) {
   use entries <- option.map(weak_map_entries_of(st, this))
-  case to_weak_key(key) {
-    Some(wk) -> mk_bool(dict.has_key(entries, wk))
-    None -> mk_bool(False)
-  }
+  mk_bool(dict.has_key(entries, key))
 }
 
-fn weak_map_entries_of(st: Agent, v: JsVal) -> Option(Dict(WeakKey, JsVal)) {
+fn weak_map_entries_of(st: Agent, v: JsVal) -> Option(Dict(JsVal, JsVal)) {
   case classify(v) {
     KHandle(h) ->
       case rt_store.cell_get(st, h) {
@@ -202,20 +196,14 @@ fn weak_map_entries_of(st: Agent, v: JsVal) -> Option(Dict(WeakKey, JsVal)) {
 fn weak_map_set(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use weak_map <- require_weak_map(st, this, "set")
   let #(key, val) = two_args_or_undefined(args)
-  use wk <- require_weak_key(st, key, "Invalid value used as weak map key")
-  #(this, update_weak_map_entries(st, weak_map, dict.insert(_, wk, val)))
+  use Nil <- require_weak_key(st, key, "Invalid value used as weak map key")
+  #(this, update_weak_map_entries(st, weak_map, dict.insert(_, key, val)))
 }
 
 fn weak_map_has(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use weak_map <- require_weak_map(st, this, "has")
   let key = first_arg_or_undefined(args)
-  case to_weak_key(key) {
-    Some(wk) -> #(
-      mk_bool(dict.has_key(read_weak_map_entries(st, weak_map), wk)),
-      st,
-    )
-    None -> #(mk_bool(False), st)
-  }
+  #(mk_bool(dict.has_key(read_weak_map_entries(st, weak_map), key)), st)
 }
 
 fn weak_map_delete(
@@ -225,16 +213,12 @@ fn weak_map_delete(
 ) -> #(JsVal, Agent) {
   use weak_map <- require_weak_map(st, this, "delete")
   let key = first_arg_or_undefined(args)
-  case to_weak_key(key) {
-    Some(wk) ->
-      case dict.has_key(read_weak_map_entries(st, weak_map), wk) {
-        True -> #(
-          mk_bool(True),
-          update_weak_map_entries(st, weak_map, dict.delete(_, wk)),
-        )
-        False -> #(mk_bool(False), st)
-      }
-    None -> #(mk_bool(False), st)
+  case dict.has_key(read_weak_map_entries(st, weak_map), key) {
+    True -> #(
+      mk_bool(True),
+      update_weak_map_entries(st, weak_map, dict.delete(_, key)),
+    )
+    False -> #(mk_bool(False), st)
   }
 }
 
@@ -245,12 +229,12 @@ fn weak_map_get_or_insert(
 ) -> #(JsVal, Agent) {
   use weak_map <- require_weak_map(st, this, "getOrInsert")
   let key = first_arg_or_undefined(args)
-  use wk <- require_weak_key(st, key, "Invalid value used as weak map key")
-  case dict.get(read_weak_map_entries(st, weak_map), wk) {
+  use Nil <- require_weak_key(st, key, "Invalid value used as weak map key")
+  case dict.get(read_weak_map_entries(st, weak_map), key) {
     Ok(existing) -> #(existing, st)
     Error(Nil) -> {
       let val = arg_at(args, 1)
-      #(val, update_weak_map_entries(st, weak_map, dict.insert(_, wk, val)))
+      #(val, update_weak_map_entries(st, weak_map, dict.insert(_, key, val)))
     }
   }
 }
@@ -263,18 +247,18 @@ fn weak_map_get_or_insert_computed(
 ) -> #(JsVal, Agent) {
   use weak_map <- require_weak_map(st, this, "getOrInsertComputed")
   let key = first_arg_or_undefined(args)
-  use wk <- require_weak_key(st, key, "Invalid value used as weak map key")
+  use Nil <- require_weak_key(st, key, "Invalid value used as weak map key")
   let callback = arg_at(args, 1)
   use callback <- helpers.require_callable(st, callback, fn() {
     rt_val.type_of(st, callback) <> " is not a function"
   })
-  case dict.get(read_weak_map_entries(st, weak_map), wk) {
+  case dict.get(read_weak_map_entries(st, weak_map), key) {
     Ok(existing) -> #(existing, st)
     Error(Nil) -> {
       let #(computed, st) = rt_call.call(st, callback, mk_undefined(), [key])
       #(
         computed,
-        update_weak_map_entries(st, weak_map, dict.insert(_, wk, computed)),
+        update_weak_map_entries(st, weak_map, dict.insert(_, key, computed)),
       )
     }
   }
@@ -283,20 +267,14 @@ fn weak_map_get_or_insert_computed(
 fn weak_set_add(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use weak_set <- require_weak_set(st, this, "add")
   let val = first_arg_or_undefined(args)
-  use wk <- require_weak_key(st, val, "Invalid value used in weak set")
-  #(this, update_weak_set_entries(st, weak_set, set.insert(_, wk)))
+  use Nil <- require_weak_key(st, val, "Invalid value used in weak set")
+  #(this, update_weak_set_entries(st, weak_set, dict.insert(_, val, Nil)))
 }
 
 fn weak_set_has(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use weak_set <- require_weak_set(st, this, "has")
   let val = first_arg_or_undefined(args)
-  case to_weak_key(val) {
-    Some(wk) -> #(
-      mk_bool(set.contains(read_weak_set_entries(st, weak_set), wk)),
-      st,
-    )
-    None -> #(mk_bool(False), st)
-  }
+  #(mk_bool(dict.has_key(read_weak_set_entries(st, weak_set), val)), st)
 }
 
 fn weak_set_delete(
@@ -306,16 +284,12 @@ fn weak_set_delete(
 ) -> #(JsVal, Agent) {
   use weak_set <- require_weak_set(st, this, "delete")
   let val = first_arg_or_undefined(args)
-  case to_weak_key(val) {
-    Some(wk) ->
-      case set.contains(read_weak_set_entries(st, weak_set), wk) {
-        True -> #(
-          mk_bool(True),
-          update_weak_set_entries(st, weak_set, set.delete(_, wk)),
-        )
-        False -> #(mk_bool(False), st)
-      }
-    None -> #(mk_bool(False), st)
+  case dict.has_key(read_weak_set_entries(st, weak_set), val) {
+    True -> #(
+      mk_bool(True),
+      update_weak_set_entries(st, weak_set, dict.delete(_, val)),
+    )
+    False -> #(mk_bool(False), st)
   }
 }
 
@@ -375,54 +349,33 @@ fn require_weak_set(
   cont(WeakSetHandle(h))
 }
 
-fn to_weak_key(v: JsVal) -> Option(WeakKey) {
-  case classify(v) {
-    KHandle(h) -> Some(WeakObjKey(h.id))
-    KSym(id) ->
-      case types.is_registered_symbol(id) {
-        True -> None
-        False -> Some(WeakSymKey(id))
-      }
-    _ -> None
-  }
-}
-
 fn require_weak_key(
   st: Agent,
   key: JsVal,
   msg: String,
-  cont: fn(WeakKey) -> #(JsVal, Agent),
+  cont: fn(Nil) -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
-  case to_weak_key(key) {
-    Some(wk) -> cont(wk)
-    None -> rt_val.throw_type_error(st, msg)
+  case helpers.can_be_held_weakly(key) {
+    True -> cont(Nil)
+    False -> rt_val.throw_type_error(st, msg)
   }
 }
 
 fn read_weak_map_entries(
   st: Agent,
   weak_map: WeakMapHandle,
-) -> Dict(WeakKey, JsVal) {
+) -> Dict(JsVal, JsVal) {
   let WeakMapHandle(h) = weak_map
   let assert SObject(kind: WeakMapObj(entries:), ..) = rt_store.cell_get(st, h)
     as "weak: WeakMapHandle does not point at a WeakMap cell"
   entries
 }
 
-fn lookup_weak_map(
-  st: Agent,
-  weak_map: WeakMapHandle,
-  key: JsVal,
-) -> Option(JsVal) {
-  use wk <- option.then(to_weak_key(key))
-  dict.get(read_weak_map_entries(st, weak_map), wk) |> option.from_result
-}
-
 // takes a fn so callers cannot write back a stale dict
 fn update_weak_map_entries(
   st: Agent,
   weak_map: WeakMapHandle,
-  f: fn(Dict(WeakKey, JsVal)) -> Dict(WeakKey, JsVal),
+  f: fn(Dict(JsVal, JsVal)) -> Dict(JsVal, JsVal),
 ) -> Agent {
   let WeakMapHandle(h) = weak_map
   rt_store.cell_update(st, h, fn(cell) {
@@ -431,7 +384,10 @@ fn update_weak_map_entries(
   })
 }
 
-fn read_weak_set_entries(st: Agent, weak_set: WeakSetHandle) -> Set(WeakKey) {
+fn read_weak_set_entries(
+  st: Agent,
+  weak_set: WeakSetHandle,
+) -> Dict(JsVal, Nil) {
   let WeakSetHandle(h) = weak_set
   let assert SObject(kind: WeakSetObj(entries:), ..) = rt_store.cell_get(st, h)
     as "weak: WeakSetHandle does not point at a WeakSet cell"
@@ -441,7 +397,7 @@ fn read_weak_set_entries(st: Agent, weak_set: WeakSetHandle) -> Set(WeakKey) {
 fn update_weak_set_entries(
   st: Agent,
   weak_set: WeakSetHandle,
-  f: fn(Set(WeakKey)) -> Set(WeakKey),
+  f: fn(Dict(JsVal, Nil)) -> Dict(JsVal, Nil),
 ) -> Agent {
   let WeakSetHandle(h) = weak_set
   rt_store.cell_update(st, h, fn(cell) {

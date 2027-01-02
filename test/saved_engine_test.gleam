@@ -161,12 +161,53 @@ pub fn a_loaded_engine_grows_and_collects_test() {
   assert seen == "'1,2,31,2,3'"
 }
 
-pub fn an_engine_saved_over_other_builtins_is_refused_test() {
-  let assert <<"arc-engine":utf8, version:32, print:128, rest:bits>> =
-    saved(started("var n = 1; n"))
-  let other = <<"arc-engine":utf8, version:32, { print + 1 }:128, rest:bits>>
-  let result: Result(Engine(Nil), _) = engine.deserialize(other)
-  assert result == Error(IncompatibleSnapshot)
+pub fn an_engine_saved_by_another_build_is_refused_test() {
+  let eng = started("var n = 1; n")
+  assert refused(engine.deserialize(from_another_build(saved(eng))))
+  assert refused(
+    engine.deserialize_with_builtins(
+      saved_with_builtins(eng),
+      rt_helpers.quiet_hooks(),
+      build: <<"another":utf8>>,
+    ),
+  )
+}
+
+fn from_another_build(image: BitArray) -> BitArray {
+  let assert <<"arc-engine":utf8, print:128, rest:bits>> = image
+  <<"arc-engine":utf8, { print + 1 }:128, rest:bits>>
+}
+
+fn refused(loaded: Result(Engine(Nil), snapshot.DeserializeError)) -> Bool {
+  loaded == Error(IncompatibleSnapshot)
+}
+
+pub fn code_that_has_yet_to_run_survives_being_saved_twice_test() {
+  let source =
+    "function outer(n) {
+       const inner = (a = -0, b = 1.5) => [a + n, b, 'text', 12345678901n, { k: [a, b] }.k.length];
+       class Box { #v = n; static make() { return new Box() } get v() { return this.#v } }
+       return [inner().join(), Box.make().v, 1 / (() => -0)()].join(';');
+     }
+     function fails() {
+
+       null.x;
+     }
+     function* counts() { yield 1; yield* [2, 3] }
+     var parked = counts(); parked.next();
+     0"
+  let seen = fn(eng) {
+    run(
+      eng,
+      "var at; try { fails() } catch (error) { at = error.stack.match(/fails.*?:(\\d+)/)[1] }
+       [outer(2), at, [...parked].join(), [...counts()].join()].join('|')",
+    ).0
+  }
+  let before = seen(started(source))
+  assert before == "'2,1.5,text,12345678901,2;2;-Infinity|8|2,3|1,2,3'"
+  let once = loaded(saved(started(source)))
+  assert seen(loaded(saved(once))) == before
+  assert seen(once) == before
 }
 
 @external(erlang, "rt_helpers_ffi", "in_another_process")
@@ -204,8 +245,16 @@ pub fn a_shared_engine_can_be_saved_test() {
 }
 
 fn saved_with_builtins(eng: Engine(Nil)) -> BitArray {
-  let assert Ok(data) = engine.serialize_with_builtins(eng)
+  let assert Ok(data) =
+    engine.serialize_with_builtins(eng, build: snapshot.this_build())
   data
+}
+
+fn with_builtins(
+  data: BitArray,
+) -> Result(Engine(Nil), snapshot.DeserializeError) {
+  let build = snapshot.this_build()
+  engine.deserialize_with_builtins(data, rt_helpers.quiet_hooks(), build:)
 }
 
 pub fn an_engine_saved_with_its_builtins_works_the_same_test() {
@@ -221,9 +270,7 @@ pub fn an_engine_saved_with_its_builtins_works_the_same_test() {
     "[a.bump(), seen.get(a), [1, 2].last(), typeof ''.trim, s === Symbol.for('mine'),
       [3, 1, 2].sort() instanceof Array, JSON.stringify({ d: new Date(0) }), /b+/.exec('abbc')[0],
       (() => { try { null.x } catch (e) { return e instanceof TypeError } })()].join()"
-  let hooks = rt_helpers.quiet_hooks()
-  let assert Ok(back) =
-    engine.deserialize_with_builtins(saved_with_builtins(eng), hooks)
+  let assert Ok(back) = with_builtins(saved_with_builtins(eng))
   let #(seen, back) = run(back, after)
   assert seen == run(eng, after).0
   let #(seen, _) = run(engine.collect_garbage(back), after)
@@ -242,22 +289,14 @@ pub fn many_functions_come_back_test() {
   let all =
     "var sum = 0; for (let i = 0; i < 700; i++) sum += globalThis['f' + i](1)(); sum"
   assert same_after_saving(functions, all) == "245350"
-  let assert Ok(back) =
-    engine.deserialize_with_builtins(
-      saved_with_builtins(started(functions)),
-      rt_helpers.quiet_hooks(),
-    )
+  let assert Ok(back) = with_builtins(saved_with_builtins(started(functions)))
   assert run(back, all).0 == "245350"
 }
 
 pub fn an_engine_saved_with_or_without_builtins_loads_only_as_that_test() {
   let eng = started("var n = 1; n")
-  let without: Result(Engine(Nil), _) =
-    engine.deserialize(saved_with_builtins(eng))
-  assert without == Error(IncompatibleSnapshot)
-  let with: Result(Engine(Nil), _) =
-    engine.deserialize_with_builtins(saved(eng), rt_helpers.quiet_hooks())
-  assert with == Error(IncompatibleSnapshot)
+  assert refused(engine.deserialize(saved_with_builtins(eng)))
+  assert refused(with_builtins(saved(eng)))
 }
 
 pub fn a_saved_engine_cut_short_is_refused_test() {
@@ -268,4 +307,63 @@ pub fn a_saved_engine_cut_short_is_refused_test() {
     let result: Result(Engine(Nil), _) = engine.deserialize(cut)
     assert result == Error(IncompatibleSnapshot)
   })
+}
+
+pub fn functions_inside_ones_that_have_yet_to_run_come_back_test() {
+  let source =
+    "function outer(a, b = 2, ...more) {
+       const arrow = async (x, { y } = {}) => x + a + (y ?? b);
+       function* steps(n) { for (let i = 0; i < n; i++) yield () => i + a; }
+       class Shape { #side = a; static made = 0; constructor() { Shape.made++ } get area() { return this.#side ** 2 } }
+       class Square extends Shape { get area() { return super.area + b } }
+       const deep = () => () => function named(p, q, r) { return [a, b, more.length, p, arguments.length, this.k] };
+       function sloppy() { return eval('a + b') }
+       return { arrow, steps, Square, Shape, deep, sloppy };
+     }
+     function twice() { return outer.bind(null, 5) }
+     var early = outer(1); early.deep();"
+  let after =
+    "var late = outer(3, 4, 5, 6), own = twice()(7), heard = [];
+     late.arrow(1, { y: 1 }).then(x => heard.push(x)); early.arrow(1).then(x => heard.push(x));
+     [late, early, own].map(({ arrow, steps, Square, Shape, deep, sloppy }) => [
+       arrow.name, arrow.length, steps.name, steps.length, [...steps(3)].map(f => f()).join(),
+       new Square().area, Shape.made, Square.name, deep()().name, deep()().length,
+       deep()().call({ k: 'k' }, 8, 9).join(), sloppy() ].join(' ')).join('\\n')"
+  let seen = same_after_saving(source, after)
+  assert string.contains(
+    seen,
+    "arrow 1 steps 1 3,4,5 13 1 Square named 3 3,4,2,8,2,k 7",
+  )
+  let again = fn(eng) {
+    let #(_, eng) = run(eng, after)
+    run(eng, "heard.join()").0
+  }
+  assert again(loaded(saved(loaded(saved(started(source)))))) == "'5,4'"
+}
+
+pub fn sorting_with_a_function_that_has_yet_to_run_test() {
+  let source =
+    "var by = {
+       up(a, b) { return a - b }, down: (a, b) => b - a, name: (a, b) => a.n - b.n,
+       last: (a, b) => a.s < b.s ? 1 : a.s > b.s ? -1 : 0,
+     };"
+  let after =
+    "var nums = Array.from({ length: 12 }, (_, i) => i * 7 % 12), objs = nums.map((n) => ({ n, s: 'k' + n }));
+     [nums.toSorted(by.up).join(), nums.toSorted(by.down).join(), objs.toSorted(by.name).map((o) => o.n).join(),
+      objs.toSorted(by.last).map((o) => o.s).join()].join(' ')"
+  assert same_after_saving(source, after)
+    == "'0,1,2,3,4,5,6,7,8,9,10,11 11,10,9,8,7,6,5,4,3,2,1,0 0,1,2,3,4,5,6,7,8,9,10,11 k9,k8,k7,k6,k5,k4,k3,k2,k11,k10,k1,k0'"
+}
+
+pub fn what_is_inside_a_function_waits_with_it_test() {
+  let inner =
+    list.repeat("() => { let a = 1, b = 2; return [a, b, a + b] }", 300)
+    |> string.join(", ")
+  let eng = started("function holds() { return [" <> inner <> "] }")
+  assert own_words(loaded(saved(eng))) < 2000
+  assert same_after_saving(
+      "function holds() { return [" <> inner <> "] }",
+      "holds().length + holds()[299]()[2]",
+    )
+    == "303"
 }

@@ -40,6 +40,17 @@ type LiteralForm {
 pub fn parse_numeric_literal(
   raw: String,
 ) -> Result(ParsedNumeric, NumberParseError) {
+  case short_decimal(raw) {
+    Some(value) -> Ok(ParsedNumber(FiniteNumber(value)))
+    None -> parse_any_literal(raw)
+  }
+}
+
+/// None if it takes more than one division to get it right
+@external(erlang, "arc_number_ffi", "short_decimal")
+fn short_decimal(text: String) -> Option(Float)
+
+fn parse_any_literal(raw: String) -> Result(ParsedNumeric, NumberParseError) {
   case classify(raw) {
     Radix(digits:, radix:) -> integer_number(digits, radix)
     LegacyOctal(digits) -> integer_number(digits, 8)

@@ -14,7 +14,8 @@ import gleam/pair
 import gleam/result
 import gleam/string
 import spark.{
-  type Runtime, DuplicateBuiltin, Finished, MissingDependency, Waiting, WakeIn,
+  type Prepared, type Runtime, DuplicateBuiltin, Finished, MissingDependency,
+  Waiting, WakeIn,
 }
 import spark/assertion
 import spark/async_hooks
@@ -40,7 +41,7 @@ import spark/encoding
 import spark/events
 import spark/facts.{
   type Facts, type Interface, BigEndian, Certificates, Cpu, Interface,
-  Interfaces, Load, Os, Process, User,
+  Interfaces, Load, Machine, Os, Process, User,
 }
 import spark/fetch
 import spark/fs
@@ -52,18 +53,18 @@ import spark/http_parser
 import spark/https
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
-  AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
-  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure,
-  Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link,
-  Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers,
-  Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Priority,
-  Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive,
-  ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode,
-  SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs,
-  StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay, TimeZoneNames,
-  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
-  WindowSize, Write, WriteAt, Zone, ZoneRules,
+  AboutLoad, AboutMachine, AboutNetwork, AboutOs, AboutProcess, Accept, Access,
+  AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
+  Connect, CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts,
+  Failure, Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf,
+  Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
+  NameServers, Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel,
+  Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
+  Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
+  SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
+  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay,
+  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor,
+  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -94,6 +95,7 @@ import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
+import spark/webassembly
 import spark/worker_threads
 import spark/zlib
 import spark/zlib_iter
@@ -166,6 +168,7 @@ fn builtins() -> List(Builtin(Nil)) {
     zlib.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
+    webassembly.builtin(),
     blob.builtin(),
     fetch.builtin(),
     crypto.builtin(),
@@ -220,17 +223,24 @@ fn made_up_roots() -> Facts {
   )
 }
 
-fn made_up_os(platform: Platform) -> Facts {
-  Os(
+fn made_up_machine(platform: Platform) -> Facts {
+  Machine(
     platform:,
     arch: "pdp11",
+    endianness: BigEndian,
+    version: "v99.1.2",
+    versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
+  )
+}
+
+fn made_up_os() -> Facts {
+  Os(
     release: "4th edition",
     version: "#1 a made up kernel",
     machine: "pdp11/70",
     hostname: "spark-host",
     homedir: "/usr/glenda",
     tmpdir: "/tmp/made-up",
-    endianness: BigEndian,
     parallelism: 3,
     user: User(
       uid: 1001,
@@ -269,8 +279,6 @@ fn made_up_process() -> Facts {
     argv: ["spark", "/app/main.cjs", "--flag"],
     argv0: "spark",
     cwd: "/work",
-    platform: Linux,
-    arch: "pdp11",
     pid: 4242,
     ppid: 4241,
     exec_path: "/bin/spark",
@@ -278,8 +286,6 @@ fn made_up_process() -> Facts {
     uid: 1001,
     gid: 100,
     umask: 0o022,
-    version: "v99.1.2",
-    versions: [#("node", "99.1.2"), #("spark", "0.1.0")],
   )
 }
 
@@ -539,7 +545,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     TimeZoneNames -> Ok(Names([]))
     AnyFraction -> Ok(Fraction(0.25))
     AboutProcess -> Ok(Facts(made_up_process()))
-    AboutOs -> Ok(Facts(made_up_os(Linux)))
+    AboutMachine -> Ok(Facts(made_up_machine(Linux)))
+    AboutOs -> Ok(Facts(made_up_os()))
     TrustedRoots -> Ok(Facts(made_up_roots()))
     KindOf(fd: 1) -> Ok(Text("TTY"))
     KindOf(..) -> Ok(Text("FILE"))
@@ -1011,7 +1018,7 @@ const ask_everything =
 // the engine is traced along with spark, so this is about the two together
 pub fn a_program_sees_only_what_its_host_says_test() {
   let assert option.Some(zone) = posix_zone("MADE-5:45")
-  let assert Ok(compiled) = spark.compile(blank_engine())
+  let prepared = prepared(builtins())
   let host =
     io_answering(fn(want) {
       case want {
@@ -1026,7 +1033,7 @@ pub fn a_program_sees_only_what_its_host_says_test() {
     })
   let #(rt, asked) =
     asked_of_machine(fn() {
-      let assert Ok(rt) = spark.start_compiled(compiled, builtins(), host)
+      let assert Ok(rt) = spark.start_prepared(prepared, host)
       run_to_end(run_commonjs(rt, ask_everything))
     })
   assert asked == []
@@ -1217,6 +1224,33 @@ pub fn an_error_in_a_microtask_goes_the_same_way_test() {
     == [
       "promise", "uncaughtException thrown", "kept 0", "undefined",
       "rejection async",
+    ]
+}
+
+pub fn ticks_wait_after_an_error_that_was_handled_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      process.on('uncaughtException', (error) => out.push(error.message));
+      process.nextTick(() => { throw new Error('in a tick') });
+      process.nextTick(() => out.push('left over'));
+      Promise.resolve().then(() => out.push('job'));
+      setImmediate(() => {
+        out.push('immediate');
+        setTimeout(() => {
+          process.nextTick(() => out.push('tick of a timer'));
+          setImmediate(() => out.push('last'));
+          throw new Error('in a timer');
+        });
+      });
+      ",
+    )
+  // as node has it
+  assert out_lines(run_to_end(rt))
+    == [
+      "in a tick", "immediate", "left over", "job", "in a timer",
+      "tick of a timer", "last",
     ]
 }
 
@@ -1646,7 +1680,7 @@ pub fn os_constants_are_macos_numbers_on_darwin_test() {
     run_commonjs(
       runtime_answering([os.builtin()], fn(want) {
         case want {
-          AboutOs -> Ok(Facts(made_up_os(Darwin)))
+          AboutMachine -> Ok(Facts(made_up_machine(Darwin)))
           _ -> fake_answer(want)
         }
       }),
@@ -1656,6 +1690,39 @@ pub fn os_constants_are_macos_numbers_on_darwin_test() {
     == [
       "Darwin", "UV_UDP_REUSEADDR,dlopen,errno,signals,priority", "2,9,15,30,20",
       "29,,31", "2,13,35,62,66,79", "19,-20,8,4",
+    ]
+}
+
+// graceful-fs asks node:constants for hasOwnProperty as it loads
+pub fn constants_are_an_ordinary_object_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+        const constants = require('constants'), fs = require('fs');
+        out.push([constants.hasOwnProperty('O_SYMLINK'), constants.hasOwnProperty('O_RDONLY'), Object.isFrozen(constants)].join());
+        out.push([String(Object.getPrototypeOf(fs.constants)), constants.EEXIST, constants.SIGINT].join());
+      ",
+    )
+  assert out_lines(rt) == ["false,true,true", "null,17,2"]
+}
+
+// node never takes an empty path for the current folder
+pub fn an_empty_path_is_never_there_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const fs = require('fs');
+        for (const name of ['statSync', 'readFileSync', 'rmSync']) out.push(describe(() => fs[name]('')));
+        out.push(describe(() => fs.mkdirSync('', { recursive: true })), fs.existsSync(''));
+      ")
+  let missing = "Error: ENOENT: no such file or directory, "
+  let keys = " '' errno,code,syscall,path"
+  assert out_lines(rt)
+    == [
+      missing <> "stat" <> keys,
+      missing <> "open" <> keys,
+      missing <> "lstat" <> keys,
+      missing <> "mkdir" <> keys,
+      "false",
     ]
 }
 
@@ -1824,9 +1891,14 @@ pub fn performance_now_moves_with_real_time_test() {
   assert out(run_to_end(rt)) == "'true'"
 }
 
-fn compiled_runtime(builtins: List(Builtin(Nil))) -> Runtime(Nil) {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(rt) = spark.start_compiled(compiled, builtins, fake_io())
+fn prepared(builtins: List(Builtin(Nil))) -> Prepared(Nil) {
+  let assert Ok(prepared) =
+    spark.prepare(blank_engine(), builtins, made_up_machine(Linux))
+  prepared
+}
+
+fn prepared_runtime(builtins: List(Builtin(Nil))) -> Runtime(Nil) {
+  let assert Ok(rt) = spark.start_prepared(prepared(builtins), fake_io())
   rt
 }
 
@@ -1841,27 +1913,27 @@ const tour =
   require('process').nextTick(() => out.push('tick'));
 "
 
-pub fn a_runtime_from_compiled_js_behaves_like_a_started_one_test() {
+pub fn a_prepared_runtime_behaves_like_a_started_one_test() {
   let started = out_lines(run_to_end(run_commonjs(node_runtime(), tour)))
-  let from_compiled =
-    out_lines(run_to_end(run_commonjs(compiled_runtime(builtins()), tour)))
-  assert from_compiled == started
+  let from_prepared =
+    out_lines(run_to_end(run_commonjs(prepared_runtime(builtins()), tour)))
+  assert from_prepared == started
   assert list.length(started) == 10
 }
 
-pub fn saved_js_behaves_like_compiled_js_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(saved) = spark.save(compiled)
-  let assert Ok(loaded) = spark.load(saved)
-  let run_tour = fn(compiled) {
-    let assert Ok(rt) = spark.start_compiled(compiled, builtins(), fake_io())
+pub fn a_saved_runtime_behaves_like_the_prepared_one_test() {
+  let prepared = prepared(builtins())
+  let assert Ok(saved) = spark.save(prepared, build: <<>>)
+  let assert Ok(loaded) = spark.load(saved, builtins(), build: <<>>)
+  let run_tour = fn(prepared) {
+    let assert Ok(rt) = spark.start_prepared(prepared, fake_io())
     out_lines(run_to_end(run_commonjs(rt, tour)))
   }
-  assert run_tour(loaded) == run_tour(compiled)
+  assert run_tour(loaded) == run_tour(prepared)
 }
 
-pub fn compiling_installs_nothing_test() {
-  let rt = compiled_runtime([])
+pub fn preparing_installs_only_its_builtins_test() {
+  let rt = prepared_runtime([])
   assert run(rt, "typeof setTimeout + typeof TextEncoder + typeof performance").0
     == "'undefinedundefinedundefined'"
   let #(found, _) =
@@ -1869,10 +1941,10 @@ pub fn compiling_installs_nothing_test() {
   assert found == "'ReferenceError'"
 }
 
-pub fn runtimes_from_one_compiled_engine_share_no_state_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let assert Ok(first) = spark.start_compiled(compiled, builtins(), fake_io())
-  let assert Ok(second) = spark.start_compiled(compiled, builtins(), fake_io())
+pub fn runtimes_from_one_prepared_share_no_state_test() {
+  let prepared = prepared(builtins())
+  let assert Ok(first) = spark.start_prepared(prepared, fake_io())
+  let assert Ok(second) = spark.start_prepared(prepared, fake_io())
   let first =
     run_commonjs(
       first,
@@ -1887,9 +1959,68 @@ pub fn runtimes_from_one_compiled_engine_share_no_state_test() {
   assert run(first, "mark").0 == "1"
 }
 
-pub fn a_builtin_with_its_own_source_works_from_compiled_js_test() {
+const who_am_i =
+  "
+  out.push(process.pid, process.argv[1], process.cwd(), process.env.NAME, process.execArgv.join());
+  out.push(Date.now(), process.hrtime()[0], performance.timeOrigin);
+  out.push(process.listenerCount('warning'));
+"
+
+pub fn a_prepared_runtime_asks_about_its_own_program_test() {
+  let about = made_up_process()
+  let assert Process(..) = about
+  let #(prepared, asked) =
+    asked_of_machine(fn() {
+      let prepared = prepared(builtins())
+      let assert Ok(saved) = spark.save(prepared, build: <<>>)
+      let assert Ok(loaded) = spark.load(saved, builtins(), build: <<>>)
+      [prepared, loaded]
+    })
+  assert asked == []
+  use prepared <- list.each(prepared)
+  use #(name, options, warns) <- list.each([
+    #("one", ["--no-warnings"], "0"),
+    #("two", [], "1"),
+  ])
+  let program =
+    Process(
+      ..about,
+      pid: string.length(name) * 100 + list.length(options),
+      argv: ["spark", "/" <> name],
+      cwd: "/home/" <> name,
+      env: [#("NAME", name)],
+      exec_argv: options,
+    )
+  let io =
+    io_answering(fn(want) {
+      case want {
+        AboutProcess -> Ok(Facts(program))
+        Clock -> Ok(Number(7_000_000_000))
+        TimeOfDay -> Ok(Number(1234))
+        _ -> fake_answer(want)
+      }
+    })
+  let assert Ok(rt) = spark.start_prepared(prepared, io)
+  let told = out_lines(run_commonjs(rt, who_am_i))
+  let assert Ok(started) = spark.start(blank_engine(), builtins(), io)
+  assert told == out_lines(run_commonjs(started, who_am_i))
+  assert told
+    == [
+      int.to_string(program.pid),
+      "/" <> name,
+      "/home/" <> name,
+      name,
+      string.join(options, ","),
+      "1234",
+      "7",
+      "1234",
+      warns,
+    ]
+}
+
+pub fn a_builtin_with_its_own_source_can_be_prepared_test() {
   let rt =
-    compiled_runtime([
+    prepared_runtime([
       timers.builtin(),
       script_builtin(
         "test:greeting",
@@ -6227,6 +6358,24 @@ describe(\"group\", () => {
 ",
   ),
   #(
+    "/es/twice.js",
+    "export const twice = (n) => n * 2;
+",
+  ),
+  #(
+    "/es/adds.wasm",
+    "\u{0}asm\u{1}\u{0}\u{0}\u{0}\u{1}\u{C}\u{2}`\u{1}\u{7F}\u{1}\u{7F}`\u{2}\u{7F}\u{7F}\u{1}\u{7F}\u{2}\u{14}\u{1}\u{A}./twice.js\u{5}twice\u{0}\u{0}\u{3}\u{2}\u{1}\u{1}\u{6}\u{6}\u{1}\u{7F}\u{0}A*\u{B}\u{7}\u{10}\u{2}\u{3}add\u{0}\u{1}\u{6}answer\u{3}\u{0}\u{A}\u{B}\u{1}\u{9}\u{0} \u{0} \u{1}j\u{10}\u{0}\u{B}",
+  ),
+  #("/es/broken.wasm", "\u{0}asm\u{1}\u{0}\u{0}\u{0}\u{5}"),
+  #(
+    "/es/uses_wasm.js",
+    "import { add, answer } from \"./adds.wasm\";
+import * as all from \"./adds.wasm\";
+console.log(add(2, 3), answer, Object.keys(all), all === (await import(\"./adds.wasm\")));
+await import(\"./broken.wasm\").catch((error) => console.log(error.name, error.message));
+",
+  ),
+  #(
     "/es/node_modules/pkg/package.json",
     "{ \"name\": \"pkg\", \"exports\": { \"import\": \"./new.mjs\", \"require\": \"./old.js\" } }
 ",
@@ -6246,6 +6395,16 @@ describe(\"group\", () => {
 // the entry, the exit code, and what node wrote but for the stack, which names
 // its own files
 const module_runs = [
+  #(
+    "uses_wasm.js",
+    0,
+    "10 42 [ 'add', 'answer' ] true
+CompileError /es/broken.wasm: WebAssembly.Module(): reached end while decoding section length @+9
+",
+    "(node:4242) ExperimentalWarning: Importing WebAssembly module instances is an experimental feature and might change at any time
+(Use `spark --trace-warnings ...` to show where the warning was created)
+",
+  ),
   #(
     "main.js",
     0,
@@ -6344,7 +6503,7 @@ await new Promise(() => {});
 
 /// what a program wrote, up to its exit, and the code it ended with
 fn run_program(
-  compiled: spark.Compiled(Nil),
+  prepared: Prepared(Nil),
   arguments: List(String),
 ) -> #(List(String), Int) {
   let about = made_up_process()
@@ -6363,7 +6522,7 @@ fn run_program(
       }
       answer(want)
     })
-  let assert Ok(rt) = spark.start_compiled(compiled, builtins(), io)
+  let assert Ok(rt) = spark.start_prepared(prepared, io)
   let rt = spark.run_main(rt)
   let finish = run_answering_with(_, answer)
   let #(code, _rt) = spark.exit(finish(spark.before_exit(finish(rt)).1))
@@ -6376,9 +6535,9 @@ fn run_program(
 }
 
 pub fn es_modules_match_node_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
+  let prepared = prepared(builtins())
   use #(entry, code, stdout, stderr) <- list.each(module_runs)
-  let #(written, ended) = run_program(compiled, ["/es/" <> entry])
+  let #(written, ended) = run_program(prepared, ["/es/" <> entry])
   let written_to = fn(stream) {
     list.filter(written, string.starts_with(_, stream <> " "))
     |> list.map(string.drop_start(_, string.length(stream) + 1))
@@ -6392,8 +6551,8 @@ pub fn es_modules_match_node_test() {
 }
 
 pub fn node_test_reports_what_ran_test() {
-  let assert Ok(compiled) = spark.compile(blank_engine())
-  let #(written, code) = run_program(compiled, ["/es/tests.cjs"])
+  let prepared = prepared(builtins())
+  let #(written, code) = run_program(prepared, ["/es/tests.cjs"])
   let lines =
     list.map(written, string.replace(_, "stdout ", ""))
     |> string.concat
@@ -6467,6 +6626,194 @@ pub fn contexts_and_scripts_match_node_test() {
     ]
 }
 
+const web_assembly_script =
+  "
+// arc words this one in its own way
+const worded = (text) => text.startsWith(\"Cannot convert\") ? \"can't convert\" : text;
+const lines = [];
+const show = (v) => typeof v === \"bigint\" ? v + \"n\" : Object.is(v, -0) ? \"-0\" : Array.isArray(v) ? \"[\" + v.map(show).join() + \"]\" : typeof v === \"function\" ? \"function \" + v.name + \"/\" + v.length : typeof v === \"object\" && v !== null ? Object.prototype.toString.call(v) : String(v);
+const call = (f, ...a) => { try { return show(f(...a)); } catch (e) { return e instanceof Error ? \"threw \" + e.name + \" \" + worded(e.message) : \"threw \" + show(e); } };
+const t = (label, f) => lines.push(label + \" \" + call(f));
+const later = [];
+const settle = (label, f) => later.push(async () => { try { lines.push(label + \" \" + show(await f())); } catch (e) { lines.push(label + \" rejected \" + e.name + \" \" + e.message); } });
+// ---- modules, byte by byte
+const W = WebAssembly;
+const I = 0x7f, L = 0x7e, F = 0x7d, D = 0x7c, FR = 0x70, XR = 0x6f;
+const u = (n) => { const o = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; o.push(b); } while (n); return o; };
+const s = (n) => { const o = []; for (;;) { const b = n & 127; n >>= 7; if ((n === 0 && !(b & 64)) || (n === -1 && b & 64)) { o.push(b); return o; } o.push(b | 128); } };
+const c = (n) => [0x41, ...s(n)];
+const vec = (items) => [...u(items.length), ...items.flat()];
+const str = (text) => [text.length, ...Buffer.from(text)];
+const sec = (id, ...body) => body.length ? [id, ...u(body.length), ...body] : [];
+const list = (id, items) => items ? sec(id, ...vec(items)) : [];
+const type = (ps, rs) => [0x60, ps.length, ...ps, rs.length, ...rs];
+const code = (locals, ...body) => { const b = [...vec(locals), ...body.flat(), 0x0b]; return [...u(b.length), ...b]; };
+const bytes = (m) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...list(1, m.types), ...list(2, m.imports), ...list(3, m.funcs?.map((f) => u(f))), ...list(4, m.tables), ...list(5, m.memories), ...list(13, m.tags), ...list(6, m.globals), ...list(7, m.exports), ...(m.start === undefined ? [] : sec(8, m.start)), ...list(9, m.elements), ...(m.data ? sec(12, m.data.length) : []), ...list(10, m.code), ...list(11, m.data), ...(m.end ?? [])]);
+const func = (name, i) => [...str(name), 0, ...u(i)];
+const make = (m, imports) => new W.Instance(new W.Module(bytes(m)), imports).exports;
+// ---- each instruction that works on numbers
+const ops = [];
+const un = (codes, p, r) => { for (const o of codes) ops.push([[o].flat(), [p], r]); };
+const bin = (codes, p, r) => { for (const o of codes) ops.push([[o], [p, p], r]); };
+const to = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+un([0x45], I, I); bin(to(0x46, 0x4f), I, I); un([0x50], L, I); bin(to(0x51, 0x5a), L, I); bin(to(0x5b, 0x60), F, I); bin(to(0x61, 0x66), D, I);
+un(to(0x67, 0x69), I, I); bin(to(0x6a, 0x78), I, I); un(to(0x79, 0x7b), L, L); bin(to(0x7c, 0x8a), L, L);
+un(to(0x8b, 0x91), F, F); bin(to(0x92, 0x98), F, F); un(to(0x99, 0x9f), D, D); bin(to(0xa0, 0xa6), D, D);
+un([0xa7], L, I); un([0xa8, 0xa9], F, I); un([0xaa, 0xab], D, I); un([0xac, 0xad], I, L); un([0xae, 0xaf], F, L); un([0xb0, 0xb1], D, L);
+un([0xb2, 0xb3], I, F); un([0xb4, 0xb5], L, F); un([0xb6], D, F); un([0xb7, 0xb8], I, D); un([0xb9, 0xba], L, D); un([0xbb], F, D);
+un([0xbc], F, I); un([0xbd], D, L); un([0xbe], I, F); un([0xbf], L, D); un([0xc0, 0xc1], I, I); un([0xc2, 0xc3, 0xc4], L, L);
+un([[0xfc, 0], [0xfc, 1]], F, I); un([[0xfc, 2], [0xfc, 3]], D, I); un([[0xfc, 4], [0xfc, 5]], F, L); un([[0xfc, 6], [0xfc, 7]], D, L);
+const real = [0, -0, 1.5, -2.5, 1e-45, 3.4028235677973366e38, 5e-324, 2147483648, -2147483649, 9223372036854775808, 9007199254740994, 1e300, Infinity, -Infinity];
+const values = {
+  [I]: [0, 1, -1, 31, 33, 128, 32768, 0x7fffffff, -0x80000000, 123456789],
+  [L]: [0n, 1n, -1n, 65n, 128n, 0x80000000n, 0x7fffffffffffffffn, -0x8000000000000000n, 0x8000000000000401n, 123456789123456789n],
+  [F]: [...real, NaN], [D]: [...real, NaN],
+};
+const numbers = make({ types: ops.map((o) => type(o[1], [o[2]])), funcs: ops.map((_, i) => i), exports: ops.map((_, i) => func(\"f\" + i, i)), code: ops.map((o) => code([], o[1].flatMap((_, i) => [0x20, i]), o[0])) });
+ops.forEach(([op, ps], i) => {
+  const f = numbers[\"f\" + i], kind = \"number\" + op.map((n) => n.toString(16)).join(\"\");
+  for (const a of values[ps[0]]) {
+    // the bits of a NaN are the machine's own
+    if (op[0] >= 0xbc && op[0] <= 0xbd && Number.isNaN(a)) continue;
+    for (const b of ps.length === 1 ? [0] : values[ps[1]]) lines.push(\"numbers \" + kind + \" \" + call(f, a, b));
+  }
+});
+// ---- memory
+const loads = [[0x28, I], [0x29, L], [0x2a, F], [0x2b, D], [0x2c, I], [0x2d, I], [0x2e, I], [0x2f, I], [0x30, L], [0x31, L], [0x32, L], [0x33, L], [0x34, L], [0x35, L]];
+const stores = [[0x36, I], [0x37, L], [0x38, F], [0x39, D], [0x3a, I], [0x3b, I], [0x3c, L], [0x3d, L], [0x3e, L]];
+const memory = make({
+  types: [...loads.map((l) => type([I], [l[1]])), ...stores.map((o) => type([I, o[1]], [])), type([I, I, I], []), type([I], [I]), type([], [I]), type([I, L], [I])],
+  funcs: [...loads.map((_, i) => i), ...stores.map((_, i) => 14 + i), 23, 23, 23, 24, 25, 26, 23], memories: [[1, 1, 3]],
+  exports: [...loads.map((_, i) => func(\"l\" + i, i)), ...stores.map((_, i) => func(\"s\" + i, 14 + i)), func(\"fill\", 23), func(\"copy\", 24), func(\"init\", 25), func(\"grow\", 26), func(\"size\", 27), func(\"mixed\", 28), func(\"drop\", 29), [...str(\"m\"), 2, 0]],
+  code: [...loads.map((l) => code([], [0x20, 0, l[0], 0, 1])), ...stores.map((o) => code([], [0x20, 0, 0x20, 1, o[0], 0, 0])),
+    code([], [0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), code([], [0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), code([], [0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 8, 0, 0]), code([], [0x20, 0, 0x40, 0]), code([], [0x3f, 0]),
+    // only 32 bits of it are stored, and read back at once
+    code([], [0x20, 0, 0x20, 1, 0x3e, 0, 0, 0x20, 0, 0x28, 0, 0, ...c(-7), 0x48]), code([], [0xfc, 9, 0])],
+  data: [[1, ...vec([[104], [101], [108], [108], [111]])], [0, ...c(2000), 0x0b, ...vec(to(200, 255).map((b) => [b]))]],
+});
+const at = (from, size) => show(Array.from(new Uint8Array(memory.m.buffer, from, size)));
+t(\"memory data\", () => at(1998, 60));
+stores.forEach((o, i) => { for (const v of values[o[1]]) if (v === v) for (const a of [0, 3, 61, 1021]) { call(memory[\"s\" + i], a, v); lines.push(\"memory store \" + at(a, 9)); } });
+loads.forEach((_, i) => { for (const a of [0, 2, 60, 1020, 1999, 2013, 65527, 65528, 65531, 65532, 65533, 65534, 65535, -1, -9]) t(\"memory load\", () => memory[\"l\" + i](a)); });
+t(\"memory mixed\", () => [memory.mixed(8, -1n), memory.mixed(8, -8n), memory.mixed(12, -30064771072n)]);
+for (const [name, ...a] of [[\"fill\", 10, 7, 5], [\"fill\", 1000, 260, 100], [\"fill\", 65530, 1, 7], [\"fill\", 65536, 1, 0], [\"copy\", 12, 10, 8], [\"copy\", 9, 12, 2000], [\"copy\", 0, 65535, 2], [\"init\", 20, 1, 3], [\"init\", 20, 3, 3], [\"drop\", 0, 0, 0], [\"init\", 20, 0, 1], [\"init\", 20, 0, 0]]) t(\"memory \" + name, () => [call(memory[name], ...a), at(0, 40), at(1000, 20), at(1090, 20)]);
+t(\"memory grows\", () => { const old = memory.m.buffer; const first = [memory.size(), memory.grow(1), memory.size(), memory.grow(2), memory.grow(0), memory.m.grow(1)]; return [first, old.byteLength, memory.m.buffer.byteLength, at(10, 5), call(() => memory.m.grow(1)), memory.l0(131070)]; });
+// ---- blocks, branches, calls, tables, globals and references
+const flow = {
+  types: [type([I], [I]), type([I, I], [I, I]), type([], []), type([I, I], [I]), type([XR], [XR]), type([FR], [I]), type([I], [FR])],
+  imports: [[...str(\"js\"), ...str(\"f\"), 0, 3], [...str(\"js\"), ...str(\"g\"), 3, I, 1]],
+  funcs: [0, 1, 0, 0, 3, 0, 3, 4, 5, 6, 2, 0, 0, 3], tables: [[FR, 1, 4, 6], [XR, 0, 2]],
+  globals: [[I, 1, ...c(40), 0x0b], [L, 0, 0x42, 5, 0x0b], [FR, 0, 0xd2, 1, 0x0b]],
+  exports: [...[\"fib\", \"swap\", \"loop\", \"table\", \"add\", \"pick\", \"indirect\", \"same\", \"isNull\", \"get\", \"trap\", \"deep\", \"tail\", \"js\"].map((name, i) => func(name, i + 1)), [...str(\"g\"), 3, 1], [...str(\"big\"), 3, 2], [...str(\"ref\"), 3, 3], [...str(\"t\"), 1, 0], [...str(\"x\"), 1, 1]],
+  elements: [[0, ...c(0), 0x0b, ...vec([[1], [5], [6]])], [1, 0, ...vec([[3]])]],
+  code: [
+    code([], [0x20, 0], c(2), [0x48, 0x04, I, 0x20, 0, 0x05, 0x20, 0], c(1), [0x6b, 0x10, 1, 0x20, 0], c(2), [0x6b, 0x10, 1, 0x6a, 0x0b]),
+    code([], [0x20, 1, 0x20, 0, 0x02, 1, 0x0b]),
+    code([[1, I]], [0x03, 0x40, 0x20, 1, 0x20, 0, 0x6a, 0x21, 1, 0x20, 0], c(1), [0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x20, 1]),
+    code([], [0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x20, 0, 0x0e, 2, 0, 1, 2, 0x0b], c(10), [0x0f, 0x0b], c(20), [0x0f, 0x0b], c(30)),
+    code([], [0x20, 0, 0x20, 1, 0x6a, 0x23, 0, 0x6a, 0x23, 1, 0x6a, 0x23, 1], c(1), [0x6a, 0x24, 1]),
+    code([], c(111), c(222), [0x20, 0, 0x1b]),
+    code([], [0x20, 0, 0x20, 1, 0x11, 0, 0]),
+    code([], [0x20, 0]), code([], [0x20, 0, 0xd1]), code([], [0x20, 0, 0x25, 0]), code([], [0x00]),
+    code([], [0x20, 0], c(1), [0x6a, 0x10, 12, 0x41, 1, 0x6a]),
+    code([], [0x20, 0, 0x45, 0x04, 0x40, 0x23, 1, 0x0f, 0x0b, 0x20, 0], c(1), [0x6b, 0x12, 13]),
+    code([], [0x20, 0, 0x20, 1, 0x10, 0]),
+  ],
+};
+const seen = [];
+const g = new W.Global({ value: \"i32\", mutable: true }, 1);
+const x = make(flow, { js: { f: (...a) => { seen.push(a); if (a[0] === 9) throw \"from js\"; if (a[0] === 8) return 5n; return a[0] * 2.5 + \"\" + a[1]; }, g } });
+t(\"flow shapes\", () => [Object.keys(x), x.fib.name, x.fib.length, Object.isFrozen(x), x.t.get(0) === x.fib, x.t.get(1) === x.add, x.t.length, x.ref.value === x.fib, call(() => x.fib.call(1, \"12\"))]);
+t(\"flow fib\", () => [x.fib(15), x.swap(1, 2), x.loop(100), to(-1, 4).map(x.table), x.add(1, 2), x.big.value, x.pick(1), x.pick(0)]);
+t(\"flow globals\", () => { const a = [g.value, x.g.value, x.add(1, 1)]; g.value = 10; return [a, x.g.value, x.add(1, 1), call(() => { x.big.value = 1n; }), call(() => { g.value = 1n; })]; });
+t(\"flow references\", () => { const o = { a: 1 }, k = Symbol(\"k\"); return [x.same(o) === o, x.same(k) === k, x.same(undefined), x.same(null), x.same(1.5), x.isNull(null), x.isNull(x.fib), call(() => x.isNull(() => 1)), call(() => x.isNull(undefined)), x.get(0) === x.fib, x.get(3), call(() => x.get(9))]; });
+t(\"flow indirect\", () => [x.indirect(7, 0), call(() => x.indirect(1, 1)), call(() => x.indirect(1, 3)), call(() => x.indirect(1, -1))]);
+t(\"flow traps\", () => [call(x.trap), call(x.deep, 1), x.tail(100000)]);
+t(\"flow js\", () => [x.js(4, 1), x.js(-1, 7), call(() => x.js(9, 1)), call(() => x.js(8, 1)), call(() => x.js(1n)), seen]);
+t(\"flow table\", () => { const old = x.t.grow(2, x.js); x.t.set(3, x.tail); return [old, x.t.length, x.indirect(50, 3), x.t.get(4) === x.js, call(() => x.t.grow(1)), call(() => x.t.set(0, () => 1)), call(() => x.t.get(6)), x.x.get(1), x.x.set(0, \"any\"), x.x.get(0)]; });
+// ---- exceptions, of both kinds
+const raise = (kind, body) => make({ types: [type([I], []), type([I], [I]), type([XR], []), type([], [I, XR])], imports: [[...str(\"js\"), ...str(\"f\"), 0, 0], [...str(\"js\"), ...str(\"t\"), 4, 0, 2]], tags: [[0, 0]], funcs: [0, 1], exports: [func(\"run\", 2), [...str(\"e\"), 4, 1]],
+  code: [code([], [0x20, 0], c(2), [0x46, 0x04, 0x40, 0x20, 0, 0x08, 1, 0x0b, 0x20, 0, 0x10, 0]), body] }, { js: { f: (n) => { if (n === 3) throw new Error(\"js\"); if (n === 4) inner.run(2); if (n === 5) null.x; if (n === 6) x.trap(); if (n === 7) throw new W.Exception(tag, [70]); }, t: W.JSTag } });
+const tag = new W.Tag({ parameters: [\"i32\"] });
+const inner = raise(\"legacy\", code([], [0x20, 0, 0x10, 1], c(0)));
+const legacy = raise(\"legacy\", code([], [0x06, I, 0x20, 0, 0x10, 1], c(1), [0x07, 1, ...c(100), 0x6a, 0x07, 0, 0x1a], c(200), [0x19], c(300), [0x0b]));
+const newer = raise(\"newer\", code([], [0x02, 0x40, 0x02, I, 0x1f, 0x40, 2, 0, 1, 0, 2, 1, 0x20, 0, 0x10, 1, 0x0b], c(1), [0x0f, 0x0b], c(100), [0x6a, 0x0f, 0x0b], c(300)));
+const again = raise(\"legacy\", code([], [0x06, I, 0x20, 0, 0x10, 1], c(1), [0x19, 0x09, 0, 0x0b]));
+for (const [name, m] of Object.entries({ legacy, newer, again })) t(\"exceptions \" + name, () => to(0, 7).map((n) => call(m.run, n)));
+t(\"exceptions thrown\", () => { try { again.run(2); } catch (e) { return [e instanceof W.Exception, e instanceof Error, e.is(again.e), e.is(tag), e.getArg(again.e, 0), call(() => e.getArg(again.e, 1)), call(() => e.getArg(tag, 0)), e]; } });
+// ---- the object itself
+const names = (o) => Object.getOwnPropertyNames(o).sort();
+t(\"object names\", () => [W, names(W), ...[\"Module\", \"Instance\", \"Memory\", \"Table\", \"Global\", \"Tag\", \"Exception\"].map((n) => [n, W[n].length, names(W[n]), names(W[n].prototype), call(W[n]), call(() => new W[n]())])]);
+for (const given of [undefined, null, 1, \"x\", {}, [], new Uint8Array(0), new Uint8Array([1, 2, 3, 4]), new ArrayBuffer(4), new Uint8Array([0, 0x61, 0x73, 0x6d, 2, 0, 0, 0])]) {
+  t(\"object module\", () => new W.Module(given)); t(\"object validate\", () => W.validate(given));
+  settle(\"object compile\", () => W.compile(given)); settle(\"object instantiate\", () => W.instantiate(given));
+}
+t(\"object sections\", () => { const m = new W.Module(bytes({ ...flow, end: [...sec(0, ...str(\"one\"), 1, 2), ...sec(0, ...str(\"two\")), ...sec(0, ...str(\"one\"), 3)] })); const own = (l) => l.map((o) => Object.entries(o).join(\";\")); return [own(W.Module.exports(m)), own(W.Module.imports(m)), W.Module.customSections(m, \"one\").map((b) => [...new Uint8Array(b)]), W.Module.customSections(m, \"x\"), call(() => W.Module.customSections(m)), call(() => W.Module.exports({}))]; });
+for (const given of [undefined, 1, {}, { js: 1 }, { js: {} }, { js: { f: 1 } }, { js: { f() {} } }, { js: { f() {}, g: 1 } }, { js: { f() {}, g: new W.Global({ value: \"i32\" }, 1) } }, { js: { f() {}, g: new W.Global({ value: \"i64\", mutable: true }, 1n) } }]) { t(\"object imports\", () => make(flow, given)); settle(\"object imports later\", async () => (await W.instantiate(bytes(flow), given)).instance); }
+for (const given of [undefined, {}, { initial: 1 }, { initial: -1 }, { initial: 65537 }, { initial: 2, maximum: 1 }, { initial: \"1\", maximum: 2.9 }, { initial: NaN }, { initial: 1, shared: true }, { initial: 1n, address: \"i64\" }, { initial: 1, address: \"x\" }]) { t(\"object memory\", () => new W.Memory(given).buffer.byteLength); t(\"object table\", () => new W.Table(given && { element: \"anyfunc\", ...given }).length); }
+for (const [type_, ...a] of [[\"i32\"], [\"i32\", 1.9], [\"i32\", \"7\"], [\"i32\", 2 ** 32 + 5], [\"i64\"], [\"i64\", 2n ** 64n + 3n], [\"f32\", 0.1], [\"f64\", -0], [\"externref\"], [\"externref\", \"x\"], [\"anyfunc\"], [\"anyfunc\", x.fib], [\"anyfunc\", 1], [\"v9\"], [\"i32\", Symbol.iterator.description]]) t(\"object global\", () => { const o = new W.Global({ value: type_, mutable: true }, ...a); return [o.value, o.valueOf()]; });
+settle(\"object start\", async () => { const log = []; const m = bytes({ types: [type([], [])], imports: [[...str(\"a\"), ...str(\"b\"), 0, 0]], start: 0 }); new W.Instance(new W.Module(m), { a: { b: () => log.push(\"sync\") } }); await W.instantiate(m, { a: { b: () => log.push(\"later\") } }); return log; });
+// ---- waiting for promises
+settle(\"promising\", async () => {
+  const m = { types: [type([I], [I])], imports: [[...str(\"a\"), ...str(\"b\"), 0, 0]], funcs: [0], exports: [func(\"f\", 1)], code: [code([], c(1000), [0x20, 0, 0x10, 0, 0x6a])] };
+  const log = []; const f = make(m, { a: { b: new W.Suspending(async (n) => { log.push(\"in \" + n); await null; if (n === 3) throw new Error(\"no\"); return n * 2; }) } }).f;
+  const all = [1, 2, 3].map(W.promising(f)).map((p) => p.catch(String)); log.push(\"out\"); return [await Promise.all(all), log, call(f, 1), call(() => W.promising(1)), call(() => new W.Suspending(1))];
+});
+// ---- what is wrong with a module
+const wrong = { types: [type([], [I]), type([I], [])], funcs: [0], memories: [[0, 1]] };
+for (const body of [[], [0x42, 1], [...c(1), ...c(2)], [0x6a], [...c(1), 0x42, 1, 0x6a], [0x20, 0], [0x23, 0], [0x10, 9], [0x0c, 5], [0x0d, 0], [0xff], [0x02, I], [0x0b, 0x0b], [...c(1), 0x28, 3, 0], [0x28, 2, 0], [0x00, 0x6a], [0x00, 0x42, 1], [0x0f], [0x02, 0x40, 0x0f, 0x0b], [...c(0), 0x04, 0x40, ...c(1), 0x0b], [0x05], [0x25, 0], [0x11, 9, 0], [0xd2, 0], [0xfc, 99], [0x41], [0x1b], [0x06, 0x40, 0x1f, 0x40, 0, 0x0b, 0x0b]]) t(\"wrong code\", () => make({ ...wrong, code: [code([], body)] }));
+for (const end of [sec(1, 0), sec(99, 0), sec(11, 1, 5), sec(11, 1, 0, ...c(1), ...c(1), 0x0b, 0), [11, 200, 1], sec(0, 5, 1), [1]]) t(\"wrong section\", () => make({ types: [type([], [])], funcs: [0], memories: [[0, 1]], code: [code([])], end }));
+for (const m of [{ types: [type([9], [])] }, { funcs: [3] }, { funcs: [0], types: wrong.types }, { exports: [func(\"a\", 1)] }, { ...flow, exports: [func(\"a\", 1), func(\"a\", 2)] }, { memories: [[0, 1], [5, 1]] }, { memories: [[1, 2, 1]] }, { memories: [[0, ...u(70000)]] }, { tables: [[I, 0, 1]] }, { globals: [[I, 0, 0x42, 1, 0x0b]] }, { globals: [[I, 2, ...c(1), 0x0b]] }, { globals: [[I, 0, 0x01, 0x0b]] }, { start: 0 }, { ...wrong, start: 0, code: [code([], c(1))] }, { imports: [[...str(\"a\"), ...str(\"b\"), 9]] }, { imports: [[1, 0xff]] }, { elements: [[0, ...c(0), 0x0b, 0]] }, { data: [[0, ...c(0), 0x0b, 0]] }]) t(\"wrong module\", () => make(m, {}));
+(async () => { for (const run of later) await run(); const groups = new Map();
+if (globalThis.out === undefined) { for (const line of lines) console.log(line); return; }
+for (const line of lines) {
+  const kind = line.split(\" \")[0];
+  const group = groups.get(kind) ?? { count: 0, hash: 2166136261 };
+  const text = new TextEncoder().encode(line);
+  let hash = group.hash;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text[i], 16777619) >>> 0;
+  groups.set(kind, { count: group.count + 1, hash });
+}
+for (const [kind, group] of groups) globalThis.out.push(kind + \" \" + group.count + \" \" + group.hash);
+globalThis.out.push(\"finished\"); })();
+"
+
+// every number and memory instruction on awkward values, calls, tables, globals,
+// both kinds of exceptions, promises, the object's own functions and modules that
+// are wrong. Each line gives a kind of case, how many there were and a hash of
+// what node 26.11.1 printed
+pub fn web_assembly_matches_node_test() {
+  let rt = run_to_end(run_commonjs(node_runtime(), web_assembly_script))
+  assert out_lines(rt)
+    == [
+      "numbers 11618 638870823",
+      "memory 617 4176778288",
+      "flow 8 1772061831",
+      "exceptions 4 1961937640",
+      "object 100 3678891648",
+      "wrong 53 3582067028",
+      "promising 1 143527033",
+      "finished",
+    ]
+}
+
+// the object is only in a local of the code that waits
+pub fn a_waiting_wasm_call_keeps_its_objects_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const bytes = Buffer.from('0061736d01000000010902' + '60016f016f' + '600000' + '02070101610162' + '0001' +
+        '03020100' + '07050101660001' + '0a080106001000' + '20000b', 'hex');
+      const wait = new WebAssembly.Suspending(() => new Promise((resolve) => setTimeout(resolve, 5)));
+      const { f } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { a: { b: wait } }).exports;
+      WebAssembly.promising(f)({ inside: ['kept'] }).then((given) => out.push(JSON.stringify(given)));
+      ",
+    )
+  let rt = run_to_end(spark.collect_garbage(rt))
+  assert out_lines(rt) == ["{\"inside\":[\"kept\"]}"]
+}
+
 pub fn the_serializer_writes_what_node_does_test() {
   let rt =
     run_commonjs(
@@ -6494,6 +6841,66 @@ pub fn the_serializer_writes_what_node_does_test() {
       "010203",
       "√",
       "Error Symbol(x) could not be cloned.",
+    ]
+}
+
+pub fn plain_data_is_serialized_as_in_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const v8 = require('v8');
+      const shared = { é: 1 };
+      const rows = [];
+      for (let i = 0; i < 20; i++) rows.push({ id: i * 50, name: 'n' + i, at: i + 0.5, tags: ['a', -i], shared });
+      const plain = {
+        rows, 7: 'seven', long: '√'.repeat(70), latin: 'ÿ'.repeat(130), big: -(2n ** 65n),
+        map: new Map([[shared, new Set([-0, 'x', shared])]]), dates: [new Date(5), new Date(NaN)],
+        odd: Buffer.from('abc'), floats: new Float64Array([1.5, -0]), numbers: [1, NaN, -0, 2 ** 31],
+      };
+      plain.self = plain;
+      const bytes = v8.serialize(plain);
+      out.push(require('crypto').createHash('sha1').update(bytes).digest('hex'), bytes.length);
+      const copy = v8.deserialize(bytes);
+      out.push(copy.self === copy, copy.rows[3].shared === copy.rows[9].shared, copy.map.get(copy.rows[0].shared).size);
+      out.push(Object.keys(copy.rows[19]), copy.rows[19].tags[1], copy[7], copy.long === plain.long, copy.latin === plain.latin, copy.big);
+      out.push(copy.odd, Buffer.isBuffer(copy.odd), copy.odd.buffer === bytes.buffer, copy.floats, Object.is(copy.numbers[2], -0), copy.dates[1].getTime());
+      // objects that an earlier value had are known by number
+      const serializer = new v8.DefaultSerializer();
+      serializer.writeHeader();
+      serializer.writeValue([shared, 'x']);
+      serializer.writeValue({ again: shared });
+      const two = serializer.releaseBuffer();
+      out.push(two.toString('hex'));
+      const deserializer = new v8.DefaultDeserializer(two);
+      deserializer.readHeader();
+      const [first] = deserializer.readValue();
+      out.push(deserializer.readValue().again === first);
+      try { v8.deserialize(bytes.subarray(0, 300)); } catch (error) { out.push(error.message); }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "4721caa20e7692c3abfdffd1f6b1a8d66ec2b8af",
+      "1685",
+      "true",
+      "true",
+      "3",
+      "id,name,at,tags,shared",
+      "-19",
+      "seven",
+      "true",
+      "true",
+      "-36893488147419103232",
+      "abc",
+      "true",
+      "true",
+      "1.5,0",
+      "true",
+      "NaN",
+      "ff0f41026f2201e949027b012201782400026f2205616761696e5e017b01",
+      "true",
+      "Unable to deserialize cloned data.",
     ]
 }
 

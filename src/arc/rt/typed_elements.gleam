@@ -24,6 +24,14 @@ pub fn encode_elements(
 @external(erlang, "arc_rt_typed_elements_ffi", "append")
 pub fn append(kind: TypedArrayKind, bytes: BitArray, value: JsVal) -> BitArray
 
+/// with more values of that kind, or any numbers if it is a kind of number
+@external(erlang, "arc_rt_typed_elements_ffi", "append_all")
+pub fn append_all(
+  kind: TypedArrayKind,
+  bytes: BitArray,
+  values: List(JsVal),
+) -> BitArray
+
 /// both kinds hold numbers, or both bigints
 @external(erlang, "arc_rt_typed_elements_ffi", "converted")
 pub fn converted(

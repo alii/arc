@@ -2,6 +2,8 @@
 //// is being walked.
 
 import arc/engine.{Returned}
+import gleam/int
+import gleam/list
 
 fn result(source: String) -> String {
   let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
@@ -116,4 +118,124 @@ pub fn throws_leave_the_walk_test() {
     made += last + ' ';
   }
   made") == "'20map 20filter 20forEach 20some 20every 20find 20findLastIndex '"
+}
+
+@external(erlang, "rt_helpers_ffi", "reductions")
+fn reductions(run: fn() -> a) -> Int
+
+/// long arrays are walked in stretches, and a function new to them is looked at
+/// again on the way
+pub fn long_walks_go_like_a_plain_loop_test() {
+  assert result(
+      "
+      const acts = [() => {}, a => { a.push({ v: 1 }) }, a => { a.length = a.length >> 1 },
+        a => { a[a.length - 1] = { v: 5 } }, a => { delete a[a.length - 2] }, a => { a.shift() }];
+      const loops = {
+        map(a, f) { const n = a.length, r = new Array(n); for (let i = 0; i < n; i++) if (i in a) r[i] = f(a[i], i); return r },
+        filter(a, f) { const n = a.length, r = []; for (let i = 0; i < n; i++) if (i in a) { const v = a[i]; if (f(v, i)) r.push(v) } return r },
+        find(a, f) { const n = a.length; for (let i = 0; i < n; i++) { const v = a[i]; if (f(v, i)) return v } },
+        forEach(a, f) { const n = a.length; for (let i = 0; i < n; i++) if (i in a) f(a[i], i) },
+      };
+      const wrong = [];
+      for (const n of [1, 9, 10, 11, 257, 266, 1000])
+        for (const at of [0, 1, 9, 10, 255, 265, 520])
+          for (const act of acts)
+            for (const m in loops) {
+              const go = walk => {
+                let sum = 0;
+                const a = Array.from({ length: n }, (_, i) => ({ v: i }));
+                const r = walk(a, (x, i) => {
+                  if (i === at) act(a);
+                  sum += x ? x.v : 0.5;
+                  return m === 'map' ? { w: x && x.v } : m === 'find' ? i > 700 : sum % 3;
+                });
+                return JSON.stringify([sum, r, a]);
+              };
+              if (go(loops[m]) !== go((a, f) => a[m](f))) wrong.push([n, at, acts.indexOf(act), m]);
+            }
+      wrong.join('; ')",
+    )
+    == "''"
+}
+
+/// the code that a function gets after its first calls is used for the rest of the walk
+pub fn a_walk_costs_the_same_with_a_new_function_test() {
+  let cost = fn(body) {
+    let source =
+      "(() => { const a = Array.from({ length: 20000 }, (_, i) => ({ v: i, w: 1 }));
+         const m = new Set(a); let n = 0; "
+      <> body
+      <> " })()"
+    let once = fn() {
+      use <- reductions
+      let assert Ok(#(Returned(..), _)) = engine.eval(engine.new(), source)
+    }
+    // collections fall differently each time, more so on a busy machine, and count too
+    int.min(once(), int.min(once(), once()))
+  }
+  let _loads_what_it_needs = cost("")
+  let made = cost("")
+  use #(before, walk) <- list.each([
+    #("x => x.v", "a.map(f)"),
+    #("x => x.v > 5", "a.filter(f)"),
+    #("(s, x) => s + x.w", "a.reduce(f, 0)"),
+    #("x => { n += x.v }", "a.forEach(f)"),
+    #("x => x.v < 0", "a.some(f)"),
+    #("x => { n += x.v }", "m.forEach(f)"),
+  ])
+  let new = cost("const f = " <> before <> "; " <> walk) - made
+  let known =
+    cost(
+      "const f = "
+      <> before
+      <> "; for (let i = 0; i < 20; i++) f(a[i], a[i]); "
+      <> walk,
+    )
+    - made
+  assert new < known + known / 4
+}
+
+// only the find methods ask about what isn't there
+pub fn a_hole_at_the_start_test() {
+  assert result(
+      "const out = [];
+       for (const a of [[, 1], Object.assign([], { 1: 3, 300: 4 })])
+         for (const m of ['find', 'findIndex', 'some', 'map']) {
+           const seen = [];
+           a[m](function (v, i) { if (seen.length < 3) seen.push(v + '@' + i); });
+           out.push(seen.join());
+         }
+       out.join(' ')",
+    )
+    == "'undefined@0,1@1 undefined@0,1@1 1@1 1@1 undefined@0,3@1,undefined@2 undefined@0,3@1,undefined@2 3@1,4@300 3@1,4@300'"
+}
+
+pub fn typed_arrays_that_change_during_the_walk_test() {
+  let made =
+    "
+    const seen = (T, n, act, method = 'forEach') => {
+      const a = T.from({ length: n }, (_, i) => i), log = [];
+      a[method]((v, i) => { log.push(v); act(a, i); });
+      return log.join();
+    };
+  "
+  assert result(
+      made <> "seen(Uint8Array, 20, (a, i) => { a[i + 2] = 100 + i; })",
+    )
+    == "'0,1,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117'"
+  assert result(
+      made
+      <> "seen(Int16Array, 20, (a, i) => { if (i === 15) a[3] = -1; if (i === 4) a[18] = -2; }, 'findLast') + ' ' +
+      seen(Float64Array, 20, (a, i) => { if (i === 3) new Uint8Array(a.buffer).fill(0, 32); })",
+    )
+    == "'19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,-1,2,1,0 0,1,2,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0'"
+  assert result(
+      "const buffer = new ArrayBuffer(40, { maxByteLength: 80 }), a = new Uint16Array(buffer), log = [];
+      a.fill(7); a.forEach((v, i) => { log.push(v); if (i === 2) buffer.resize(10); if (i === 7) buffer.resize(20); }); log.join()",
+    )
+    == "'7,7,7,7,7,,,,0,0,,,,,,,,,,'"
+  assert result(
+      "const f = Float32Array.of(1.5, NaN, -Infinity, -0, Infinity, 2); [f.reduce((t, v) => t + '|' + (Object.is(v, -0) ? '-0' : v), ''), f.map(v => v * 2).join(), f.filter(v => v !== v).length].join()",
+    )
+    == "'|1.5|NaN|-Infinity|-0|Infinity|2,3,NaN,-Infinity,0,Infinity,4,1'"
 }

@@ -1,0 +1,33 @@
+plain 0,1,2,
+turned round 0,2,4,
+no done 0,1,
+done?
+value?
+done?
+value?
+done?
+getters 0,1,
+not an object threw TypeError
+throws threw mine
+closed 4
+left early 3
+closed 3
+thrown out of threw body
+spread 6
+unpacked 0,2,2
+a native next 5,6,
+next of another 1,0,
+this of a generator object,true,object,false,undefined,undefined,number,5
+handed on undefined,undefined,false,4,true
+made its own true,
+another prototype 1,
+with a property 1,2,34
+from within threw TypeError
+generator without end threw RangeError
+iterator without end threw RangeError
+in 1 number
+after 1
+fails failed ReferenceError
+arrow gave 3
+later gave 1
+awaited gave 3

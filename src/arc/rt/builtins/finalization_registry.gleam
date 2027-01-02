@@ -5,7 +5,7 @@ import arc/rt/call as rt_call
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type FinalizationRegistryNative, type Handle,
-  type JsVal, type Realm, type Registration, FinalizationRegistryConstructor,
+  type JsVal, type Registration, FinalizationRegistryConstructor,
   FinalizationRegistryN, FinalizationRegistryObj,
   FinalizationRegistryPrototypeRegister, FinalizationRegistryPrototypeUnregister,
   KUndef, Registration, SObject, classify, mk_bool, mk_undefined,
@@ -88,10 +88,8 @@ fn construct(
     rt_val.throw_type_error(st, "cleanup must be callable")
   })
   let #(proto_h, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(realm: Realm) {
-      realm.finalization_registry.prototype
-    })
-  realm_ops.alloc_object(
+    rt_call.instance_proto(st, new_target, fn(r) { r.finalization_registry })
+  realm_ops.alloc_instance(
     st,
     FinalizationRegistryObj(callback:, registrations: []),
     proto_h,
