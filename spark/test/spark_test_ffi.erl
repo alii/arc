@@ -49,6 +49,7 @@ outside_calls() ->
 %% key's public half
 for_embedder('spark@crypto@generate', crypto, strong_rand_bytes, 1) -> true;
 for_embedder('spark@crypto@prime', crypto, strong_rand_bytes, 1) -> true;
+for_embedder('spark@crypto@signing', crypto, strong_rand_bytes, 1) -> true;
 for_embedder(spark_keys_ffi, crypto, generate_key, 2) -> true;
 for_embedder(_, crypto, generate_key, 3) -> true;
 for_embedder(spark_keys_ffi, crypto, sign, _) -> true;

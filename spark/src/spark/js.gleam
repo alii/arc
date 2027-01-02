@@ -794,6 +794,9 @@ function makePrimordials() {
   const TypedArray = Object.getPrototypeOf(Uint8Array);
   primordials.TypedArray = TypedArray;
   copyStatics(TypedArray, \"TypedArray\", true);
+  // these take which kind of array to make first
+  primordials.TypedArrayOf = uncurryThis(TypedArray.of);
+  primordials.TypedArrayFrom = uncurryThis(TypedArray.from);
   copyPrototype(TypedArray.prototype, \"TypedArray\");
 
   const ArrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]());
@@ -70682,6 +70685,9 @@ function failedCipher(reason, number) {
 }
 
 function failedFor(reason) {
+  if (reason === \"context not supported\") {
+    return nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Context parameter is unsupported\");
+  }
   const [library, number] = reasons[reason];
   const stack =
     library === \"RSA\"
@@ -71295,20 +71301,27 @@ function readPrivate(holder, format, type, password) {
 const edwardsKinds = [\"ed25519\", \"ed448\", \"x25519\", \"x448\"];
 const plainKinds = [\"rsa\", \"rsa-pss\", \"dsa\", \"dh\"];
 
-// the kinds that came with openssl 3.5, which the vm doesn't have
-const laterKinds = /^(ml-dsa-(44|65|87)|ml-kem-(512|768|1024)|slh-dsa-(sha2|shake)-(128|192|256)[fs])$/;
+// the kinds that a quantum computer doesn't break. In a jwk they have the same
+// names, in capitals except for the last letter of the slh-dsa ones
+const quantumDsa = [\"ml-dsa-44\", \"ml-dsa-65\", \"ml-dsa-87\"];
+const quantumKem = [\"ml-kem-512\", \"ml-kem-768\", \"ml-kem-1024\"];
+const slhDsa = [\"sha2\", \"shake\"].flatMap((hash) =>
+  [\"128f\", \"128s\", \"192f\", \"192s\", \"256f\", \"256s\"].map((size) => `slh-dsa-${hash}-${size}`),
+);
+const seededKinds = [...quantumDsa, ...quantumKem];
+const quantumKinds = [...seededKinds, ...slhDsa];
+const quantumName = (kind) =>
+  slhDsa.includes(kind) ? kind.slice(0, -1).toUpperCase() + kind.at(-1) : kind.toUpperCase();
 
 function keyOfRaw(holder, format, kind, password, curve) {
-  if (kind !== \"ec\" && !edwardsKinds.includes(kind)) {
-    if (plainKinds.includes(kind)) throw nodeError(\"ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS\");
-    throw nodeError(
-      \"ERR_INVALID_ARG_VALUE\",
-      laterKinds.test(kind) ? \"Unsupported key type\" : `Invalid asymmetricKeyType: ${kind.split(\"\\0\")[0]}`,
-    );
+  if (plainKinds.includes(kind)) throw incompatible();
+  const isSeeded = seededKinds.includes(kind);
+  if (kind !== \"ec\" && !edwardsKinds.includes(kind) && !isSeeded && !slhDsa.includes(kind)) {
+    throw nodeError(\"ERR_INVALID_ARG_VALUE\", `Invalid asymmetricKeyType: ${kind.split(\"\\0\")[0]}`);
   }
-  if (format === kKeyFormatRawSeed) throw nodeError(\"ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS\");
+  if (format === (isSeeded ? kKeyFormatRawPrivate : kKeyFormatRawSeed)) throw incompatible();
   if (kind === \"ec\" && native.curveName(curve) === null) throw nodeError(\"ERR_CRYPTO_INVALID_CURVE\");
-  const made = native.rawKey(kind, curve ?? \"\", bytesOf(holder), format === kKeyFormatRawPrivate);
+  const made = native.rawKey(kind, curve ?? \"\", bytesOf(holder), format !== kKeyFormatRawPublic);
   if (made === null) throw nodeError(\"ERR_INVALID_ARG_VALUE\", \"Invalid key data\");
   return KeyData.from(made);
 }
@@ -71330,7 +71343,7 @@ function keyOfJwk(jwk) {
     case \"OKP\":
       return edwardsKeyOfJwk(jwk);
     case \"AKP\":
-      throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", 'Unsupported JWK AKP \"alg\"');
+      return quantumKeyOfJwk(jwk);
   }
   throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", `${kty} is not a supported JWK key type`);
 }
@@ -71384,14 +71397,30 @@ function edwardsKeyOfJwk(jwk) {
   if (d !== undefined && typeof d !== \"string\") throw invalid();
   const kind = Object.keys(jwkEdwards).find((name) => jwkEdwards[name] === crv);
   if (kind === undefined) throw invalid();
-  const shown = native.rawKey(kind, \"\", fromBase64url(x), false);
-  if (shown === null) throw invalid();
-  if (d === undefined) return KeyData.from(shown);
-  const made = native.rawKey(kind, \"\", fromBase64url(d), true);
-  if (made === null) throw invalid();
-  const key = KeyData.from(made);
-  if (!native.sameKey(key.bytes, true, shown[1], false)) throw invalid();
+  const key = keyOfHalves(kind, x, d);
+  if (key === null) throw invalid();
   return key;
+}
+
+function quantumKeyOfJwk(jwk) {
+  const { alg, pub, priv } = jwk;
+  const kind = quantumKinds.find((kind) => quantumName(kind) === alg);
+  if (kind === undefined) throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", 'Unsupported JWK AKP \"alg\"');
+  const isText = typeof pub === \"string\" && (priv === undefined || typeof priv === \"string\");
+  const key = isText ? keyOfHalves(kind, pub, priv) : null;
+  if (key === null) throw nodeError(\"ERR_CRYPTO_INVALID_JWK\", \"Invalid JWK AKP key\");
+  return key;
+}
+
+// null if they aren't of the same key
+function keyOfHalves(kind, shown, hidden) {
+  const half = native.rawKey(kind, \"\", fromBase64url(shown), false);
+  if (half === null) return null;
+  if (hidden === undefined) return KeyData.from(half);
+  const made = native.rawKey(kind, \"\", fromBase64url(hidden), true);
+  if (made === null) return null;
+  const key = KeyData.from(made);
+  return native.sameKey(key.bytes, true, half[1], false) ? key : null;
 }
 
 function jwkOf(data, target, takesPss) {
@@ -71449,6 +71478,16 @@ function jwkOf(data, target, takesPss) {
     if (data.isPrivate) define(\"d\", parts[1]);
     return target;
   }
+  if (quantumKinds.includes(kind)) {
+    if (data.isPrivate && parts.length === 1) {
+      throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"key does not have an available seed\");
+    }
+    define(\"kty\", \"AKP\");
+    define(\"alg\", quantumName(kind));
+    define(\"pub\", parts[0]);
+    if (data.isPrivate) define(\"priv\", parts[1]);
+    return target;
+  }
   throw nodeError(\"ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE\");
 }
 
@@ -71495,7 +71534,7 @@ function encodeKey(data, format, type, cipher, password) {
   if (format === undefined) return handleOf(data);
   if (format === kKeyFormatJWK) return jwkOf(data, {}, false);
   if (isRaw(format)) {
-    if (format === kKeyFormatRawSeed) throw incompatible();
+    if (format === kKeyFormatRawSeed) return seedOf(data);
     if (data.kind === \"ec\" && !data.isPrivate) return pointOf(data, type);
     return rawOf(data, data.isPrivate);
   }
@@ -71511,9 +71550,17 @@ function pointOf(data, form) {
 }
 
 function rawOf(data, isPrivate) {
+  if (isPrivate && seededKinds.includes(data.kind)) throw incompatible();
   const raw = native.rawHalf(data.bytes, data.isPrivate, isPrivate);
   if (raw === null) throw incompatible();
   return toBuffer(raw);
+}
+
+function seedOf(data) {
+  if (!seededKinds.includes(data.kind)) throw incompatible();
+  const seed = native.rawHalf(data.bytes, data.isPrivate, true);
+  if (seed === null) throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Failed to get raw seed\");
+  return toBuffer(seed);
 }
 
 class KeyObjectHandle {
@@ -71587,7 +71634,7 @@ class KeyObjectHandle {
   }
 
   rawSeed() {
-    throw incompatible();
+    return seedOf(this.#data);
   }
 
   exportECPublicRaw(form) {
@@ -71610,7 +71657,9 @@ class KeyObjectHandle {
       target.length = data.bytes.length * 8;
       return target;
     }
-    if (edwardsKinds.includes(data.kind)) throw nodeError(\"ERR_CRYPTO_INVALID_KEYTYPE\");
+    if (edwardsKinds.includes(data.kind) || quantumKinds.includes(data.kind)) {
+      throw nodeError(\"ERR_CRYPTO_INVALID_KEYTYPE\");
+    }
     const detail = native.keyDetail(data.bytes, data.isPrivate);
     if (data.kind.startsWith(\"rsa\")) {
       [target.modulusLength, target.publicExponent] = detail;
@@ -71712,7 +71761,7 @@ const kSigEncP1363 = 1;
 const kSignJobModeSign = 0;
 const kSignJobModeVerify = 1;
 
-const oneShotKinds = [\"ed25519\", \"ed448\"];
+const oneShotKinds = [\"ed25519\", \"ed448\", ...quantumDsa, ...slhDsa];
 
 // what comes in the way when a context string goes with a signature
 function checkContext(context) {
@@ -71723,22 +71772,24 @@ function checkContext(context) {
 }
 
 // only a whole message is signed along with who signs it
-function sm2Scheme(data, digest, message, isOneShot) {
+function sm2Scheme(data, digest, message, context, isOneShot) {
   const prefix = isOneShot
     ? new Uint8Array(native.sm2Identity(data.bytes, data.isPrivate))
     : new Uint8Array(0);
   const hashed = new Uint8Array(native.hash(digest, concatBytes([prefix, message])));
-  return { size: 0, args: [digest, 100, null, hashed] };
+  return { size: 0, args: [digest, 100, null, context, hashed] };
 }
 
+const noContext = new Uint8Array(0);
+
 // what the natives need to sign or verify, from a key and node's options
-function schemeOf(data, digest, padding, salt, message, isOneShot = false) {
-  if (data.kind === \"sm2\") return sm2Scheme(data, digest ?? \"sm3\", message, isOneShot);
+function schemeOf(data, digest, padding, salt, message, context = noContext, isOneShot = false) {
+  if (data.kind === \"sm2\") return sm2Scheme(data, digest ?? \"sm3\", message, context, isOneShot);
   const [usual, size] = native.signingFacts(data.bytes, data.isPrivate);
   const name = digest ?? usual;
   const isPlain = oneShotKinds.includes(data.kind);
   const hashed = isPlain || name === \"\" ? message : new Uint8Array(native.hash(name, message));
-  return { size, args: [name, padding ?? 0, salt ?? null, hashed] };
+  return { size, args: [name, padding ?? 0, salt ?? null, context, hashed] };
 }
 
 function signedWith(made, size, encoding) {
@@ -71842,21 +71893,9 @@ class SignJob extends Job {
     }
     if (typeof encoding === \"number\") checkEncoding(encoding);
     checkContext(context);
-    context = context === undefined ? new Uint8Array(0) : bytesOf(context);
+    context = context === undefined ? noContext : bytesOf(context);
     signature = signs ? undefined : bytesOf(signature);
-    if (context.length > 0) {
-      this.prepare(mode, () => {
-        const made = signs
-          ? native.signInContext(data.bytes, context, message)
-          : native.verifyInContext(data.shown.bytes, context, message, signature);
-        if (made === null) {
-          throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Context parameter is unsupported\");
-        }
-        return made;
-      });
-      return;
-    }
-    const prepared = () => schemeOf(signs ? data : data.shown, digest, padding, salt, message, true);
+    const prepared = () => schemeOf(signs ? data : data.shown, digest, padding, salt, message, context, true);
     if (signs) {
       let size;
       this.prepareSlow(
@@ -72235,7 +72274,7 @@ const binding = {
     if (isOn !== fips.isOn) fips.generation += 1n;
     fips.isOn = isOn;
   },
-  isKeyAlgorithmAvailable: (name) => !laterKinds.test(name.toLowerCase()),
+  isKeyAlgorithmAvailable: () => true,
 };
 
 internal.addBinding(\"crypto\", () => binding);
@@ -72254,6 +72293,8 @@ module.exports = {
   privateKeyOf,
   secretOf,
   encodeKey,
+  quantumKinds,
+  quantumKem,
   handleOf,
   cryptoKeyOf,
   isDigest,
@@ -72293,6 +72334,8 @@ const {
   privateKeyOf,
   secretOf,
   encodeKey,
+  quantumKinds,
+  quantumKem,
   handleOf,
   cryptoKeyOf,
   isDigest,
@@ -72487,7 +72530,7 @@ class DhKeyPairGenJob extends KeyPairJob {
   }
 }
 
-const namedKinds = [\"ed25519\", \"ed448\", \"x25519\", \"x448\"];
+const namedKinds = [\"ed25519\", \"ed448\", \"x25519\", \"x448\", ...quantumKinds];
 
 class NamedKeyPairGenJob extends KeyPairJob {
   constructor(mode, name, ...rest) {
@@ -72791,7 +72834,7 @@ class DHBitsJob extends Job {
 
 // ---- a secret that only the owner of a key can find ----
 
-const kemKinds = [\"rsa\", \"ec\", \"x25519\", \"x448\"];
+const kemKinds = [\"rsa\", \"ec\", \"x25519\", \"x448\", ...quantumKem];
 
 class KEMEncapsulateJob extends Job {
   constructor(mode, ...args) {
@@ -72811,6 +72854,7 @@ class KEMEncapsulateJob extends Job {
       (isLater) => {
         if (!kemKinds.includes(data.kind)) throw failed();
         if (data.kind === \"rsa\") return random(2 * rsaSize(data), isLater);
+        if (quantumKem.includes(data.kind)) return random(32, isLater);
         const recipe = ephemeral(data);
         return isLater ? native.makeKeyLater(...recipe) : native.makeKey(...recipe);
       },
@@ -72833,7 +72877,7 @@ class KEMDecapsulateJob extends Job {
     this.prepare(mode, () => {
       const secret = kemKinds.includes(data.kind) ? native.decapsulate(data.bytes, ciphertext) : null;
       if (secret === null) throw nodeError(\"ERR_CRYPTO_OPERATION_FAILED\", \"Decapsulation failed\");
-      return buffer(secret);
+      return mode === kCryptoJobWebCrypto ? secret : buffer(secret);
     });
   }
 }

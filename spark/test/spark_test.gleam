@@ -28,6 +28,9 @@ import spark/console
 import spark/constants
 import spark/contextify
 import spark/crypto
+import spark/crypto/digest
+import spark/crypto/mlkem
+import spark/crypto/quantum
 import spark/crypto/work
 import spark/crypto_binding
 import spark/crypto_jobs
@@ -5611,6 +5614,151 @@ pub fn a_long_digest_does_not_keep_what_it_was_given_test() {
       ",
     )
   assert out(rt) == "'true'"
+}
+
+const quantum_keys_script =
+  "
+const crypto = require(\"crypto\");
+const lines = new Set();
+const short = (data) => crypto.createHash(\"sha256\").update(data).digest(\"hex\").slice(0, 16);
+const call = (f) => { try { return f(); } catch (e) { return `${e.name} ${e.code} ${e.message}`; } };
+const message = Buffer.from(\"a message\");
+const context = Buffer.from(\"a context\");
+const seeded = { \"ml-dsa-44\": 32, \"ml-dsa-65\": 32, \"ml-dsa-87\": 32, \"ml-kem-512\": 64, \"ml-kem-768\": 64, \"ml-kem-1024\": 64 };
+const hidden = { \"ml-kem-512\": 768, \"ml-kem-768\": 1088, \"ml-kem-1024\": 1568 };
+const whole = { \"slh-dsa-sha2-128f\": 64, \"slh-dsa-shake-192s\": 96, \"slh-dsa-sha2-256s\": 128 };
+for (const [kind, size] of Object.entries({ ...seeded, ...whole })) {
+  const format = kind in seeded ? \"raw-seed\" : \"raw-private\";
+  const read = (key, format) => crypto.createPrivateKey({ key, format, asymmetricKeyType: kind });
+  const key = read(Uint8Array.from({ length: size }, (_, at) => at), format);
+  const shown = crypto.createPublicKey(key);
+  lines.add([
+    kind,
+    key.asymmetricKeyType,
+    short(key.export({ type: \"pkcs8\", format: \"der\" })),
+    short(shown.export({ type: \"spki\", format: \"der\" })),
+    short(JSON.stringify(key.export({ format: \"jwk\" }))),
+    shown.export({ format: \"jwk\" }).alg,
+    crypto.createPublicKey(shown.export({ type: \"spki\", format: \"pem\" })).equals(shown),
+  ].join(\" \"));
+  lines.add(call(() => read(Buffer.alloc(size + 1), format)));
+  lines.add(call(() => read(Buffer.alloc(size), format === \"raw-seed\" ? \"raw-private\" : \"raw-seed\")));
+  lines.add(call(() => crypto.createPrivateKey({ key: { ...key.export({ format: \"jwk\" }), alg: kind }, format: \"jwk\" })));
+  if (kind in hidden) {
+    lines.add(short(crypto.decapsulate(key, Buffer.alloc(hidden[kind], 7))));
+    const { sharedKey, ciphertext } = crypto.encapsulate(shown);
+    lines.add(`${ciphertext.length} ${crypto.decapsulate(key, ciphertext).equals(sharedKey)}`);
+    lines.add(call(() => crypto.sign(null, message, key)));
+  } else if (kind.startsWith(\"ml-dsa\")) {
+    const made = crypto.sign(null, message, { key, context });
+    lines.add([
+      made.length,
+      crypto.verify(null, message, { key: shown, context }, made),
+      crypto.verify(null, message, shown, made),
+      crypto.verify(null, context, { key: shown, context }, made),
+    ].join(\" \"));
+    lines.add(call(() => crypto.sign(\"sha256\", message, key)));
+    lines.add(call(() => crypto.sign(null, message, { key, context: Buffer.alloc(256) })));
+  }
+}
+for (const kind of [\"ml-dsa-44\", \"slh-dsa-sha2-128f\", \"slh-dsa-shake-128f\"]) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync(kind);
+  const made = crypto.sign(null, message, { key: privateKey, context });
+  lines.add([
+    kind,
+    made.length,
+    crypto.verify(null, message, { key: publicKey, context }, made),
+    crypto.verify(null, message, publicKey, made),
+  ].join(\" \"));
+}
+globalThis.out.push(...lines);
+"
+
+// what node 26.11.1 printed
+pub fn quantum_keys_match_node_test() {
+  let rt = run_answering(run_commonjs(node_runtime(), quantum_keys_script))
+  assert out_lines(rt)
+    == [
+      "ml-dsa-44 ml-dsa-44 c823cb6a31172daa 837832708c5236d9 38d35d6fddb642be ML-DSA-44 true",
+      "TypeError ERR_INVALID_ARG_VALUE Invalid key data",
+      "Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding is incompatible with the key type",
+      "TypeError ERR_CRYPTO_INVALID_JWK Unsupported JWK AKP \"alg\"",
+      "2420 true false false",
+      "Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest",
+      "RangeError ERR_OUT_OF_RANGE context string must be at most 255 bytes",
+      "ml-dsa-65 ml-dsa-65 af965903772933b6 b8b62131bfbe8443 e7d34944d058f4bf ML-DSA-65 true",
+      "3309 true false false",
+      "ml-dsa-87 ml-dsa-87 72cc4260a8d3d762 07e57c4f14dbad12 5070e7ad7bba5fa8 ML-DSA-87 true",
+      "4627 true false false",
+      "ml-kem-512 ml-kem-512 0fc934e3fb800359 0e3c8b89b54202d2 53bb5d1c311e1c60 ML-KEM-512 true",
+      "339786d73302bc68",
+      "768 true",
+      "Error ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE error:03000096:digital envelope routines::operation not supported for this keytype",
+      "ml-kem-768 ml-kem-768 67d4dc57d8f9e288 c23e23dd3d485a92 ee8b96511967752c ML-KEM-768 true",
+      "fe6d84db2c4d61b8",
+      "1088 true",
+      "ml-kem-1024 ml-kem-1024 2c19d9d89d8c36ff d2b7480ae006a14b 7e8547ce71d84c45 ML-KEM-1024 true",
+      "1480eabfe19a1559",
+      "1568 true",
+      "slh-dsa-sha2-128f slh-dsa-sha2-128f 7867bbd600361c61 c41136d8d0d56f9f 2a241f1e95b97930 SLH-DSA-SHA2-128f true",
+      "slh-dsa-shake-192s slh-dsa-shake-192s 113d0aff2b423bf1 c4ca34d5fd7a233e 607231cf8c47cd42 SLH-DSA-SHAKE-192s true",
+      "slh-dsa-sha2-256s slh-dsa-sha2-256s 5eea23cacb735ef5 2243952ab98de608 1226764ac27e576d SLH-DSA-SHA2-256s true",
+      "ml-dsa-44 2420 true false",
+      "slh-dsa-sha2-128f 17088 true false",
+      "slh-dsa-shake-128f 17088 true false",
+    ]
+}
+
+/// the start of a hash of the public key that the bytes 0, 1, 2 and so on make,
+/// and of a signature or a hidden secret with zeros for random bytes. Node took
+/// all of them
+pub fn quantum_known_answers_test() {
+  use #(name, public_hash, made_hash) <- list.each([
+    #("ml-dsa-44", "9f107644c1084526", "9cfd9a4e6901c73a"),
+    #("ml-dsa-65", "d666806e11cee19a", "bf66ef1e101750d8"),
+    #("ml-dsa-87", "91dc389cfaa01470", "b6aaad44fe0aa74b"),
+    #("ml-kem-512", "3ae268dccc5456ac", "dae77ded72a508f9"),
+    #("ml-kem-768", "0b7934c83125c788", "380cabfdba1920f7"),
+    #("ml-kem-1024", "c7b8fa0aa471d5ae", "785a541027142627"),
+    #("slh-dsa-sha2-128f", "f577b74987c6313f", "c842a7654dc35d9f"),
+    #("slh-dsa-sha2-192f", "305951b67f8a7902", "2fa4a61548b1a67a"),
+    #("slh-dsa-sha2-256f", "6aea562ed5cc1b08", "8b8ede7eb4a10101"),
+    #("slh-dsa-shake-128f", "99197c0060fec43e", "e8550e955d8726b4"),
+  ])
+  let assert Ok(kind) = quantum.named(name)
+  let bytes =
+    int.range(
+      from: 0,
+      to: quantum.random_size(kind),
+      with: <<>>,
+      run: fn(all, at) { <<all:bits, at>> },
+    )
+  let zeros = fn(size) { <<0:size(size)-unit(8)>> }
+  let #(public, private) = quantum.make(kind, bytes)
+  assert start_of_hash(public) == public_hash
+  case kind {
+    quantum.MlKem(kem) -> {
+      let #(hidden, secret) = mlkem.encapsulate(kem, public, zeros(32))
+      assert start_of_hash(<<hidden:bits, secret:bits>>) == made_hash
+      assert mlkem.decapsulate(kem, private.expanded, hidden) == Ok(secret)
+    }
+    quantum.MlDsa(_) | quantum.SlhDsa(_) -> {
+      let context = <<"a context":utf8>>
+      let message = <<"a message":utf8>>
+      let random = zeros(quantum.salt_size(kind))
+      let assert Ok(made) =
+        quantum.sign(kind, private, context, message, random)
+      assert start_of_hash(made) == made_hash
+      assert quantum.verify(kind, public, context, message, made)
+      assert !quantum.verify(kind, public, message, context, made)
+    }
+  }
+}
+
+fn start_of_hash(data: BitArray) -> String {
+  let assert Ok(sha256) = digest.algorithm("sha256")
+  let assert <<start:bytes-size(8), _:bytes>> = digest.hash(sha256, data)
+  bit_array.base16_encode(start) |> string.lowercase
 }
 
 const blob_file_formdata_match_node_script =

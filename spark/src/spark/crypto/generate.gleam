@@ -7,6 +7,7 @@ import spark/crypto/curve
 import spark/crypto/dh
 import spark/crypto/key.{type Key}
 import spark/crypto/prime
+import spark/crypto/quantum
 import spark/tls/der
 
 /// what kind of key to make
@@ -19,6 +20,7 @@ pub type Recipe {
   /// with its parameters written out if `explicit` is set
   Ec(curve: String, explicit: Bool)
   Edwards(kind: key.EdwardsKind)
+  Quantum(kind: quantum.Kind)
 }
 
 /// an error is openssl's reason
@@ -33,6 +35,10 @@ pub fn run(recipe: Recipe) -> Result(Key, String) {
     Edwards(kind:) ->
       key.edwards(kind, prime.random_bytes(key.edwards_size(kind)))
       |> result.replace_error("internal error")
+    Quantum(kind:) -> {
+      let random = prime.random_bytes(quantum.random_size(kind))
+      Ok(key.quantum(kind, quantum.make(kind, random)))
+    }
   }
 }
 

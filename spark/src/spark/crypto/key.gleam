@@ -7,6 +7,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import spark/crypto/curve.{type Curve}
+import spark/crypto/quantum
 import spark/tls/der.{type Der, Der}
 
 /// one without its private half is a public key
@@ -23,6 +24,11 @@ pub type Key {
     private: Option(BitArray),
   )
   Edwards(kind: EdwardsKind, public: BitArray, private: Option(BitArray))
+  Quantum(
+    kind: quantum.Kind,
+    public: BitArray,
+    private: Option(quantum.Private),
+  )
 }
 
 pub type RsaPrivate {
@@ -95,6 +101,7 @@ pub fn kind(key: Key) -> String {
         False -> "ec"
       }
     Edwards(kind:, ..) -> edwards_name(kind)
+    Quantum(kind:, ..) -> quantum.name(kind)
   }
 }
 
@@ -137,6 +144,7 @@ pub fn public_half(key: Key) -> Key {
     Dh(..) -> Dh(..key, private: None)
     Ec(..) -> Ec(..key, private: None)
     Edwards(..) -> Edwards(..key, private: None)
+    Quantum(..) -> Quantum(..key, private: None)
   }
 }
 
@@ -147,6 +155,7 @@ pub fn is_private(key: Key) -> Bool {
     Dh(private:, ..) -> option.is_some(private)
     Ec(private:, ..) -> option.is_some(private)
     Edwards(private:, ..) -> option.is_some(private)
+    Quantum(private:, ..) -> option.is_some(private)
   }
 }
 
@@ -170,6 +179,24 @@ pub fn edwards(kind: EdwardsKind, private: BitArray) -> Result(Key, Nil) {
   )
   use public <- result.map(edwards_public(kind, private))
   Edwards(kind:, public:, private: Some(private))
+}
+
+/// `halves` are what quantum made or read
+pub fn quantum(
+  kind: quantum.Kind,
+  halves: #(BitArray, quantum.Private),
+) -> Key {
+  Quantum(kind:, public: halves.0, private: Some(halves.1))
+}
+
+pub fn quantum_public(
+  kind: quantum.Kind,
+  public: BitArray,
+) -> Result(Key, Nil) {
+  case quantum.is_public(kind, public) {
+    True -> Ok(Quantum(kind:, public:, private: None))
+    False -> Error(Nil)
+  }
 }
 
 pub fn ec_from_private(curve: Curve, private: BitArray) -> Result(Key, Nil) {
@@ -232,14 +259,17 @@ fn public_from(
       use <- bool.guard(!curve.holds(curve, key), Error(Nil))
       Ok(Ec(curve:, explicit:, point: key, private: None))
     }
-    _ -> {
-      use kind <- result.try(edwards_by_oid(oid))
-      use <- bool.guard(
-        bit_array.byte_size(key) != edwards_size(kind),
-        Error(Nil),
-      )
-      Ok(Edwards(kind:, public: key, private: None))
-    }
+    _ ->
+      case edwards_by_oid(oid), params {
+        Ok(kind), _ ->
+          case bit_array.byte_size(key) == edwards_size(kind) {
+            True -> Ok(Edwards(kind:, public: key, private: None))
+            False -> Error(Nil)
+          }
+        Error(Nil), None ->
+          quantum.by_oid(oid) |> result.try(quantum_public(_, key))
+        Error(Nil), Some(_) -> Error(Nil)
+      }
   }
 }
 
@@ -291,7 +321,7 @@ pub fn write_public(key: Key) -> BitArray {
     Rsa(modulus:, exponent:, ..) -> write_rsa_public(modulus, exponent)
     Dsa(public:, ..) | Dh(public:, ..) -> der.write_integer(public)
     Ec(point:, ..) -> point
-    Edwards(public:, ..) -> public
+    Edwards(public:, ..) | Quantum(public:, ..) -> public
   }
   der.sequence([write_algorithm(key), der.write_bits(content)])
 }
@@ -337,6 +367,7 @@ fn write_algorithm(key: Key) -> BitArray {
     )
     Ec(curve:, explicit:, ..) -> #(ec, curve.write(curve, explicit))
     Edwards(kind:, ..) -> #(edwards_oid(kind), <<>>)
+    Quantum(kind:, ..) -> #(quantum.oid(kind), <<>>)
   }
   der.sequence([der.write_oid(oid), params])
 }
@@ -458,11 +489,55 @@ fn private_from(
       use curve <- result.try(curve.read(params))
       read_ec_private(key, Some(curve))
     }
-    _ -> {
-      use kind <- result.try(edwards_by_oid(oid))
-      use #(key, _) <- result.try(der.first(key))
-      edwards(kind, key.content)
-    }
+    _ ->
+      case edwards_by_oid(oid), params {
+        Ok(kind), _ -> {
+          use #(key, _) <- result.try(der.first(key))
+          edwards(kind, key.content)
+        }
+        Error(Nil), None -> {
+          use kind <- result.try(quantum.by_oid(oid))
+          read_quantum_private(kind, key) |> result.map(quantum(kind, _))
+        }
+        Error(Nil), Some(_) -> Error(Nil)
+      }
+  }
+}
+
+// a seed, all that it stands for, or both, and either can come without a tag
+fn read_quantum_private(
+  kind: quantum.Kind,
+  key: BitArray,
+) -> Result(#(BitArray, quantum.Private), Nil) {
+  use <- result.lazy_or(quantum.from_raw(kind, key))
+  use <- result.lazy_or(quantum.from_expanded(kind, key))
+  use #(whole, _) <- result.try(der.first(key))
+  case whole.tag {
+    0x80 -> quantum.from_seed(kind, whole.content)
+    0x04 -> quantum.from_expanded(kind, whole.content)
+    _ ->
+      case der.open(whole, 0x30) {
+        Ok([Der(tag: 0x04, content: seed, ..), Der(tag: 0x04, content:, ..)]) -> {
+          use made <- result.try(quantum.from_seed(kind, seed))
+          case hash_equals({ made.1 }.expanded, content) {
+            True -> Ok(made)
+            False -> Error(Nil)
+          }
+        }
+        _ -> Error(Nil)
+      }
+  }
+}
+
+// only the seed if there is one, as node has it
+fn write_quantum_private(
+  kind: quantum.Kind,
+  private: quantum.Private,
+) -> BitArray {
+  case private.seed, quantum.seed_size(kind) {
+    Some(seed), _ -> der.write(0x80, [seed])
+    None, Some(_) -> der.write_octets(private.expanded)
+    None, None -> private.expanded
   }
 }
 
@@ -473,7 +548,9 @@ pub fn write_private(key: Key) -> Result(BitArray, Nil) {
       Ok(der.write_integer(private))
     Ec(..) -> write_ec_private(key, named: False)
     Edwards(private: Some(private), ..) -> Ok(der.write_octets(private))
-    Dsa(..) | Dh(..) | Edwards(..) -> Error(Nil)
+    Quantum(kind:, private: Some(private), ..) ->
+      Ok(write_quantum_private(kind, private))
+    Dsa(..) | Dh(..) | Edwards(..) | Quantum(..) -> Error(Nil)
   }
   use content <- result.map(content)
   der.sequence([
@@ -590,6 +667,7 @@ pub fn bits(key: Key) -> Int {
     Edwards(kind: X25519, ..) -> 253
     Edwards(kind: Ed448, ..) -> 456
     Edwards(kind: X448, ..) -> 448
+    Quantum(kind:, ..) -> 8 * quantum.public_size(kind)
   }
 }
 
@@ -615,6 +693,10 @@ pub fn power(base: Int, exponent: Int, modulus: Int) -> Int {
 
 @external(erlang, "crypto", "mod_pow")
 fn mod_pow(base: Int, exponent: Int, modulus: Int) -> BitArray
+
+// both have to be as long
+@external(erlang, "crypto", "hash_equals")
+fn hash_equals(one: BitArray, other: BitArray) -> Bool
 
 @external(erlang, "spark_keys_ffi", "edwards_public")
 fn edwards_public(kind: EdwardsKind, private: BitArray) -> Result(BitArray, Nil)
