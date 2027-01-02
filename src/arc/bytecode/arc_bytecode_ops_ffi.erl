@@ -42,7 +42,7 @@
         {put_local_const_field, 3}, {put_local_local_field, 3}, {cmp_local_local_jump, 5},
         {bin_op_const_put, 3}, {bin_op_local_local, 3}, {bin_op_local_put, 3},
         {inc_local_cmp_local_jump, 6}, {inc_local_cmp_const_jump, 6},
-        {bin_op_local_local_put, 4}, {define_accessor, 3}).
+        {bin_op_local_local_put, 4}, {define_accessor, 3}, {define_local_const_field, 3}).
 -define(NO_OPERAND, 0).
 -define(ONE_OPERAND, 64).
 -define(TWO_OPERANDS, 128).
@@ -147,6 +147,7 @@ number(cmp_local_local_jump) -> 200; number(bin_op_const_put) -> 201;
 number(bin_op_local_local) -> 202; number(bin_op_local_put) -> 203;
 number(inc_local_cmp_local_jump) -> 204; number(inc_local_cmp_const_jump) -> 205;
 number(bin_op_local_local_put) -> 206; number(define_accessor) -> 207;
+number(define_local_const_field) -> 208;
 number(_) -> ?ANY_OP.
 
 %% those of Op that come after the Kth element

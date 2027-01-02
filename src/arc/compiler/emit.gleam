@@ -195,8 +195,18 @@ type Function {
 
 type FieldInitMode {
   NoFieldInit
-  FieldInitAtStart
-  FieldInitAfterSuper
+  FieldInitAtStart(how: FieldInits)
+  FieldInitAfterSuper(how: FieldInits)
+}
+
+// how a constructor gives an object its fields
+type FieldInits {
+  // through the function bound to <class_fields_init>
+  ByCall
+  // the same, where there might be none
+  ByCallIfAny
+  // by itself, when no field's value has a scope to care about
+  InPlace(inits: List(FieldInit))
 }
 
 // §7.3.32 fields define own properties, never invoke setters
@@ -292,6 +302,7 @@ pub fn eval_direct(
         },
         private_env: place.private_names,
         deletable_global_vars: True,
+        field_init: field_init_around(code_kind),
       ),
     )
   // no this prologue: direct eval uses the caller's boxed slots
@@ -330,7 +341,15 @@ pub fn function_alone(
     scope.FnMethod -> Method(is_generator:, is_async:)
   }
   // an arrow takes its code kind from here; the others set their own
-  let root = new_emitter(Function(..top_function(tree), strict:, code_kind:))
+  let root =
+    new_emitter(
+      Function(
+        ..top_function(tree),
+        strict:,
+        code_kind:,
+        field_init: field_init_around(code_kind),
+      ),
+    )
   use #(child, _) <- result.map(compile_function_now(
     root,
     name,
@@ -937,6 +956,17 @@ fn emit_top_level_body(
   let e = emit_hoisted_funcs(e, hoisted_funcs)
   use e <- result.map(emit_stmts_tail(e, stmts))
   finish(e)
+}
+
+// what a super() means in code compiled apart from the constructor it is in
+fn field_init_around(code_kind: lexical.CodeKind) -> FieldInitMode {
+  case code_kind {
+    lexical.DerivedCtorCode -> FieldInitAfterSuper(ByCallIfAny)
+    lexical.ScriptCode
+    | lexical.FunctionCode
+    | lexical.MethodCode
+    | lexical.FieldInitCode -> NoFieldInit
+  }
 }
 
 fn top_function(tree: scope.ScopeTree) -> Function {
@@ -2336,8 +2366,22 @@ fn emit_member_get_keep(
   }
 }
 
+// stack-neutral
+fn emit_field_inits(e: Emitter, how: FieldInits) -> Result(Emitter, EmitError) {
+  case how {
+    ByCall ->
+      emit_this_get(e)
+      |> emit_var_get(class_fields_init)
+      |> emit_op(opcode.CallMethod(0))
+      |> emit_op(opcode.Pop)
+      |> Ok
+    ByCallIfAny -> Ok(emit_field_init_if_any(e))
+    InPlace(inits:) -> list.try_fold(inits, e, emit_field_init)
+  }
+}
+
 // stack-neutral; skipped when the const is undefined (no fields)
-fn emit_field_init_call(e: Emitter) -> Emitter {
+fn emit_field_init_if_any(e: Emitter) -> Emitter {
   let #(skip, e) = fresh_label(e)
   e
   |> emit_var_get(class_fields_init)
@@ -2961,8 +3005,8 @@ fn compile_function_now(
   }
   // only FieldInitAfterSuper is inherited by arrows; AtStart would re-run per call
   let field_init = case shape, parent.function.field_init {
-    Arrow(..), FieldInitAfterSuper -> FieldInitAfterSuper
-    Arrow(..), FieldInitAtStart | Arrow(..), NoFieldInit -> NoFieldInit
+    Arrow(..), FieldInitAfterSuper(..) -> FieldInitAfterSuper(ByCall)
+    Arrow(..), FieldInitAtStart(..) | Arrow(..), NoFieldInit -> NoFieldInit
     ClassCtor(field_init:, ..), _ -> field_init
     FnDecl(..), _ | FnExpr(..), _ | Method(..), _ | ClassInitFn, _ ->
       NoFieldInit
@@ -2991,6 +3035,12 @@ fn compile_function_now(
       private_env: parent.function.private_env,
     ))
   let e = enter_root_scope(Emitter(..e, next_label: parent.next_label))
+
+  // §10.2.2 step 6.b, before the parameters' defaults
+  use e <- result.try(case field_init {
+    FieldInitAtStart(how:) -> emit_field_inits(e, how)
+    NoFieldInit | FieldInitAfterSuper(..) -> Ok(e)
+  })
 
   let layout = param_layout(params, is_arrow)
 
@@ -3022,11 +3072,6 @@ fn compile_function_now(
   let e = case is_generator {
     True -> emit_op(e, opcode.InitialYield)
     False -> e
-  }
-
-  let e = case field_init {
-    FieldInitAtStart -> emit_field_init_call(e)
-    NoFieldInit | FieldInitAfterSuper -> e
   }
 
   use e <- result.try(case body, body_has_using {
@@ -4151,7 +4196,7 @@ fn emit_call(
         |> emit_lexical_get(lexical.ActiveFuncRef)
         |> emit_op(opcode.GetPrototypeOf)
         |> emit_lexical_get(lexical.NewTargetRef)
-      use e <- result.map(case e.function.in_implicit_derived_ctor {
+      use e <- result.try(case e.function.in_implicit_derived_ctor {
         // default derived ctor forwards args without observable iteration
         True ->
           Ok(
@@ -4163,8 +4208,8 @@ fn emit_call(
       })
       let e = e |> emit_op(opcode.Dup) |> emit_this_bind
       case e.function.field_init {
-        FieldInitAfterSuper -> emit_field_init_call(e)
-        NoFieldInit | FieldInitAtStart -> e
+        FieldInitAfterSuper(how:) -> emit_field_inits(e, how)
+        NoFieldInit | FieldInitAtStart(..) -> Ok(e)
       }
     }
 
@@ -6071,20 +6116,27 @@ fn compile_class_body(
     None -> #([], default_ctor_body(super_class), option.is_some(super_class))
   }
 
-  // instance fields compile into one init fn bound to <class_fields_init>
-  use #(init_idx, e) <- result.try(compile_class_init_fn(
-    e,
+  let inits =
     list.append(
       private_method_inits(instance_methods),
       field_inits(instance_fields),
-    ),
-  ))
-  let is_derived = option.is_some(super_class)
-  let field_init = case init_idx, is_derived {
-    None, _ -> NoFieldInit
-    Some(_), True -> FieldInitAfterSuper
-    Some(_), False -> FieldInitAtStart
+    )
+  let how = case list.all(inits, is_plain_init) {
+    True -> InPlace(inits)
+    False -> ByCall
   }
+  let is_derived = option.is_some(super_class)
+  let field_init = case inits, is_derived {
+    [], _ -> NoFieldInit
+    _, True -> FieldInitAfterSuper(how)
+    _, False -> FieldInitAtStart(how)
+  }
+  // instance fields compile into one init fn bound to <class_fields_init>. A
+  // super() in an arrow or an eval goes by that
+  use #(init_idx, e) <- result.try(case field_init {
+    FieldInitAtStart(InPlace(..)) -> Ok(#(None, skip_child_fn(e)))
+    _ -> compile_class_init_fn(e, inits)
+  })
   use #(child, e) <- result.try(compile_function_now(
     Emitter(
       ..e,
@@ -6203,6 +6255,12 @@ fn compile_class_init_fn(
       #(Some(idx), e)
     }
   }
+}
+
+// for a function that nothing will call
+fn skip_child_fn(e: Emitter) -> Emitter {
+  let assert [_, ..rest] = e.made.child_fn_cursor
+  Emitter(..e, made: Made(..e.made, child_fn_cursor: rest))
 }
 
 // without fields write undefined so the const is not tdz
@@ -6381,6 +6439,52 @@ fn field_init_of(field: ast_util.ClassFieldElement) -> FieldInit {
         key_const: ast_util.computed_field_const(body_index),
         init:,
       )
+  }
+}
+
+// whether a field can be made anywhere that `this` is the object
+fn is_plain_init(field: FieldInit) -> Bool {
+  case field {
+    NamedFieldInit(init:, ..)
+    | NumericFieldInit(init:, ..)
+    | BigIntFieldInit(init:, ..) -> is_plain_data(init)
+    PrivateMethodInit(..)
+    | PrivateFieldInit(..)
+    | ComputedFieldInit(..)
+    | StaticBlockInit(..) -> False
+  }
+}
+
+// whether an expression has no names or functions in it, and nothing that could
+// throw
+fn is_plain_data(expr: ast.Expression) -> Bool {
+  case expr {
+    ast.NumberLiteral(..)
+    | ast.BigIntLiteral(..)
+    | ast.StringLiteral(..)
+    | ast.BooleanLiteral(..)
+    | ast.NullLiteral(..)
+    | ast.UndefinedExpression(..)
+    | ast.UnaryExpression(
+        operator: ast.Negate,
+        argument: ast.NumberLiteral(..),
+        ..,
+      )
+    | ast.TemplateLiteral(parts: ast.TemplateParts(tail: [], ..), ..) -> True
+    ast.ArrayExpression(elements:, ..) ->
+      list.all(elements, fn(element) {
+        option.map(element, is_plain_data) |> option.unwrap(True)
+      })
+    ast.ObjectExpression(properties:, ..) ->
+      list.all(properties, fn(property) {
+        case property {
+          ast.InitProperty(key: ast.IdentifierName(..), value:, ..)
+          | ast.InitProperty(key: ast.StringName(..), value:, ..) ->
+            is_plain_data(value)
+          _ -> False
+        }
+      })
+    _ -> False
   }
 }
 

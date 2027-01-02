@@ -466,6 +466,25 @@ fn peephole(code: List(IrOp), acc: List(IrOp)) -> List(IrOp) {
             ..acc
           ])
       }
+    [
+      IrFinal(opcode.GetLocal(o)),
+      IrFinal(opcode.PushConst(c)),
+      opcode.IrDefineField(name),
+      IrFinal(opcode.Pop),
+      ..rest
+    ] ->
+      case key.canonical(name) {
+        key.Named(..) as k ->
+          peephole(rest, [IrFinal(opcode.DefineLocalConstField(o, c, k)), ..acc])
+        k ->
+          peephole(rest, [
+            IrFinal(opcode.Pop),
+            IrFinal(opcode.DefineField(k)),
+            IrFinal(opcode.PushConst(c)),
+            IrFinal(opcode.GetLocal(o)),
+            ..acc
+          ])
+      }
     [IrPutField(name), IrFinal(opcode.Pop), ..rest] ->
       peephole(rest, [IrFinal(opcode.PutFieldPop(key.canonical(name))), ..acc])
 

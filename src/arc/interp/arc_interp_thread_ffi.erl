@@ -424,6 +424,7 @@ field_use(Op) ->
         {bin_op_local_field, _, I, K} -> {I, K};
         {put_local_local_field, I, _, K} -> {I, K};
         {put_local_const_field, I, _, K} -> {I, K};
+        {define_local_const_field, I, _, K} -> {I, K};
         {get_field, K} -> {top, K};
         {get_field_keep, K} -> {top, K};
         {get_field_call, K} -> {top, K};
@@ -879,7 +880,7 @@ cx(A, #func_template{bytecode = Ops, lines = Lines, regs = Regs} = Template, Pcs
         draft = false, hints = #{}, here = 0, runs = none}.
 
 %% the writes a constructor likely opens with, as {Pc, object's slot, [{Key,
-%% slot or {constant}}]}
+%% slot or {constant}, whether by the setter's rules}]}
 first_fields(#func_template{is_constructor = true, is_derived_constructor = false,
                             bytecode = Ops}) ->
     first_fields(Ops, 1);
@@ -887,7 +888,8 @@ first_fields(_) -> none.
 
 first_fields(Ops, Pc) when Pc =< tuple_size(Ops) ->
     case element(Pc, Ops) of
-        {Tag, I, _, _} when Tag =:= put_local_local_field; Tag =:= put_local_const_field ->
+        {Tag, I, _, _} when Tag =:= put_local_local_field; Tag =:= put_local_const_field;
+                            Tag =:= define_local_const_field ->
             case fields(Ops, Pc, I, #{?KEY_ID(?PROTO_KEY) => nil}) of
                 [_, _ | _] = Fields -> {Pc, I, Fields};
                 _ -> none
@@ -899,9 +901,11 @@ first_fields(_, _) -> none.
 fields(Ops, Pc, I, Seen) when map_size(Seen) =< 16 ->
     case element(Pc, Ops) of
         {put_local_local_field, I, J, {?KEY_NAMED, Id, _} = K} when not is_map_key(Id, Seen) ->
-            [{K, J} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
-        {put_local_const_field, I, V, {?KEY_NAMED, Id, _} = K} when not is_map_key(Id, Seen) ->
-            [{K, {V}} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
+            [{K, J, true} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
+        {Tag, I, V, {?KEY_NAMED, Id, _} = K}
+          when not is_map_key(Id, Seen),
+               (Tag =:= put_local_const_field orelse Tag =:= define_local_const_field) ->
+            [{K, {V}, Tag =:= put_local_const_field} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
         _ -> []
     end;
 fields(_, _, _, _) -> [].
@@ -918,7 +922,7 @@ fields_shape({Pc, _, Fields} = Run, #cx{pcs = Pcs, shapes = Shapes} = X) ->
     end;
 fields_shape(none, X) -> X.
 
-shape_after([{K, _} | Fields], Shapes, {From, _}) ->
+shape_after([{K, _, _} | Fields], Shapes, {From, _}) ->
     Step = ?SHAPE_STEP(K),
     shape_after(Fields, Shapes, arc_rt_shapes_ffi:next(Shapes, From, Step));
 shape_after(_, _, Reached) -> Reached.
@@ -1327,7 +1331,8 @@ at(Pc, S, #cx{draft = true, here = Here, ops = Ops, template = Template} = X) wh
         _ when Template#func_template.id =:= 0 -> N;
         {below, {?KEY_NAMED, _, _} = K} -> noting(below, S, K, Pc, N);
         {I, {?KEY_NAMED, _, _} = K} when element(1, Op) =:= put_local_local_field;
-                                         element(1, Op) =:= put_local_const_field ->
+                                         element(1, Op) =:= put_local_const_field;
+                                         element(1, Op) =:= define_local_const_field ->
             noting(place(I, X), S, K, Pc, N);
         none when Op =:= return -> leaving(N);
         _ ->
@@ -1340,8 +1345,8 @@ at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape}} = X) ->
     Sources = [case From of
                    {_} -> From;
                    _ -> place(From, X)
-               end || {_, From} <- Fields],
-    ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _} <- Fields], Sources, Shape,
+               end || {_, From, _} <- Fields],
+    ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _, true} <- Fields], Sources, Shape,
                         op(element(Pc, Ops), Pc, e, X), from(Pc + length(Fields), e, X));
 at(Pc, c, #cx{fields = {{Pc, _, _}, _}} = X) -> spill(at(Pc, e, X));
 at(Pc, S, #cx{ops = Ops, runs = Runs} = X) when is_map_key(Pc, Runs) ->
@@ -1795,8 +1800,11 @@ op({put_local_local_field, I, J, K}, Pc, e, X) when ?IS_NAMED(K) ->
                            ?ON(e), Pc);
 op({put_local_const_field, I, V, K}, Pc, e, X) when ?IS_NAMED(K) ->
     ?PROPS:put_local_field(const, place(I, X), V, key(K, X), put_hint(Pc, K, X), ?ON(e), Pc);
+op({define_local_const_field, I, V, K}, Pc, e, X) when ?IS_NAMED(K) ->
+    ?PROPS:define_local_field(place(I, X), V, key(K, X), put_hint(Pc, K, X), ?ON(e), Pc);
 op({Tag, _, _, _} = Op, Pc, c, X)
-  when Tag =:= put_local_local_field; Tag =:= put_local_const_field ->
+  when Tag =:= put_local_local_field; Tag =:= put_local_const_field;
+       Tag =:= define_local_const_field ->
     spill(op(Op, Pc, e, X));
 op({bin_op_local_local_put, _, _, _, _} = Op, Pc, c, X) -> spill(op(Op, Pc, e, X));
 op(Op, Pc, S, X) ->

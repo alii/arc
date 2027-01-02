@@ -201,6 +201,7 @@ effect(Op) ->
         {define_field, _} -> {2, 1};
         {put_local_local_field, _, _, _} -> {0, 0};
         {put_local_const_field, _, _, _} -> {0, 0};
+        {define_local_const_field, _, _, _} -> {0, 0};
         {new_object_with, _, Count} -> {Count, 1};
         {bin_op_put, _, _} -> {2, 0};
         {bin_op_const_put, _, _, _} -> {1, 0};

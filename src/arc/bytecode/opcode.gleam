@@ -292,6 +292,8 @@ pub type Op {
   PutFieldPop(key: PropertyKey)
   PutLocalLocalField(obj: Int, value: Int, key: PropertyKey)
   PutLocalConstField(obj: Int, value: JsVal, key: PropertyKey)
+  // DefineField of a constant on what a local holds
+  DefineLocalConstField(obj: Int, value: JsVal, key: PropertyKey)
   BinOpConst(kind: binop.BinOp, value: JsVal)
   BinOpLocal(kind: binop.BinOp, index: Int)
   BinOpLocalLocal(kind: binop.BinOp, left: Int, right: Int)
@@ -499,6 +501,7 @@ pub fn slot_uses(op: Op) -> List(#(Int, Bool)) {
     | GetFieldCall1(_, i)
     | GetLocalFieldCall(i, _)
     | PutLocalConstField(i, _, _)
+    | DefineLocalConstField(i, _, _)
     | BinOpLocal(_, i)
     | BinOpLocalConst(_, i, _)
     | BinOpLocalField(_, i, _)
@@ -611,6 +614,7 @@ pub fn to_positions(op: Op, nested: Int, position: fn(Int) -> Int) -> Op {
     PutLocalLocalField(a, b, k) ->
       PutLocalLocalField(position(a), position(b), k)
     PutLocalConstField(a, c, k) -> PutLocalConstField(position(a), c, k)
+    DefineLocalConstField(a, c, k) -> DefineLocalConstField(position(a), c, k)
     BinOpLocal(k, i) -> BinOpLocal(k, position(i))
     BinOpLocalLocal(k, a, b) -> BinOpLocalLocal(k, position(a), position(b))
     BinOpLocalConst(k, a, c) -> BinOpLocalConst(k, position(a), c)

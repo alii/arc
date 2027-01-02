@@ -3,7 +3,7 @@
 -export([get_field/4, get_field_keep/4, get_local_field/6, get_local_field_keep/6,
          field_call/3, field_call1/4, local_field_call/5,
          put_field/4, put_field_pop/4, put_local_field/7,
-         define_field/3, get_private/2, get_private_keep/2, put_private/2, define_private/2,
+         define_field/3, define_local_field/6, get_private/2, get_private_keep/2, put_private/2, define_private/2,
          get_elem/2, get_elem_keep/2, get_elem_locals/5, get_elem_post_inc/5,
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
@@ -865,7 +865,28 @@ first_fields(1, Ids, [2, 3, 4], Shape, OneByOne, N) when ?IS_OP(OneByOne), ?IS_O
              {V1, V2, V3} when not (?SET(V1) andalso ?SET(V2) andalso ?SET(V3)));
 first_fields(I, Ids, Sources, Shape, OneByOne, N)
   when ?IS_OP(OneByOne), ?IS_OP(N), ?IS_PLACE(I) ->
-    ?FILLING(?RD(I), gather(Sources, L, ?RS, []), unset).
+    %% the object with its constants
+    Cell = list_to_tuple([Shape, none | [case From of {V} -> V; _ -> none end || From <- Sources]]),
+    case [{At, J} || {At, J} <- lists:enumerate(3, Sources), is_integer(J)] of
+        [] ->
+            Made = {made, Cell},
+            ?FILLING(?RD(I), Made, {});
+        [{At, J}] when ?IS_PLACE(J), is_integer(At), 3 =< At, At < 64 ->
+            ?FILLING(?RD(I),
+                     case ?RD(J) of
+                         js_tdz -> unset;
+                         V -> {made, setelement(At, Cell, V)}
+                     end, unset);
+        [{At1, J1}, {At2, J2}] when ?IS_PLACE(J1), ?IS_PLACE(J2), is_integer(At1), 3 =< At1,
+                                    At1 < 64, is_integer(At2), 3 =< At2, At2 < 64 ->
+            ?FILLING(?RD(I),
+                     case {?RD(J1), ?RD(J2)} of
+                         {V1, V2} when ?SET(V1), ?SET(V2) ->
+                             {made, setelement(At1, setelement(At2, Cell, V2), V1)};
+                         _ -> unset
+                     end, unset);
+        _ -> ?FILLING(?RD(I), gather(Sources, L, ?RS, []), unset)
+    end.
 
 gather([{V} | Sources], L, ?RS, Acc) -> gather(Sources, L, ?RS, [V | Acc]);
 gather([J | Sources], L, ?RS, Acc) ->
@@ -878,6 +899,9 @@ gather([], _, _, _, _, _, _, _, _, _, Acc) -> lists:reverse(Acc).
 fill(T, St, ?ENV, OneByOne, N, H, Ids, Shape, Values) when ?IS_HANDLE(H) ->
     ?LOOK(H),
     case Near1 of
+        %% what it inherits has no say in the fields of its class
+        {{0, _}, Proto} when Ids =:= [] ->
+            set_cell(T, St, ?ENV1, N, H, filled(Shape, Proto, Values));
         {{0, _}, {?SOME, P} = Proto} ->
             case (A#agent.store)#store.plain_write_protos of
                 #{P := nil} ->
@@ -894,6 +918,7 @@ fill(T, St, ?ENV, OneByOne, N, H, Ids, Shape, Values) when ?IS_HANDLE(H) ->
 fill(T, St, ?ENV, OneByOne, _, _, _, _, _) -> ?GO(OneByOne, T, St).
 
 -compile({inline, [filled/3]}).
+filled(_, Proto, {made, Cell}) -> setelement(2, Cell, Proto);
 filled(Shape, Proto, {V1, V2}) -> {Shape, Proto, V1, V2};
 filled(Shape, Proto, {V1, V2, V3}) -> {Shape, Proto, V1, V2, V3};
 filled(Shape, Proto, Values) -> list_to_tuple([Shape, Proto | Values]).
@@ -993,6 +1018,38 @@ define_field({_, Id, _} = K, N, Pc) when ?IS_OP(N) ->
                 ?DEFINE_SLOT(Step, field(V, St, ?ENV1, N, Pc, K, Recv));
             _ -> field(V, St, ?ENV1, N, Pc, K, Recv)
         end
+    end.
+
+%% the same of a constant, on what a local holds. Built with nothing in T, and what it
+%% leaves there is for nobody
+define_local_field(I, V, K, {adds, Seen, Next}, N, Pc)
+  when ?IS_OP(N), ?IS_PLACE(I), is_integer(Seen) ->
+    ?FN ->
+        Recv = ?RD(I),
+        ?LOOK(Recv),
+        case Near1 of
+            _ when ?OF_SHAPE(Near1, Seen) ->
+                H = Recv,
+                Cell = ?ONE_MORE(Near1, Next, V),
+                ?SET_LAST(Cell);
+            _ -> define(V, St, ?ENV1, N, Pc, K, Recv)
+        end
+    end;
+define_local_field(I, V, K, _, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
+    ?FN ->
+        Recv = ?RD(I),
+        ?LOOK(Recv),
+        define(V, St, ?ENV1, N, Pc, K, Recv)
+    end.
+
+%% Near is the cell at Recv
+define(V, St, ?ENV, N, Pc, {_, Id, _} = K, Recv) ->
+    case Near of
+        _ when ?IS_SHAPED(Near), not is_map_key(Id, ?OFFSETS(Near)) ->
+            Step = ?SHAPE_STEP(K),
+            ?STAY,
+            ?DEFINE_SLOT(Step, field(V, St, ?ENV, N, Pc, K, Recv));
+        _ -> field(V, St, ?ENV, N, Pc, K, Recv)
     end.
 
 field(V, St, ?ENV, N, Pc, K, Recv) ->

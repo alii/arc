@@ -298,6 +298,7 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.PutFieldPop(_)
         | opcode.PutLocalLocalField(..)
         | opcode.PutLocalConstField(..)
+        | opcode.DefineLocalConstField(..)
         | opcode.BinOpConst(..)
         | opcode.BinOpLocal(..)
         | opcode.BinOpLocalLocal(..)
