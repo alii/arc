@@ -4923,9 +4923,7 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
         True -> note("much")
         False -> Nil
       }
-      feed_zlib(fd, data, is_last)
-      |> result.map(Bytes)
-      |> result.map_error(Failure)
+      feed_zlib(fd, data, is_last) |> result.map_error(Failure)
     }
     Hangup(fd:) -> {
       note("hangup")
@@ -4940,7 +4938,7 @@ fn zlib_answer(want: Want) -> Result(Answer, Failure) {
 fn start_zlib(stream: io.ZlibStream) -> Int
 
 @external(erlang, "spark_test_ffi", "feed_zlib")
-fn feed_zlib(fd: Int, data: BitArray, is_last: Bool) -> Result(BitArray, String)
+fn feed_zlib(fd: Int, data: BitArray, is_last: Bool) -> Result(Answer, String)
 
 @external(erlang, "spark_test_ffi", "close_zlib")
 fn close_zlib(fd: Int) -> Nil
@@ -5015,6 +5013,118 @@ pub fn a_long_compressed_stream_goes_through_the_wants_test() {
     ]
   assert list.sort(notes(), string.compare)
     == list.append(list.repeat("hangup", 6), list.repeat("start", 6))
+}
+
+fn piece_answer(want: Want) -> Result(Answer, Failure) {
+  let answer = zlib_answer(want)
+  case want, answer {
+    io.FeedZlib(..), Ok(Bytes(bytes)) ->
+      case bit_array.byte_size(bytes) {
+        0 -> Nil
+        size if size < 300_000 -> note("piece")
+        _ -> note("much")
+      }
+    _, _ -> Nil
+  }
+  answer
+}
+
+// 50 MB in 50 KB. A program that stops early or sets a limit never has more than a
+// little of it
+pub fn a_small_file_that_holds_much_comes_in_pieces_test() {
+  let rt =
+    runtime_answering(builtins(), piece_answer)
+    |> run_commonjs(
+      "
+      const zlib = require(\"zlib\");
+      const packed = zlib.gzipSync(Buffer.alloc(50_000_000));
+      try {
+        zlib.gunzipSync(packed, { maxOutputLength: 1_000_000 });
+      } catch (error) {
+        out.push(error.code);
+      }
+      let size = 0;
+      const stream = zlib.createGunzip();
+      stream.on(\"data\", (piece) => {
+        size += piece.length;
+        if (size > 1_000_000) stream.destroy();
+      });
+      stream.on(\"close\", () => out.push(size < 1_100_000));
+      stream.end(packed);
+      ",
+    )
+    |> run_answering_with(piece_answer)
+  assert out_lines(rt) == ["ERR_BUFFER_TOO_LARGE", "true"]
+  let notes = notes()
+  assert !list.contains(notes, "much")
+  assert list.count(notes, fn(note) { note == "piece" }) <= 10
+}
+
+// every answer is node's
+pub fn what_comes_after_a_long_compressed_stream_test() {
+  let rt =
+    runtime_answering(builtins(), zlib_answer)
+    |> run_commonjs(
+      "
+      const zlib = require(\"zlib\");
+      const long = Buffer.alloc(400_000, \"so it goes \");
+      const gzip = zlib.gzipSync(long);
+      const deflate = zlib.deflateSync(long);
+      const none = zlib.gzipSync(\"\");
+      const tail = zlib.gzipSync(\"tail\");
+      const zeros = Buffer.alloc(9);
+      const junk = Buffer.from(\"junk\");
+      const broken = Buffer.from(gzip);
+      broken[broken.length - 6] ^= 1;
+
+      function show(name, unpack, parts) {
+        const input = Buffer.concat(parts);
+        return new Promise((done) => {
+          try {
+            const { buffer, engine } = zlib[unpack + \"Sync\"](input, { info: true });
+            out.push(name + \" \" + buffer.length + \" \" + (input.length - engine.bytesWritten));
+          } catch (error) {
+            out.push(name + \" \" + error.code + \" \" + error.message);
+          }
+          const stream = zlib[\"create\" + unpack[0].toUpperCase() + unpack.slice(1)]();
+          let size = 0;
+          stream.on(\"data\", (piece) => (size += piece.length));
+          stream.on(\"end\", () => done(out.push(size)));
+          stream.on(\"error\", (error) => done(out.push(error.message)));
+          for (const part of parts) stream.write(part);
+          stream.end();
+        });
+      }
+
+      (async () => {
+        await show(\"padding\", \"gunzip\", [gzip, zeros]);
+        await show(\"a zero\", \"gunzip\", [tail, zeros.subarray(8)]);
+        await show(\"empty ones\", \"gunzip\", [none, none, gzip, none, tail, none, zeros]);
+        await show(\"junk\", \"gunzip\", [gzip, junk]);
+        await show(\"broken\", \"gunzip\", [broken]);
+        await show(\"cut\", \"gunzip\", [gzip.subarray(0, gzip.length - 3)]);
+        await show(\"deflate\", \"unzip\", [deflate, junk]);
+      })();
+      ",
+    )
+    |> run_answering_with(zlib_answer)
+  assert out_lines(rt)
+    == [
+      "padding 400000 9",
+      "400000",
+      "a zero 4 1",
+      "4",
+      "empty ones 400004 9",
+      "400004",
+      "junk Z_DATA_ERROR incorrect header check",
+      "incorrect header check",
+      "broken Z_DATA_ERROR incorrect data check",
+      "incorrect data check",
+      "cut Z_BUF_ERROR unexpected end of file",
+      "unexpected end of file",
+      "deflate 400000 4",
+      "400000",
+    ]
 }
 
 pub fn the_user_comes_from_the_embedder_test() {
