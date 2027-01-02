@@ -13,13 +13,13 @@ import arc/rt/types.{
   SObject, UnitOrigin, classify, mk_bool, mk_int, mk_object, mk_string,
   mk_undefined,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
 import spark/natives.{in_realm, text, texts, whole}
@@ -147,11 +147,11 @@ fn natives(brand: host.Brand(Held)) -> List(HostMethod(host)) {
             |> bit_array.slice(0, error.pos)
             |> result.try(bit_array.to_string)
             |> result.unwrap("")
-            |> string.replace("\r\n", "\n")
-            |> string.replace("\r", "\n")
-            |> string.replace("\u{2028}", "\n")
-            |> string.replace("\u{2029}", "\n")
-          let lines = string.split(before, "\n")
+            |> utf8.replace_literal("\r\n", "\n", all: True)
+            |> utf8.replace_literal("\r", "\n", all: True)
+            |> utf8.replace_literal("\u{2028}", "\n", all: True)
+            |> utf8.replace_literal("\u{2029}", "\n", all: True)
+          let lines = utf8.split(before, "\n", error.pos + 1)
           let column = list.last(lines) |> result.unwrap("")
           let #(place, ctx) =
             host.array(ctx, [
