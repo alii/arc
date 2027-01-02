@@ -33,6 +33,9 @@ import spark/fetch
 import spark/fs
 import spark/global
 import spark/handles
+import spark/http
+import spark/http_binding
+import spark/https
 import spark/minimatch
 import spark/module
 import spark/module_wrap
@@ -48,6 +51,7 @@ import spark/readline
 import spark/readline_promises
 import spark/serdes
 import spark/stream
+import spark/stream_iter
 import spark/string_decoder
 import spark/structured_clone
 import spark/sys
@@ -63,6 +67,7 @@ import spark/vm
 import spark/web_streams
 import spark/worker_threads
 import spark/zlib
+import spark/zlib_iter
 
 /// every builtin spark ships
 pub fn builtins() -> List(Builtin(Nil)) {
@@ -93,6 +98,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     stream.builtin(),
     stream.promises_builtin(),
     stream.consumers_builtin(),
+    stream_iter.builtin(),
+    zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
     util.types_builtin(),
@@ -105,6 +112,9 @@ pub fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    https.builtin(),
+    http.builtin(),
+    http_binding.builtin(),
     vm.builtin(),
     contextify.builtin(),
     test_reporters.builtin(),
@@ -130,6 +140,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     worker_threads.builtin(),
     tty.builtin(),
     tls.builtin(),
+    ..http.parts()
   ]
 }
 
@@ -269,6 +280,9 @@ pub fn this_process(
       #("spark", "0.1.0"),
       #("modules", "147"),
       #("openssl", openssl_version()),
+      // not in here, but programs read them to tell what works
+      #("uv", "1.52.1"),
+      #("v8", "14.6.202.34-node.37"),
     ],
   )
 }
