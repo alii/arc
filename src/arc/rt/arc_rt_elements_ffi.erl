@@ -4,7 +4,7 @@
          until/7, numbers/5, flat/4, from_array/4, from_walk/5, keyed_array/3, from_like/6, has_none/3,
          arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1,
          chain_lacks_index/4, index_kind_is_plain/1, elem_has/2, after_gap/5, lacks_index/3, find/7,
-         flattened/3, run_at/2, settled/3]).
+         flattened/3, run_at/2, settled/3, read_out/1]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -12,6 +12,8 @@
 
 %% how deep flat goes by itself
 -define(DEEP, 500).
+%% that are read one at a time
+-define(MANY_IN_A_GAP, 1000).
 
 -define(HIT(Expr),
         case Expr of
@@ -287,7 +289,8 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
                     walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
                 none -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
             end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, Els, _} = Cell when Props =:= #{} ->
+        %% an index that has a property has no element
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, Els, _} = Cell ->
             case run_at(Idx, Els) of
                 {Base, Run} ->
                     walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell);
@@ -417,11 +420,6 @@ sparse_gap(M, Idx, End, Step, Left) -> sparse_gap(M, Idx + Step, End, Step, Left
 %% whether nothing from Proto up has the index, for all anyone could tell
 lacks_index(St, Proto, Idx) ->
     Idx =< ?MAX_ARRAY_INDEX andalso chain_lacks_index(element(?AGENT_CELLS, St), Proto, Idx, ?MAX_PROTO_HOPS).
-
--define(IS_TYPED_ARRAY(Cell),
-        (element(1, Cell) =:= ?STYPEDARRAY_TAG
-         orelse element(1, Cell) =:= ?SOBJECT_TAG
-         andalso element(1, element(?SOBJECT_KIND, Cell)) =:= ?TYPEDARRAYOBJ_TAG)).
 
 %% Run is the part of the array that holds element Idx, in slot K, when the heap is Cells
 %% and the array is Cell. A heap is a new tuple after any write
@@ -626,12 +624,36 @@ slots(Run, Before, K, Acc) -> slots(Run, Before, K - 1, [element(K, Run) | Acc])
 %% §7.3.19 createlistfromarraylike for plain arrays and arguments, else none
 arg_list(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
-        {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
+        {?SARRAY_TAG, Items, Proto} ->
+            listed(St, #{}, Proto, arc_tree_array_ffi:to_list(Items), ?ITEM_COUNT(Items));
         {?SARGUMENTS_TAG, Items, _, _} -> {?SOME, arc_tree_array_ffi:to_list(Items)};
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} -> dense_prefix(Els, Len);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, _} ->
+            listed(St, Props, Proto, arc_tree_array_ffi:to_list(Items), Len);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Items}, _} ->
+            listed(St, Props, Proto, arc_tree_array_ffi:list_from(Off, Items), Len);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, _, _, _} -> {?SOME, []};
         _ -> ?NONE
     end;
 arg_list(_, _) -> ?NONE.
+
+%% Values for the first Len indices, where a gap among them or after them reads as undefined
+listed(St, Props, Proto, Values, Len) ->
+    Gap = Len - length(Values),
+    case Gap > 0 orelse lists:member(?ELEMS_HOLE, Values) of
+        false -> {?SOME, Values};
+        true ->
+            case Gap < ?MANY_IN_A_GAP
+                 andalso arc_rt_array_ffi:index_range_plain(St, Props, Proto, 0, Len) of
+                true -> {?SOME, read_out(Values) ++ lists:duplicate(max(Gap, 0), undefined)};
+                false -> ?NONE
+            end
+    end.
+
+read_out(Values) ->
+    case lists:member(?ELEMS_HOLE, Values) of
+        true -> [if V =:= ?ELEMS_HOLE -> undefined; true -> V end || V <- Values];
+        false -> Values
+    end.
 
 dense_prefix(_, 0) -> {?SOME, []};
 dense_prefix({?ELEMS_DENSE, A}, Len) when Len > 0 ->

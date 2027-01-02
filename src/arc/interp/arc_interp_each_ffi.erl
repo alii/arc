@@ -17,6 +17,9 @@
 -define(STRETCH, 256).
 %% in a plain array and in any other
 -define(ARRAY_PROTO, 3).
+%% in a typed array without other properties
+-define(VIEW_BUFFER, 2).
+-define(VIEW_LENGTH, 5).
 %% after so many calls a function is past its draft
 -define(DRAFT_CALLS, 9).
 %% more numbers than this are sorted outside the heap
@@ -38,6 +41,7 @@ call(array_from = Which, A, Token, This, [Obj, Fn | More] = Args)
     Arrays = element(?REALM_ARRAY, A#agent.realm),
     Cell = arena_get(Obj, ?CELLS(A)),
     Len = case length_of(Cell) of
+        none when element(1, Cell) =:= ?STYPEDARRAY_TAG -> element(?VIEW_LENGTH, Cell);
         none -> length_alone(A, Obj, Cell);
         Length -> Length
     end,
@@ -66,6 +70,11 @@ length_of({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, Els, _})
   when ?IS_DENSE(Els), not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props) ->
     Length;
 length_of(_) -> none.
+
+%% whether that is a typed array of Len numbers
+is_view_of(A, {?STYPEDARRAY_TAG, _, _, _, Len, _} = View, Len) ->
+    arc_rt_buffer_ffi:is_in_bounds(?CELLS(A), View);
+is_view_of(_, _, _) -> false.
 
 %% the length of a plain object that can't be gone through any other way, and where nothing
 %% but Object.prototype could have elements for it
@@ -163,9 +172,10 @@ over(array_from, A, Obj, Len, Cell, Fn, More) ->
         {{?ARC_ITER, Obj, 0, _, ?VIEW_VALUES} = Walk, A0} ->
             This = this(More),
             {Idx, Made, A1} = each(from, 0, Len, [], A0, Obj, Cell, Fn, This),
-            case length_of(arena_get(Obj, ?CELLS(A1))) of
-                Idx -> array_of(A1, Made, arrays_proto(A1));
-                _ ->
+            Now = arena_get(Obj, ?CELLS(A1)),
+            case length_of(Now) =:= Idx orelse is_view_of(A1, Now, Idx) of
+                true -> array_of(A1, Made, arrays_proto(A1));
+                false ->
                     Call = prepared(A1, Fn, This),
                     ?ARRAY_FROM:from_walk_on(A1, setelement(3, Walk, Idx), Idx, Call,
                                              from_the_end(Made))
@@ -423,12 +433,17 @@ runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
         {?SARRAY_TAG, Items, _} -> arc_tree_array_ffi:run_at(Idx, Items);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, Els, _} when ?IS_DENSE(Els) ->
             ?ELEMENTS:run_at(Idx, Els);
+        {?STYPEDARRAY_TAG, _, _, _, _, _} when How =:= from ->
+            arc_rt_buffer_ffi:numbers_at(Cells, Cell, Idx);
         _ -> none
     end,
     case Found of
         {Base, Slots} ->
             Vs = side_by_side(Slots, Idx - Base, End - Base),
-            Run = #run{cells = Cells, cell = Cell},
+            Run = #run{cells = Cells, cell = case Cell of
+                {?STYPEDARRAY_TAG, Buf, _, _, _, _} -> [Cell | arena_get(Buf, Cells)];
+                _ -> Cell
+            end},
             Went = case How of
                 each -> each(Vs, Idx, Run, F, Acc, A, Calls);
                 map -> map(Vs, Idx, Run, F, Acc, A, Calls);
@@ -439,7 +454,7 @@ runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
                 _ when How =:= until; How =:= find -> until(Vs, Idx, Run, F, Acc, A, Calls)
             end,
             went(How, Went, Idx, End, Calls);
-        none -> {Idx, Acc, A}
+        _ -> {Idx, Acc, A}
     end.
 
 went(How, {Idx1, Acc, A}, Idx, End, Calls) when Idx1 =/= End, Idx1 =/= Idx ->
@@ -703,6 +718,12 @@ put_back(Outcome, A0, #calls{depth = Depth, frames = Frames}) ->
     erlang:error(?JS_THROW(A#agent{call_depth = Depth, frames = Frames}, Thrown)).
 
 still(#agent{cells = Cells}, #run{cells = Cells} = Run, _) -> Run;
+still(A, #run{cell = [View | Buffer]} = Run, Obj) ->
+    case arena_get(Obj, ?CELLS(A)) =:= View
+         andalso arena_get(element(?VIEW_BUFFER, View), ?CELLS(A)) =:= Buffer of
+        true -> Run#run{cells = none};
+        false -> changed
+    end;
 still(A, #run{cell = Cell} = Run, Obj) ->
     case arena_get(Obj, ?CELLS(A)) of
         Cell when Run#run.cells =:= none -> Run;
