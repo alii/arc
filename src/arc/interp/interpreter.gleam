@@ -2123,25 +2123,6 @@ fn put_field_step(
   stack: List(JsVal),
 ) -> Result(State, StepExit) {
   case classify(receiver) {
-    KHandle(_) -> {
-      use #(ok, state) <- result.try(guarded4(
-        state,
-        rt_obj.set_prop,
-        receiver,
-        k,
-        value,
-      ))
-      case ok, state.frame.func.is_strict {
-        False, True ->
-          state.throw_type_error(
-            state,
-            "Cannot assign to read only property '"
-              <> key.to_text(k)
-              <> "' of object",
-          )
-        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
-    }
     KUndef | KNull ->
       state.throw_type_error(
         state,
@@ -2151,18 +2132,33 @@ fn put_field_step(
           <> key.to_text(k)
           <> "')",
       )
-    _ ->
-      case state.frame.func.is_strict {
-        True ->
-          state.throw_type_error(
-            state,
-            "Cannot create property '"
-              <> key.to_text(k)
-              <> "' on primitive value",
-          )
-        False -> Ok(State(..state, stack:, pc: state.pc + 1))
+    _ -> {
+      use #(ok, state) <- result.try(guarded4(
+        state,
+        rt_obj.set_prop,
+        receiver,
+        k,
+        value,
+      ))
+      case ok, state.frame.func.is_strict {
+        False, True -> refused_write(state, receiver, k)
+        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
       }
+    }
   }
+}
+
+fn refused_write(
+  state: State,
+  receiver: JsVal,
+  k: key.PropertyKey,
+) -> Result(State, StepExit) {
+  let name = key.to_text(k)
+  state.throw_type_error(state, case classify(receiver) {
+    KHandle(_) ->
+      "Cannot assign to read only property '" <> name <> "' of object"
+    _ -> "Cannot create property '" <> name <> "' on primitive value"
+  })
 }
 
 fn get_field(
@@ -2379,43 +2375,24 @@ fn put_elem_step(
   stack: List(JsVal),
 ) -> Result(State, StepExit) {
   case classify(receiver) {
-    KHandle(_) -> {
-      use #(pk, state) <- result.try(guarded2(state, rt_val.to_property_key, k))
-      let state =
-        State(
-          ..state,
-          agent: rt_obj.devolve_dictionary(state.agent, receiver, pk),
-        )
-      use #(ok, state) <- result.try(guarded4(
-        state,
-        rt_obj.set_prop,
-        receiver,
-        pk,
-        val,
-      ))
-      case ok, state.frame.func.is_strict {
-        False, True ->
-          state.throw_type_error(
-            state,
-            "Cannot assign to read only property of object",
-          )
-        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
-    }
     KUndef | KNull ->
       state.throw_type_error(
         state,
         "Cannot set properties of undefined or null",
       )
-    _ ->
-      case state.frame.func.is_strict {
-        True ->
-          state.throw_type_error(
-            state,
-            "Cannot create property on primitive value",
-          )
-        False -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
+    _ -> {
+      use #(pk, state) <- result.try(guarded2(state, rt_val.to_property_key, k))
+      put_field_step(
+        State(
+          ..state,
+          agent: rt_obj.devolve_dictionary(state.agent, receiver, pk),
+        ),
+        pk,
+        val,
+        receiver,
+        stack,
+      )
+    }
   }
 }
 
