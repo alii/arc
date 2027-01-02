@@ -1,8 +1,8 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1,
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3,
-         kept_set/3, box_get/2, box_set/3, set_stored/3,
-         global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
+         kept_set/3, code_set/3, box_get/2, box_set/3, set_stored/3,
+         global_written/1, watched/2, is_watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
          shared_start/1, once_for_start/2, shared_as/2, with_room/2, binaries_piled_up/0, collected/0, without_garbage/1,
          weighed/2, with_large/3, with_shared/2, much_in/2, numbers_grown/3, weighed_text/2,
          with_joined/2, with_joined/3, with_made/2, small_promise/3, new_array/2, new_array_of/2,
@@ -618,6 +618,13 @@ cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
         _ -> forget(put_cell(St, Id, Cell), Store, Id)
     end.
 
+%% cell_set for a function that only gets other code, which those who know its properties
+%% don't need to hear of
+code_set(St, Id, {?SOBJECT_TAG, Kind, _, _, _, _} = Cell)
+  when element(1, Kind) =:= ?BYTECODEFN_TAG ->
+    forget(put_cell(St, Id, compact_closure(Cell)), element(?AGENT_STORE, St), Id);
+code_set(St, Id, Cell) -> cell_set(St, Id, Cell).
+
 %% cell_set for an object with a shape, as the heap keeps it
 kept_set(St, Id, Cell) when ?IS_SHAPED(Cell) ->
     forget(put_cell(St, Id, Cell), element(?AGENT_STORE, St), Id).
@@ -682,6 +689,12 @@ watched(Id, St) when tuple_size(St) =:= ?AGENT_SIZE ->
                                ?WATCHEDOBJ),
             set_stored(?STORE_CALLEES, with_cells(St, arc_rt_arena_ffi:set(Id, Cell1, Cells)),
                        arc_rt_callees_ffi:watch(Id, Was, ?STORED(?STORE_CALLEES, St)))
+    end.
+
+is_watched(Id, St) ->
+    case arena_get(Id, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, ?WATCHEDOBJ, _, _, _, _} -> true;
+        _ -> arc_rt_callees_ffi:is_listed(Id, ?STORED(?STORE_CALLEES, St))
     end.
 
 %% the object goes back to the shape it had, where it still fits that

@@ -447,6 +447,8 @@ get_field({_, Id, _} = K, {Seen, At}, N, Pc) when ?IS_OP(N), ?HAS_SLOT(Seen, At)
     fun(Recv, St, ?ENV) -> ?OWN_SLOT(?PUSH_FOUND, get(Recv, St, ?ENV1, N, Pc, Id, K)) end;
 get_field({_, Id, _} = K, {Seen, -1}, N, Pc) when ?IS_OP(N), is_integer(Seen) ->
     fun(Recv, St, ?ENV) -> ?GET_ON_PROTO end;
+get_field({_, Id, _} = K, {this, At, {Known, Place, Id1}}, N, Pc) when ?IS_OP(N) ->
+    fun(Recv, St, ?ENV) -> ?ON_THIS(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW) end;
 get_field({_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, N, Pc) when ?IS_OP(N) ->
     fun(Recv, St, ?ENV) -> ?GET_ON_KNOWN end;
 get_field({_, Id, _} = K, _, N, Pc) when ?IS_OP(N), ?ID_IS_EXACT(Id) ->
@@ -488,6 +490,9 @@ get_local_field(I, {_, Id, _} = K, {Seen, At}, S, N, Pc)
 get_local_field(I, {_, Id, _} = K, {Seen, -1}, S, N, Pc)
   when ?IS_OP(N), is_integer(Seen), ?IS_PLACE(I) ->
     ?PUSHING(S, begin Recv = ?RD(I), ?GET_ON_PROTO end);
+get_local_field(I, {_, Id, _} = K, {this, At, {Known, Place, Id1}}, S, N, Pc)
+  when ?IS_OP(N), ?IS_PLACE(I) ->
+    ?PLACED_FEW(I, S, Recv, ?ON_THIS(?GETS_KNOWN(?GET_SLOW), ?GET_SLOW));
 get_local_field(I, {_, Id, _} = K, {Seen, At, {Known, Place, Id1}}, S, N, Pc)
   when ?IS_OP(N), ?IS_PLACE(I) ->
     ?PUSHING(S, begin Recv = ?RD(I), ?GET_ON_KNOWN end);

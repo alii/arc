@@ -257,6 +257,14 @@ pub fn cell_update(st: Agent, h: Handle, f: fn(Cell) -> Cell) -> Agent {
   cell_set(st, h, f(cell_get(st, h)))
 }
 
+/// the same for a function that only gets other code
+pub fn code_update(st: Agent, h: Handle, f: fn(Cell) -> Cell) -> Agent {
+  code_set(st, h, f(cell_get(st, h)))
+}
+
+@external(erlang, "arc_rt_store_ffi", "code_set")
+fn code_set(st: Agent, h: Handle, cell: Cell) -> Agent
+
 pub fn cell_free(st: Agent, h: Handle) -> Agent {
   Agent(..st, cells: arena.free(handle_id(h), st.cells))
 }

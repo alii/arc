@@ -259,7 +259,7 @@ fn adopt(
 ) -> Agent {
   case classify(callee) {
     KHandle(handle) -> {
-      use cell <- rt_store.cell_update(agent, handle)
+      use cell <- rt_store.code_update(agent, handle)
       case cell {
         SObject(kind: BytecodeFn(..) as kind, ..) ->
           SObject(..cell, kind: BytecodeFn(..kind, template:, env:))
