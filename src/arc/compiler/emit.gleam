@@ -2818,8 +2818,8 @@ type ParamLayout {
   ParamLayout(
     fixed: List(ast.Pattern),
     rest: Option(ast.Pattern),
-    // must agree with ast_util.all_simple_params
-    non_simple_fixed: Bool,
+    // some are no plain names: then each binds in its turn
+    non_simple: Bool,
     // the names it declares plus the implicit arguments binding for non-arrows
     bindings: List(String),
     // §10.2.11 step 17: then arguments is that parameter, and not the object
@@ -2840,7 +2840,7 @@ fn param_layout(
   ParamLayout(
     fixed:,
     rest:,
-    non_simple_fixed: !ast_util.all_simple_params(fixed),
+    non_simple: !ast_util.all_names(params),
     bindings:,
     declares_arguments: list.contains(declared_names, "arguments"),
   )
@@ -3057,7 +3057,7 @@ fn compile_function_now(
   use e <- result.try(emit_parameter_bindings(e, layout))
 
   // §10.2.11 step 28: non-simple params get their own body var scope
-  let #(body_save, e) = case layout.non_simple_fixed {
+  let #(body_save, e) = case layout.non_simple {
     False -> #(None, e)
     True -> {
       let #(save, e) = enter_scope(e, in_block: e.place.in_block)
@@ -3134,7 +3134,7 @@ fn emit_parameter_bindings(
       ..e,
       function: Function(..e.function, no_eval_vars: layout.bindings),
     )
-  let shim_params = case layout.non_simple_fixed {
+  let shim_params = case layout.non_simple {
     False -> []
     True ->
       list.index_map(layout.fixed, fn(param, idx) {
@@ -3144,14 +3144,20 @@ fn emit_parameter_bindings(
   use e <- result.try(
     list.try_fold(shim_params, e, fn(e, pair) {
       let #(shim, pattern) = pair
-      emit_var_get(e, shim) |> emit_destructuring_bind(pattern, LetBinding)
+      case is_in_place(e, pattern), pattern {
+        True, ast.AssignmentPattern(ast.IdentifierPattern(name:, ..), value) ->
+          emit_default_in_place(e, name, value)
+        True, _ -> Ok(e)
+        False, _ ->
+          emit_var_get(e, shim) |> emit_destructuring_bind(pattern, LetBinding)
+      }
     }),
   )
   use e <- result.map(case layout.rest {
     None -> Ok(e)
     Some(rest_target) -> {
       let e = emit_op(e, opcode.CreateRestArray(list.length(layout.fixed)))
-      let rest_kind = case layout.non_simple_fixed {
+      let rest_kind = case layout.non_simple {
         True -> LetBinding
         False -> ParamBinding
       }
@@ -3159,6 +3165,33 @@ fn emit_parameter_bindings(
     }
   })
   Emitter(..e, function: Function(..e.function, no_eval_vars: []))
+}
+
+// whether the call fills in the parameter's name itself
+fn is_in_place(e: Emitter, param: ast.Pattern) -> Bool {
+  case ast_util.param_name(param) {
+    Some(name) ->
+      case scope.find(e.place.scope, name) {
+        Some(scope.Binding(kind: ParamBinding, ..)) -> True
+        Some(_) | None -> False
+      }
+    None -> False
+  }
+}
+
+fn emit_default_in_place(
+  e: Emitter,
+  name: String,
+  value: ast.Expression,
+) -> Result(Emitter, EmitError) {
+  let #(given, e) = fresh_label(e)
+  let e =
+    emit_var_get(e, name)
+    |> push_const(mk_undefined())
+    |> emit_ir(IrBinOp(binop.StrictEq))
+    |> emit_ir(IrJumpIfFalse(given))
+  use e <- result.map(emit_named_expr(e, value, name))
+  emit_var_put(e, name) |> emit_ir(IrLabel(given))
 }
 
 // after the body, once arguments references are known
@@ -3179,7 +3212,7 @@ fn splice_arguments_setup(
     scope.Plain(scope.Global(_)) | scope.WithChain(..) ->
       IrFinal(opcode.PutGlobal(key.named("arguments")))
   }
-  let simple_params = !layout.non_simple_fixed && layout.rest == None
+  let simple_params = !layout.non_simple && layout.rest == None
   let forward =
     uses_args && !e.made.arguments_escape && !e.function.info.eval_in_subtree
   // an ApplyArguments site sets references_arguments, so without it there is none

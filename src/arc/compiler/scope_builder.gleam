@@ -81,8 +81,9 @@ pub type RawScope {
     contains_direct_eval: Bool,
     catch_param_simple: Bool,
     source_tag: SourceTag,
-    // <paramN> shim count for a non-simple parameter list
-    non_simple_shim_count: Int,
+    // for a list of parameters that aren't all names, the name that each is, if
+    // it is no pattern. Each has a <paramN> shim
+    shimmed: Option(List(Option(NameId))),
     // §10.2.11 step 28 var sink body block for non-simple params
     is_var_boundary: Bool,
     // a switch: a case can be entered past the declarations of earlier ones
@@ -141,7 +142,7 @@ fn new_raw_scope(
     contains_direct_eval: False,
     catch_param_simple: True,
     source_tag: OtherSource,
-    non_simple_shim_count: 0,
+    shimmed: None,
     is_var_boundary: False,
     entered_midway: False,
     with_depth:,
@@ -732,25 +733,24 @@ pub fn later_var(scope: RawScope, index: Int) -> RawBinding {
   )
 }
 
-/// puts a hidden name for each of the first `count` parameters ahead of
-/// everything the current scope declares
-pub fn insert_param_shims(sb: ScopeBuilder, count: Int) -> ScopeBuilder {
-  use <- bool.guard(count <= 0, sb)
-  let here = sb.here
+/// puts a hidden name for each of the parameters ahead of everything the
+/// current scope declares. `names` has the name of each that is no pattern
+pub fn insert_param_shims(
+  sb: ScopeBuilder,
+  names: List(Option(String)),
+) -> ScopeBuilder {
   let #(here, shims) = {
-    use #(scope, shims), i <- int.range(from: 0, to: count, with: #(here, []))
+    use #(scope, shims), _, i <- list.index_fold(names, #(sb.here, []))
     let name = name_id.of(param_shim(i))
     #(bind(scope, name, ParamBinding, Synthetic), [name, ..shims])
   }
   let declared = list.append(sb.here.declared, shims)
-  ScopeBuilder(
-    ..sb,
-    here: RawScope(..here, declared:, non_simple_shim_count: count),
-  )
+  let shimmed = Some(list.map(names, option.map(_, name_id.of)))
+  ScopeBuilder(..sb, here: RawScope(..here, declared:, shimmed:))
 }
 
-/// Call this when a let or const statement of the current scope has been
-/// parsed to its end. What its scope reads from here on runs after it.
+/// Call this when a let or const statement of the current scope, or one of its
+/// parameters, has been parsed to its end. What its scope reads from here on runs after it.
 pub fn declaration_done(sb: ScopeBuilder, names: List(String)) -> ScopeBuilder {
   use <- bool.guard(sb.here.entered_midway, sb)
   let ready =

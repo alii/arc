@@ -363,6 +363,10 @@ fn settle_scope(
     let assert Ok(binding) = dict.get(scope.bindings, name)
     [held(uses, name, binding, scope), ..declares]
   }
+  let declares = case scope.shimmed {
+    None -> declares
+    Some(names) -> without_shims(declares, names, uses)
+  }
   #(
     Settled(
       id: scope.id,
@@ -379,6 +383,40 @@ fn settle_scope(
   )
 }
 
+// A parameter that is a name needs no shim when nothing reads the name before
+// it has its value: then the name itself is what the call fills in
+fn without_shims(
+  declares: List(Held),
+  names: List(Option(NameId)),
+  uses: Uses,
+) -> List(Held) {
+  let in_place = {
+    use found, held <- list.fold(declares, dict.new())
+    let fits =
+      held.kind == LetBinding
+      && held.declared_before_use
+      && !held.boxed
+      && !uses.eval_inside
+      && list.contains(names, Some(held.name))
+    case fits {
+      True -> dict.insert(found, held.name, Held(..held, kind: ParamBinding))
+      False -> found
+    }
+  }
+  let #(shims, own) = list.split(declares, list.length(names))
+  let params = {
+    use shim, name <- list.map2(shims, names)
+    option.then(name, fn(name) {
+      dict.get(in_place, name) |> option.from_result
+    })
+    |> option.unwrap(shim)
+  }
+  list.append(
+    params,
+    list.filter(own, fn(held) { !dict.has_key(in_place, held.name) }),
+  )
+}
+
 fn held(
   uses: Uses,
   name: NameId,
@@ -387,8 +425,7 @@ fn held(
 ) -> Held {
   let kind = case binding.kind, binding.origin {
     // §10.2.11 step 28: parameters behind shims are lets
-    ParamBinding, scope_builder.Written if scope.non_simple_shim_count > 0 ->
-      LetBinding
+    ParamBinding, scope_builder.Written if scope.shimmed != None -> LetBinding
     kind, _ -> kind
   }
   let #(boxed, once) = case dict.get(uses.captured, binding.declaration) {

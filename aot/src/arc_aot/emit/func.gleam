@@ -1175,7 +1175,7 @@ fn direct_abi_shape(
     False -> None
     True -> {
       let #(fixed, rest) = ast_util.split_trailing_rest(params)
-      case rest == None && ast_util.all_simple_params(fixed) {
+      case rest == None && ast_util.all_names(fixed) {
         False -> None
         True ->
           case
@@ -1303,7 +1303,7 @@ pub fn emit_prologue(
 ) -> EmitResult {
   let stmts = body_stmts(body)
   let #(fixed, rest_param) = ast_util.split_trailing_rest(params)
-  let non_simple = !ast_util.all_simple_params(fixed)
+  let non_simple = !ast_util.all_names(params)
   let uses_args =
     !is_arrow
     && {

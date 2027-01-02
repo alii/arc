@@ -2563,9 +2563,9 @@ fn parse_function_body(
   p: Parser,
   params: List(ast.Pattern),
 ) -> #(Parser, List(ast.StmtWithLine)) {
-  case ast_util.fixed_params_non_simple(params) {
-    False -> parse_braced_body(p)
-    True -> {
+  case ast_util.all_names(params) {
+    True -> parse_braced_body(p)
+    False -> {
       let fn_id = p.scopes.here.id
       let #(scopes, _body_id) = scope_builder.push_var_boundary(p.scopes)
       let #(p2, body) = parse_braced_body(Parser(..p, scopes:))
@@ -2772,23 +2772,8 @@ fn parse_formal_parameters(p: Parser) -> #(Parser, List(ast.Pattern)) {
       let #(p2, params) = parse_formal_parameter_list(p, [])
       // parameter defaults owe their cover-grammar errors now
       check_cover_grammar_errors(p2, start)
-      // names alone, and a rest name after them, are there from the start and
-      // need no mark
-      let scopes = case list.all(params, is_name_or_rest_name) {
-        True -> p2.scopes
-        False ->
-          list.fold(params, p2.scopes, class_scopes.mark_pattern_assigned)
-      }
-      #(Parser(..p2, scopes:), params)
+      #(p2, params)
     }
-  }
-}
-
-fn is_name_or_rest_name(param: ast.Pattern) -> Bool {
-  case param {
-    ast.IdentifierPattern(..)
-    | ast.RestElement(argument: ast.IdentifierPattern(..)) -> True
-    _ -> False
   }
 }
 
@@ -2800,6 +2785,12 @@ fn parse_formal_parameter_list(
     DotDotDot -> {
       let p2 = advance(mark_non_simple_params(p, acc))
       let #(p3, inner_pat) = parse_binding_pattern(p2, AsParam)
+      let p3 = case inner_pat, has(p, has_non_simple_param) {
+        // names alone, and a rest name after them, are there from the start
+        ast.IdentifierPattern(..), False -> p3
+        _, True -> params_given(p3, [inner_pat])
+        _, False -> params_given(p3, [inner_pat, ..acc])
+      }
       case peek(p3) {
         Equal -> fail(RestDefaultInitializer(pos_of(p3)))
         Comma -> fail(RestMustBeLast(pos_of(p3)))
@@ -2830,18 +2821,46 @@ fn parse_formal_parameter(
   before: List(ast.Pattern),
 ) -> #(Parser, ast.Pattern) {
   let p = case peek(p) {
-    LeftBracket | LeftBrace -> mark_non_simple_params(p, before)
+    LeftBracket | LeftBrace ->
+      first_given(mark_non_simple_params(p, before), before, since: p)
     _ -> p
   }
   let #(p2, param) = parse_binding_pattern(p, AsParam)
-  case peek(p2) {
+  let #(p2, param) = case peek(p2) {
     Equal ->
-      parse_pattern_default(
-        mark_non_simple_params(p2, [param, ..before]),
-        param,
-      )
+      mark_non_simple_params(p2, [param, ..before])
+      |> first_given(before, since: p2)
+      |> parse_pattern_default(param)
     _ -> #(p2, param)
   }
+  case has(p2, has_non_simple_param) {
+    True -> #(params_given(p2, [param]), param)
+    False -> #(p2, param)
+  }
+}
+
+// the parameters before the first that makes the list one that isn't simple
+fn first_given(
+  p: Parser,
+  before: List(ast.Pattern),
+  since since: Parser,
+) -> Parser {
+  case has(since, has_non_simple_param) {
+    True -> p
+    False -> params_given(p, before)
+  }
+}
+
+// what comes after these in a list that isn't simple runs once they have their
+// values
+fn params_given(p: Parser, params: List(ast.Pattern)) -> Parser {
+  let scopes =
+    list.fold(params, p.scopes, class_scopes.mark_pattern_assigned)
+    |> scope_builder.declaration_done(list.flat_map(
+      params,
+      ast.pattern_bound_names,
+    ))
+  Parser(..p, scopes:)
 }
 
 fn simple_binding_name(p: Parser) -> Option(String) {

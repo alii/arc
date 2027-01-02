@@ -55,15 +55,19 @@ pub fn mark_pattern_assigned(
   list.fold(ast.pattern_bound_names(pattern), scopes, scope_builder.assign_ref)
 }
 
-// must agree with emit.compile_function_body
+// must agree with emit.emit_parameter_bindings
 pub fn declare_param_shims(
   scopes: scope_builder.ScopeBuilder,
   params: List(ast.Pattern),
 ) -> scope_builder.ScopeBuilder {
   let #(fixed, _rest) = ast_util.split_trailing_rest(params)
-  case ast_util.all_simple_params(fixed) {
+  case ast_util.all_names(params) {
     True -> scopes
-    False -> scope_builder.insert_param_shims(scopes, list.length(fixed))
+    False ->
+      scope_builder.insert_param_shims(
+        scopes,
+        list.map(fixed, ast_util.param_name),
+      )
   }
 }
 
