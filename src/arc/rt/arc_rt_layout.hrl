@@ -460,6 +460,9 @@
 
 -define(BOUNDFN_TAG, bound_fn).
 -define(BOUNDFN_BIRTH, 7).
+-define(IS_FUNCTION_KIND(Kind),
+        (element(1, Kind) =:= ?BYTECODEFN_TAG orelse element(1, Kind) =:= ?NATIVEFN_TAG orelse
+         element(1, Kind) =:= ?COMPILEDFN_TAG orelse element(1, Kind) =:= ?BOUNDFN_TAG)).
 
 -define(ARRAYOBJ_TAG, array_obj).
 -define(ARRAYOBJ_LENGTH, 2).
@@ -691,6 +694,9 @@
 -define(PLAIN_FLAGS, 7).
 -define(IS_PLAIN_META(Meta), ((Meta) band ?PLAIN_FLAGS =:= ?PLAIN_FLAGS)).
 -define(INDEX_SLOT(Idx), (-1 - (Idx))).
+%% an index takes its place among names, which go by their seqs, by this, and a symbol
+-define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
+-define(AFTER_NAMES(Seq), ((Seq) + (1 bsl 33))).
 %% what a slot tells of the key in it
 -define(IS_NAMED_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 0)).
 -define(IS_PRIVATE_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 1)).

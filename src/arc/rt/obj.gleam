@@ -2392,54 +2392,113 @@ pub fn enumerable_own_keys(
   #(list.reverse(found), st)
 }
 
-// key and value of each, none when a getter gives one
-fn listed_entries(
-  st: Agent,
-  obj: Handle,
-) -> Option(#(List(#(String, JsVal)), Agent)) {
-  use #(cell, st) <- option.then(read_listable(st, obj))
-  let assert SObject(props:, elements:, ..) = cell
-  listed_keys(st, cell)
-  |> list.try_map(fn(pk) {
-    use value <- result.map(case prop_map.get(props, pk), pk {
-      Ok(DataProperty(value:, ..)), _ -> Ok(value)
-      Error(Nil), Index(i) ->
-        elements.get_option(elements, i) |> option.to_result(Nil)
-      Ok(AccessorProperty(..)), _ | Error(Nil), _ -> Error(Nil)
-    })
-    #(key.to_text(pk), value)
-  })
-  |> option.from_result
-  |> option.map(fn(entries) { #(entries, st) })
+// whether what is listed includes the properties that symbols name
+pub type Listed {
+  AllKeys
+  NoSymbols
 }
 
-// §7.3.23 key+value: descriptor read then get, per key, in order
-pub fn enumerable_own_entries(
+// §7.3.23 key+value and the reads of §7.3.25: descriptor read then get, per key, in order
+pub fn enumerable_own_pairs(
   st: Agent,
   obj: Handle,
-) -> #(List(#(String, JsVal)), Agent) {
-  use <- option.lazy_unwrap(listed_entries(st, obj))
+  listed: Listed,
+  without: List(PropertyKey),
+) -> #(List(#(PropertyKey, JsVal)), Agent) {
+  use <- option.lazy_unwrap(pairs_by_getters(
+    st,
+    obj,
+    listed == AllKeys,
+    without,
+  ))
   let #(keys, st) = own_keys(st, obj)
+  let wanted =
+    list.filter(keys, fn(key) {
+      case key {
+        Symbol(..) if listed == NoSymbols -> False
+        _ -> !list.contains(without, key)
+      }
+    })
+  pairs_from(st, obj, wanted, [])
+}
+
+// none for an object that has its own way of listing its properties
+@external(erlang, "arc_rt_getters_ffi", "pairs")
+fn pairs_by_getters(
+  st: Agent,
+  obj: Handle,
+  symbols: Bool,
+  without: List(PropertyKey),
+) -> Option(#(List(#(PropertyKey, JsVal)), Agent))
+
+/// the pairs of these keys behind those found already, the last of which comes first
+pub fn pairs_from(
+  st: Agent,
+  obj: Handle,
+  keys: List(PropertyKey),
+  found: List(#(PropertyKey, JsVal)),
+) -> #(List(#(PropertyKey, JsVal)), Agent) {
   let #(found, st) =
-    list.fold(keys, #([], st), fn(acc, k) {
+    list.fold(keys, #(found, st), fn(acc, key) {
       let #(found, st) = acc
-      case k {
-        Symbol(..) -> acc
-        _ -> {
-          let #(prop, st) = get_own_property(st, obj, k)
-          let enumerable =
-            option.map(prop, types.prop_enumerable) |> option.unwrap(False)
-          case enumerable {
-            False -> #(found, st)
-            True -> {
-              let #(v, st) = get_prop(st, types.mk_object(obj), k)
-              #([#(key.to_text(k), v), ..found], st)
-            }
-          }
-        }
+      case read_enumerable(st, obj, key) {
+        #(Some(v), st) -> #([#(key, v), ..found], st)
+        #(None, st) -> #(found, st)
       }
     })
   #(list.reverse(found), st)
+}
+
+fn read_enumerable(
+  st: Agent,
+  obj: Handle,
+  key: PropertyKey,
+) -> #(Option(JsVal), Agent) {
+  let #(prop, st) = get_own_property(st, obj, key)
+  case option.map(prop, types.prop_enumerable) |> option.unwrap(False) {
+    False -> #(None, st)
+    True -> {
+      let #(v, st) = get_prop(st, types.mk_object(obj), key)
+      #(Some(v), st)
+    }
+  }
+}
+
+/// the enumerable properties of source onto target, for Object.assign
+pub fn assign_all(st: Agent, target: JsVal, source: Handle) -> Agent {
+  let #(keys, st) = assign_by_getters(st, target, source)
+  use st, key <- list.fold(keys, st)
+  case read_enumerable(st, source, key) {
+    #(Some(v), st) -> assign_prop(st, target, key, v)
+    #(None, st) -> st
+  }
+}
+
+// the keys that are left
+@external(erlang, "arc_rt_getters_ffi", "assign")
+fn assign_by_getters(
+  st: Agent,
+  target: JsVal,
+  source: Handle,
+) -> #(List(PropertyKey), Agent)
+
+/// one property of those, which throws where a write is refused
+pub fn assign_prop(
+  st: Agent,
+  target: JsVal,
+  key: PropertyKey,
+  v: JsVal,
+) -> Agent {
+  case set_prop(st, target, key, v) {
+    #(True, st) -> st
+    #(False, st) ->
+      rt_val.throw_type_error(
+        st,
+        "Cannot assign to read only property '"
+          <> key.to_text(key)
+          <> "' of object",
+      )
+  }
 }
 
 // §14.7.5.9 enumerateobjectproperties
@@ -2478,6 +2537,14 @@ pub fn plain_copy_data_props(
   st: Agent,
   target: JsVal,
   source: JsVal,
+) -> PlainCopy
+
+// what was read elsewhere, onto a literal that no code of the program has seen yet
+@external(erlang, "arc_rt_copying_ffi", "add")
+pub fn add_to_literal(
+  st: Agent,
+  target: Handle,
+  pairs: List(#(PropertyKey, JsVal)),
 ) -> PlainCopy
 
 // Object.assign of plain data, unless a setter or a read-only property is in

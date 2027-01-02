@@ -2,7 +2,8 @@
 %% case nothing a program wrote can run along the way. The exports say copy_miss or
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
--export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
+-export([copy/3, add/3, lists_nothing_else/1, assign/3, rest/3, keys/2, values/2, entries/2,
+         rows/2, array_of_rows/2,
          from_entries/2, for_in/2, loop/2, loop_start/2, loop_next/2, listed/3, next_listed/2, items/2, names/2,
          array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2, of_names/2,
          shape_of/2, as_assigned/1, object_of/2, filled_from/3]).
@@ -12,10 +13,12 @@
 -compile({inline, [with_cells/2, shape_of/2, item/3, plain_entry/4, with_cells_copied/4,
                    takes_write/5, as_items/3]}).
 
-%% an index takes its place by this among names, which go by their seqs
--define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
 %% up to this many next to an array's elements are looked at first
 -define(FEW_NAMES, 9).
+%% an object of these has no properties of its own but hidden ones
+-define(HAS_NO_PROPERTIES(Cell),
+        (element(1, Cell) =:= ?SCLOSURE_TAG orelse element(1, Cell) =:= ?SPROMISE_TAG
+         orelse element(1, Cell) =:= ?SGENERATOR_TAG orelse element(1, Cell) =:= ?SBUFFER_TAG)).
 
 %% object spread onto a fresh literal
 copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
@@ -33,6 +36,26 @@ copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
         NewCell -> whole_copied(St, Cells, TId, NewCell)
     end;
 copy(_, _, _) -> copy_miss.
+
+%% Pairs onto an object literal that no code of the program can have seen yet
+add(St, Id, Pairs) ->
+    Cells = element(?AGENT_CELLS, St),
+    Target = arc_rt_arena_ffi:get(Id, Cells),
+    case object_proto(St) =:= bare_proto(Target) andalso object_of(St, Pairs) of
+        {Cell, St1} when ?IS_SHAPED(Cell) -> with_cells_copied(St1, Cells, Id, Cell);
+        {Cell, St1} -> with_cells_copied(with_entries(St1, Pairs), Cells, Id, Cell);
+        _ -> add_each(any_index(Pairs), St, Cells, Id, Target, Pairs)
+    end.
+
+%% the long way makes the shapes that are missing
+add_each(false, St, Cells, Id, Target, Pairs) when ?IS_SHAPED(Target), ?CAN_GROW(Target) ->
+    case shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), Target) of
+        miss -> copy_miss;
+        Cell -> with_cells_copied(St, Cells, Id, Cell)
+    end;
+add_each(false, St, Cells, Id, Target, Pairs) ->
+    copy_each(St, Cells, Id, Target, Target, Pairs);
+add_each(true, _, _, _, _, _) -> copy_miss.
 
 %% the prototype of a plain object with nothing in it yet
 bare_proto({{_, _}, Proto}) -> Proto;
@@ -220,7 +243,17 @@ all_pairs(_, {?SOBJECT_TAG, Kind, _, Props, Elems, _})
             end;
         _ -> sorted_pairs(Props, Numbers)
     end;
+all_pairs(St, {?SOBJECT_TAG, Kind, Proto, Props, Elems, _}) ->
+    case lists_nothing_else(Kind) of
+        true -> all_pairs(St, {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true});
+        false -> miss
+    end;
+all_pairs(_, Cell) when ?HAS_NO_PROPERTIES(Cell) -> [];
 all_pairs(_, _) -> miss.
+
+%% whether all that an object of a kind lists is among its props and elements
+lists_nothing_else({?ARGUMENTSOBJ_TAG, _, _}) -> false;
+lists_nothing_else(Kind) -> arc_rt_elements_ffi:index_kind_is_plain(Kind).
 
 numbers(Numbers) -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers].
 
@@ -249,6 +282,8 @@ plain_entry(Slot, {Text, V, Meta}, Add, Acc) when ?IS_NAMED_SLOT(Slot); ?IS_SYMB
         false -> Acc
     end;
 plain_entry(Slot, _, _, Acc) when ?IS_PRIVATE_SLOT(Slot) -> Acc;
+plain_entry(_, {_, Accessor}, _, Acc)
+  when element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) =:= false -> Acc;
 plain_entry(_, _, _, _) -> miss.
 
 %% a key in its own slot has the slot as its id
@@ -275,9 +310,11 @@ plain_entries([{Slot, [V | Meta]} | Rest], Acc) ->
 plain_entries([{Slot, {Text, V, Meta}} | Rest], Acc)
   when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
     case ?IS_ENUMERABLE(Meta) of
+        true when Slot < 0 ->
+            Turn = ?AFTER_NAMES(?META_SEQ(Meta)),
+            plain_entries(Rest, [{Turn, {{?KEY_SYMBOL, Slot, Text}, V}} | Acc]);
         true ->
-            Tag = if Slot < 0 -> ?KEY_SYMBOL; true -> ?KEY_NAMED end,
-            plain_entries(Rest, [{?META_SEQ(Meta), {{Tag, Slot, Text}, V}} | Acc]);
+            plain_entries(Rest, [{?META_SEQ(Meta), {{?KEY_NAMED, Slot, Text}, V}} | Acc]);
         false -> plain_entries(Rest, Acc)
     end;
 plain_entries([{Slot, {_, V, Meta}} | Rest], Acc) when ?IS_INDEX_SLOT(Slot) ->
@@ -288,6 +325,8 @@ plain_entries([{Slot, {_, V, Meta}} | Rest], Acc) when ?IS_INDEX_SLOT(Slot) ->
         false -> plain_entries(Rest, Acc)
     end;
 plain_entries([{Slot, _} | Rest], Acc) when ?IS_PRIVATE_SLOT(Slot) -> plain_entries(Rest, Acc);
+plain_entries([{_, {_, Accessor}} | Rest], Acc)
+  when element(?ACCESSORPROPERTY_ENUMERABLE, Accessor) =:= false -> plain_entries(Rest, Acc);
 plain_entries([], Acc) -> Acc;
 plain_entries(_, _) -> miss.
 
@@ -583,8 +622,7 @@ items(What, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) ->
         true -> sorted_items(What, Props, Elems);
         false -> miss
     end;
-items(_, Cell) when element(1, Cell) =:= ?SCLOSURE_TAG; element(1, Cell) =:= ?SPROMISE_TAG;
-                    element(1, Cell) =:= ?SGENERATOR_TAG; element(1, Cell) =:= ?SBUFFER_TAG -> [];
+items(_, Cell) when ?HAS_NO_PROPERTIES(Cell) -> [];
 items(_, _) -> miss.
 
 %% the numbers come first, and those among the elements are in order already

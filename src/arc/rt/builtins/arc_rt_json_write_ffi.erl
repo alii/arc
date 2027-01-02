@@ -10,9 +10,6 @@
 -compile({inline, [key_text/1, items_of/3, elems/2, listed/1]}).
 
 -define(GENERAL, 'arc@rt@builtins@json_write').
--define(IS_FUNCTION_KIND(Kind),
-        (element(1, Kind) =:= ?BYTECODEFN_TAG orelse element(1, Kind) =:= ?NATIVEFN_TAG orelse
-         element(1, Kind) =:= ?COMPILEDFN_TAG orelse element(1, Kind) =:= ?BOUNDFN_TAG)).
 -define(IS_LEFT_OUT(V),
         (V =:= undefined orelse (tuple_size(V) =:= 3 andalso element(1, V) =:= ?KEY_SYMBOL))).
 %% an object, or what goes to special/7
