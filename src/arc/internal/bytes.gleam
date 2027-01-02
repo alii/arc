@@ -7,6 +7,10 @@ pub fn byte_at(bytes: BitArray, pos: Int) -> Int
 @external(erlang, "arc_bytes_ffi", "ascii_at")
 pub fn ascii_at(bytes: BitArray, pos: Int) -> Option(String)
 
+/// the same text without what is around it in a longer one
+@external(erlang, "arc_bytes_ffi", "unshared")
+pub fn unshared(text: String) -> String
+
 // bytes is a BitArray or a String; offsets are clamped char boundaries
 @external(erlang, "arc_bytes_ffi", "unsafe_slice")
 pub fn unsafe_slice(bytes: bytes, start: Int, len: Int) -> String

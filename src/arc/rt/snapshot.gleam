@@ -5,9 +5,9 @@ import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type RealmShared, type ShapeDesc, type TemplateSite, type UnitOrigin, Agent,
-  BodyWaits, BytecodeFn, CompiledFn, FulfilledJob, GeneratorObj, HostJob,
-  NativeFn, NotCompiled, RegExpConstructor, RegExpN, RegExpObj, RejectedJob,
+  type RealmShared, type ShapeDesc, type UnitOrigin, Agent, BodyWaits,
+  BytecodeFn, CompiledFn, FulfilledJob, GeneratorObj, HostJob, NativeFn,
+  NotCompiled, RegExpConstructor, RegExpN, RegExpObj, RejectedJob,
   ResolveThenableJob, ResumeCompiled, SArguments, SArray, SAsyncContext,
   SAsyncGen, SBox, SClosure, SDisposeCapability, SGather, SGenerator, SObject,
   SShapedObject, Store, handle_at,

@@ -557,6 +557,7 @@ fn refs_args_expr(e: ast.Expression) -> Bool {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.ThisExpression(..)
     | ast.SuperExpression(..)
@@ -741,6 +742,7 @@ fn needs_args_object_expr(e: ast.Expression) -> Bool {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.ThisExpression(..)
     | ast.SuperExpression(..)
@@ -992,6 +994,7 @@ fn refs_frame_expr(e: ast.Expression, count_this count_this: Bool) -> Bool {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.RegExpLiteral(..)
     | ast.IntrinsicTemplateObject(..) -> False

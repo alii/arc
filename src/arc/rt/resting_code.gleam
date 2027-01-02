@@ -124,7 +124,7 @@ fn with_template(
   template: FuncTemplate,
   env_from: fn(EnvTuple) -> EnvTuple,
 ) -> Agent {
-  use cell <- rt_store.cell_update(st, function)
+  use cell <- rt_store.code_update(st, function)
   case cell {
     SObject(kind: BytecodeFn(env:, ..) as kind, ..) ->
       SObject(..cell, kind: BytecodeFn(..kind, template:, env: env_from(env)))

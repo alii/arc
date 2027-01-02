@@ -13,6 +13,7 @@ import arc/compiler/scope.{
   FnNameBinding, Function, LetBinding, Module, ParamBinding, Script, VarBinding,
   With, is_function_kind, param_shim, root_scope_id, with_object_name,
 }
+import arc/internal/quick_dict
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -554,7 +555,7 @@ fn bind(
   origin: Origin,
 ) -> RawScope {
   let bindings = scope.bindings
-  case dict.get(bindings, name) {
+  case quick_dict.get(bindings, name) {
     Error(Nil) -> {
       let declaration = declaration(scope.id, dict.size(bindings))
       let binding = RawBinding(kind:, declaration:, origin:, ready: None)
@@ -584,7 +585,7 @@ pub fn declare_lexical(
 ) -> Result(ScopeBuilder, Nil) {
   let id = name_id.of(name)
   let here = sb.here
-  case dict.get(here.bindings, id) {
+  case quick_dict.get(here.bindings, id) {
     Ok(RawBinding(kind: VarBinding, origin: Synthetic, ..))
       if name == "arguments"
     -> Ok(sb)
@@ -687,7 +688,7 @@ fn is_block_var(sb: ScopeBuilder, name: NameId) -> Bool {
         Some(then) -> then.count
         None -> 0
       }
-      dict.get(now.latest, name)
+      quick_dict.get(now.latest, name)
       |> result.map(fn(latest) { latest > when_opened })
       |> result.unwrap(False)
     }
@@ -696,7 +697,7 @@ fn is_block_var(sb: ScopeBuilder, name: NameId) -> Bool {
 }
 
 fn var_conflicts_lexical(sb: ScopeBuilder, name: NameId) -> Bool {
-  case dict.get(sb.here.bindings, name) {
+  case quick_dict.get(sb.here.bindings, name) {
     Ok(RawBinding(kind: LetBinding, ..))
     | Ok(RawBinding(kind: ConstBinding, ..)) -> True
     // nfe self name excluded, a var of that name is legal
@@ -712,7 +713,7 @@ fn var_conflicts_lexical(sb: ScopeBuilder, name: NameId) -> Bool {
 fn var_conflicts_module_fn(sb: ScopeBuilder, name: NameId) -> Bool {
   case sb.here.kind, sb.around {
     Module, _ ->
-      case dict.get(sb.here.bindings, name) {
+      case quick_dict.get(sb.here.bindings, name) {
         Ok(RawBinding(origin:, ..)) -> origin != ByVar
         Error(Nil) -> False
       }
@@ -758,7 +759,7 @@ pub fn declaration_done(sb: ScopeBuilder, names: List(String)) -> ScopeBuilder {
   let bindings = {
     use bindings, name <- list.fold(names, sb.here.bindings)
     let id = name_id.of(name)
-    case dict.get(bindings, id) {
+    case quick_dict.get(bindings, id) {
       Ok(binding) -> dict.insert(bindings, id, RawBinding(..binding, ready:))
       Error(Nil) -> bindings
     }
@@ -843,7 +844,7 @@ pub fn enter_region(sb: ScopeBuilder) -> ScopeBuilder {
 
 pub fn leave_region(sb: ScopeBuilder) -> ScopeBuilder {
   let unit = sb.unit
-  let assert Ok(region) = dict.get(unit.regions, unit.region)
+  let assert Ok(region) = quick_dict.get(unit.regions, unit.region)
     as "scope_builder.leave_region: no region is open"
   let regions =
     dict.insert(
@@ -857,7 +858,7 @@ pub fn leave_region(sb: ScopeBuilder) -> ScopeBuilder {
 /// leaves a region that turned out to run once and in order
 pub fn drop_region(sb: ScopeBuilder) -> ScopeBuilder {
   let unit = sb.unit
-  let assert Ok(region) = dict.get(unit.regions, unit.region)
+  let assert Ok(region) = quick_dict.get(unit.regions, unit.region)
     as "scope_builder.drop_region: no region is open"
   ScopeBuilder(..sb, unit: Unit(..unit, region: region.outer))
 }
@@ -874,7 +875,7 @@ pub fn settled_stamp(
   case region {
     0 -> stamp
     _ ->
-      case dict.get(regions, region) {
+      case quick_dict.get(regions, region) {
         Ok(Region(outer:, opens:, closes:)) if declared_in < opens ->
           settled_stamp(regions, outer, declared_in, int.max(stamp, closes))
         Ok(_) | Error(Nil) -> stamp
@@ -890,7 +891,7 @@ pub fn may_repeat(
   declared_in: ScopeId,
 ) -> Bool {
   // the regions around this one opened before it
-  case dict.get(regions, region) {
+  case quick_dict.get(regions, region) {
     Ok(Region(opens:, ..)) -> declared_in < opens
     Error(Nil) -> False
   }
@@ -1127,7 +1128,7 @@ pub fn set_children(
     |> list.map(fn(node) { #(node_id(node), node) })
     |> dict.from_list
   use id <- list.map(ordered)
-  let assert Ok(node) = dict.get(by_id, id)
+  let assert Ok(node) = quick_dict.get(by_id, id)
     as "scope_builder.set_children: not a child of the current scope"
   node
 }
@@ -1250,7 +1251,7 @@ pub fn leave_for_later(
 // questions the parser asks
 
 pub fn raw_binding_kind(scope: RawScope, name: NameId) -> Option(BindingKind) {
-  case dict.get(scope.bindings, name) {
+  case quick_dict.get(scope.bindings, name) {
     Ok(rb) -> Some(rb.kind)
     Error(Nil) -> None
   }
@@ -1258,7 +1259,7 @@ pub fn raw_binding_kind(scope: RawScope, name: NameId) -> Option(BindingKind) {
 
 /// whether the root declares the name, once the parse is over
 pub fn root_has(sb: ScopeBuilder, name: String) -> Bool {
-  dict.has_key(sb.here.bindings, name_id.of(name))
+  quick_dict.has_key(sb.here.bindings, name_id.of(name))
 }
 
 pub fn nearest_catch_params(sb: ScopeBuilder) -> List(String) {

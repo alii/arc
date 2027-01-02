@@ -134,7 +134,7 @@ instance_of(_, _, _) -> miss.
 
 %% whether what has Proto and Keys gets @@hasInstance from Function.prototype, FP
 ordinary_has_instance(_, _, _, _, 0) -> false;
-ordinary_has_instance(_, _, Keys, _, _) when is_map_key(?KEY_ID(?SYMBOL_HAS_INSTANCE), Keys) ->
+ordinary_has_instance(_, _, Keys, _, _) when ?IN_MAP(?KEY_ID(?SYMBOL_HAS_INSTANCE), Keys) ->
     false;
 ordinary_has_instance(_, ?NONE, _, _, _) -> true;
 ordinary_has_instance(_, {?SOME, FP}, _, FP, _) -> true;

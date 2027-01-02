@@ -7,7 +7,7 @@
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
          resume_asyncgen/4, take_from_generator/8, resume_turns/1,
          redrafted/2, ran/2, completed/3, collected/18, park/19, edges/2,
-         moves/1]).
+         moves/1, waiting_code/1]).
 
 -include("arc_interp_thread.hrl").
 
@@ -325,21 +325,48 @@ draft_ran(#frame{func = #func_template{id = Id} = Draft} = F, L, A, ?RS) ->
     case {redrafted(A, Draft), maps:get(Id, Runs, {1, #{}})} of
         {none, {Run, Notes}} when Run < ?DRAFT_RUNS ->
             {none, with_meta(A, Meta#store_meta{draft_runs = Runs#{Id => {Run + 1, Notes}}})};
-        {none, {_, Notes}} ->
-            Opened = opened(Draft),
-            {Hints, A1} = placed(hints(A, Opened, Notes, flushed(F, L, ?RS)), A),
-            {Template, A2} = build(A1, Opened, Draft#func_template.bytecode, false, Hints),
-            Meta1 = (?META(A2))#store_meta{draft_runs = maps:remove(Id, Runs)},
-            Meta2 = case Meta1 of
-                _ when Id =:= 0 -> Meta1;
-                #store_meta{ran_once = #{Id := _} = Once} ->
-                    Meta1#store_meta{ran_once = Once#{Id := Template}};
-                #store_meta{threaded = Threaded} ->
-                    Meta1#store_meta{threaded = Threaded#{Id => Template}}
-            end,
-            {Template, with_meta(A2, Meta2)};
+        {none, {_, #{waiting := {Template, AtRest}} = Notes}} ->
+            case lists:all(fun(P) -> arc_rt_store_ffi:is_watched(P, A) end, AtRest) of
+                true ->
+                    A1 = finished(Template, A),
+                    {redrafted(A1, Draft), A1};
+                false ->
+                    Waited = (maps:remove(waiting, Notes))#{waited => true},
+                    rebuilt(Draft, Waited, flushed(F, L, ?RS), A)
+            end;
+        {none, {_, Notes}} -> rebuilt(Draft, Notes, flushed(F, L, ?RS), A);
         {Template, _} -> {Template, A}
     end.
+
+%% code that takes an object to keep what it has waits for a few runs more, to see
+%% whether that gets written to
+rebuilt(#func_template{id = Id} = Draft, Notes, L, A) ->
+    Opened = opened(Draft),
+    Hints = hints(A, Opened, Notes, L),
+    {Placed, A1} = placed(Hints, A),
+    {Template, A2} = build(A1, Opened, Draft#func_template.bytecode, false, Placed),
+    case [P || {_, {at_rest, P, _}} <- Hints] of
+        [] -> {Template, finished(Template, A2)};
+        AtRest ->
+            #store_meta{draft_runs = Runs} = Meta = ?META(A2),
+            Runs1 = Runs#{Id => {?NOTED_RUNS, Notes#{waiting => {Template, lists:usort(AtRest)}}}},
+            {none, with_meta(A2, Meta#store_meta{draft_runs = Runs1})}
+    end.
+
+%% what is built already of those that Runs has as drafts
+waiting_code(Runs) ->
+    maps:from_list([{Id, Template} || {Id, {_, #{waiting := {Template, _}}}} <- maps:to_list(Runs)]).
+
+finished(#func_template{id = Id} = Template, A) ->
+    #store_meta{draft_runs = Runs} = Meta = ?META(A),
+    Meta1 = Meta#store_meta{draft_runs = maps:remove(Id, Runs)},
+    with_meta(A, case Meta1 of
+        _ when Id =:= 0 -> Meta1;
+        #store_meta{ran_once = #{Id := _} = Once} ->
+            Meta1#store_meta{ran_once = Once#{Id := Template}};
+        #store_meta{threaded = Threaded} ->
+            Meta1#store_meta{threaded = Threaded#{Id => Template}}
+    end).
 
 with_meta(#agent{store = Store} = A, Meta) -> A#agent{store = Store#store{meta = Meta}}.
 
@@ -438,21 +465,40 @@ field_use(Op) ->
 
 %% by pc, the shape each such op would have met, as far as L tells. One it does
 %% not tell takes what another found for the same key
-hints(A, #func_template{bytecode = Ops}, Notes, L) ->
+hints(A, #func_template{id = Id, bytecode = Ops} = Template, Notes, L) ->
     Learning = learning(tuple_to_list(Ops), 1),
+    %% that many functions have the id 0
+    CanWait = Id =/= 0 andalso not ?IN_MAP(waited, Notes),
+    {_, Captured} = ?CALLS:laid_out(Template),
     Met = [begin
                Recv = receiver(From, Pc, Ops, A, L),
                Own = case Notes of
                    #{Pc := Note} when is_tuple(Note) -> Note;
-                   _ -> known(A, Op, Recv, K, met(A, Recv, K))
+                   _ ->
+                       case known(A, Op, Recv, K, met(A, Recv, K)) of
+                           none when element(1, Op) =:= get_field, Recv =/= miss;
+                                     element(1, Op) =:= get_local_field;
+                                     element(1, Op) =:= bin_op_local_field ->
+                               case from_outside(From, Pc, Ops, Captured) of
+                                   true -> at_rest(A, Recv, K, CanWait);
+                                   false -> none
+                               end;
+                           Hint0 -> Hint0
+                       end
                end,
                {Pc, Op, K, Own, Recv}
            end || {Pc, Op} <- Learning, {From, {?KEY_NAMED, _, _} = K} <- [field_use(Op)]],
+    Written = [Recv || {_, Op, _, _, Recv} <- Met, writes_field(element(1, Op))],
     ByKey = maps:from_list([{K, Hint} || {_, _, K, {Seen, At} = Hint, _} <- Met, Seen =/= adds, At >= 0]),
     [{Pc, Hint} || {Pc, Op, K, Own, Recv} <- Met,
                    Hint <- [case Own of
-                                none when Recv =:= miss, not is_map_key(K, ByKey) -> guessed(A, Op, K);
+                                none when Recv =:= miss, not ?IN_MAP(K, ByKey) -> guessed(A, Op, K);
                                 none -> maps:get(K, ByKey, none);
+                                {at_rest, P, _} ->
+                                    case lists:member(P, Written) of
+                                        true -> none;
+                                        false -> Own
+                                    end;
                                 _ -> own_method(A, Op, Own, Recv)
                             end],
                    Hint =/= none]
@@ -523,6 +569,10 @@ placed_one({callee, Fn, Facts}, A) when ?IS_HANDLE(Fn) ->
         {builtin, Token} -> {{builtin, Place, Id, Token}, A1};
         _ -> {{known, Place, Id}, A1}
     end;
+placed_one({at_rest, P, V}, A) -> placed_one({this, P, {own, V}}, A);
+placed_one({this, P, {own, V}}, A) ->
+    {Place, Id, A1} = remembered(arc_rt_store_ffi:watched(P, A), {P, own}, [P], none, {}),
+    {{this, P, {V, Place, Id}}, A1};
 placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
                                  Facts),
@@ -676,6 +726,23 @@ receiver(below, _, _, _, _) -> miss;
 receiver(top, Pc, Ops, A, L) -> pushed(Pc - 1, Ops, A, L, 4);
 receiver(I, _, _, _, L) -> element(I, L).
 
+%% whether that is global, captured, or a property of something that is. What a function
+%% gets or makes may be another object in each call. For a receiver that receiver/5 found,
+%% which doesn't look far back
+from_outside(top, 1, _, _) -> false;
+from_outside(top, Pc, Ops, Captured) ->
+    case element(Pc - 1, Ops) of
+        {Get, _} when Get =:= get_field; Get =:= get_field_keep ->
+            from_outside(top, Pc - 1, Ops, Captured);
+        {Get, I, _} when Get =:= get_local_field; Get =:= get_local_field_keep -> I =< Captured;
+        {Get, I} when Get =:= get_local; Get =:= get_boxed; Get =:= get_boxed_once ->
+            I =< Captured;
+        {Get, _} -> Get =:= get_global orelse Get =:= get_env orelse Get =:= get_env_boxed
+                        orelse Get =:= get_env_boxed_once;
+        _ -> false
+    end;
+from_outside(I, _, _, Captured) -> I =< Captured.
+
 %% what the op at Pc would push now, or miss
 pushed(Pc, _, _, _, Back) when Pc =:= 0; Back =:= 0 -> miss;
 pushed(Pc, Ops, A, L, Back) ->
@@ -760,6 +827,24 @@ known(A, Op, Recv, K, none) when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
     end;
 known(_, _, _, _, Hint) -> Hint.
 
+%% code can outlive what it was made from, so a long text stays out of it
+-define(IS_SMALL(V), (is_number(V) orelse is_atom(V) orelse is_binary(V) andalso byte_size(V) =< 64)).
+
+%% for a read from an object without a shape, such as an enum or a class with constants,
+%% {this, the object, {own, what it has for K}} if nothing wrote to it since it's watched,
+%% or {at_rest, the object, what it has} if it isn't watched and the code can wait
+at_rest(A, Recv, K, CanWait) when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
+    case unshaped(A, Recv, K) =:= own andalso held(arc_interp_ffi:cell_of(A, Recv), K) of
+        {found, V} when ?IS_SMALL(V) ->
+            case arc_rt_store_ffi:is_watched(Recv, A) of
+                true -> {this, Recv, {own, V}};
+                false when CanWait -> {at_rest, Recv, V};
+                false -> none
+            end;
+        _ -> none
+    end;
+at_rest(_, _, _, _) -> none.
+
 %% the same for a receiver that nothing tells of yet, where only an array or only a
 %% string has such a method
 guessed(A, Op, K) ->
@@ -778,6 +863,10 @@ guessed(A, Op, K) ->
 
 is_method_use(Name) ->
     calls_field(Name) orelse Name =:= get_local_field_keep orelse Name =:= get_field_keep.
+
+writes_field(Name) ->
+    Name =:= put_field orelse Name =:= put_field_pop orelse Name =:= put_local_local_field
+    orelse Name =:= put_local_const_field.
 
 calls_field(Name) ->
     Name =:= get_local_field_call orelse Name =:= get_field_call orelse Name =:= get_field_call1.
@@ -800,7 +889,7 @@ unshaped(A, V, K) ->
         {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := _}, _, _}
           when ?IS_PLAIN_KIND(Kind); ?IS_LISTED_KIND(Kind) -> own;
         {?SOBJECT_TAG, Kind, Proto, Props, _, _}
-          when is_tuple(Kind), not is_map_key(?KEY_ID(K), Props) ->
+          when is_tuple(Kind), not ?IN_MAP(?KEY_ID(K), Props) ->
             case arc_rt_obj_ffi:named_plain(Kind, K) of
                 true -> {element(1, Kind), Proto};
                 false -> none
@@ -903,10 +992,10 @@ first_fields(_, _) -> none.
 
 fields(Ops, Pc, I, Seen) when map_size(Seen) =< 16 ->
     case element(Pc, Ops) of
-        {put_local_local_field, I, J, {?KEY_NAMED, Id, _} = K} when not is_map_key(Id, Seen) ->
+        {put_local_local_field, I, J, {?KEY_NAMED, Id, _} = K} when not ?IN_MAP(Id, Seen) ->
             [{K, J, true} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
         {Tag, I, V, {?KEY_NAMED, Id, _} = K}
-          when not is_map_key(Id, Seen),
+          when not ?IN_MAP(Id, Seen),
                (Tag =:= put_local_const_field orelse Tag =:= define_local_const_field) ->
             [{K, {V}, Tag =:= put_local_const_field} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
         _ -> []
@@ -917,8 +1006,8 @@ fields(_, _, _, _) -> [].
 %% among them
 fields_shape({Pc, _, Fields} = Run, #cx{pcs = Pcs, shapes = Shapes} = X) ->
     Past = Pc + length(Fields),
-    case is_map_key(Past, Pcs)
-         andalso not lists:any(fun(P) -> is_map_key(P, Pcs) end, lists:seq(Pc + 1, Past - 1))
+    case ?IN_MAP(Past, Pcs)
+         andalso not lists:any(fun(P) -> ?IN_MAP(P, Pcs) end, lists:seq(Pc + 1, Past - 1))
          andalso shape_after(Fields, Shapes, ?RECEIVER_HELD) of
         {_, _} = Shape -> X#cx{fields = {Run, Shape}};
         _ -> X
@@ -1110,7 +1199,7 @@ shared({new_object_with, Ks, _}, Keys) -> lists:foldl(fun share/2, Keys, Ks);
 shared({new_object_shaped, Ks, _}, Keys) -> lists:foldl(fun share/2, Keys, Ks);
 shared(_, Keys) -> Keys.
 
-share({?KEY_NAMED, Id, _} = K, Keys) when not ?ID_IS_EXACT(Id), not is_map_key(Id, Keys) ->
+share({?KEY_NAMED, Id, _} = K, Keys) when not ?ID_IS_EXACT(Id), not ?IN_MAP(Id, Keys) ->
     Keys#{Id => K};
 share(_, Keys) -> Keys.
 
@@ -1355,7 +1444,7 @@ at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape}} = X) ->
     ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _, true} <- Fields], Sources, Shape,
                         op(element(Pc, Ops), Pc, e, X), from(Pc + length(Fields), e, X));
 at(Pc, c, #cx{fields = {{Pc, _, _}, _}} = X) -> spill(at(Pc, e, X));
-at(Pc, S, #cx{ops = Ops, runs = Runs} = X) when is_map_key(Pc, Runs) ->
+at(Pc, S, #cx{ops = Ops, runs = Runs} = X) when ?IN_MAP(Pc, Runs) ->
     waiting(map_get(Pc, Runs), element(Pc, Ops), Pc, S, X);
 at(Pc, S, #cx{ops = Ops} = X) -> op(element(Pc, Ops), Pc, S, X).
 
@@ -1595,7 +1684,7 @@ op({bin_op_local_local, Op, I, J}, Pc, S, X) ->
     ?ARITH:binop(Op, local_local, {place(I, X), place(J, X)}, S, ?ON(c), Pc);
 op({bin_op_local_const, add, I, V}, Pc, e, #cx{ops = Ops, runs = Runs} = X)
   when is_binary(V), Pc < tuple_size(Ops), element(1, element(Pc + 1, Ops)) =:= put_local,
-       not is_map(Runs) orelse not is_map_key(Pc + 1, Runs) ->
+       not is_map(Runs) orelse not ?IN_MAP(Pc + 1, Runs) ->
     {put_local, D} = element(Pc + 1, Ops),
     ?ARITH:append(place(I, X), V, place(D, X), from(Pc + 2, e, X), Pc);
 op({bin_op_local_const, Op, I, V}, Pc, S, X) ->
@@ -2037,11 +2126,11 @@ taking(to_string_val, Pc, X) ->
 taking(type_of, Pc, #cx{ops = Ops, pcs = Pcs} = X) ->
     case element(Pc + 1, Ops) of
         {cmp_const_jump, Name, Op, Yes, No}
-          when is_binary(Name), not is_map_key(Pc + 1, Pcs),
+          when is_binary(Name), not ?IN_MAP(Pc + 1, Pcs),
                (Op =:= strict_eq orelse Op =:= loose_eq) ->
             ?ARITH:of_type(Name, from(Yes, e, X), from(No, e, X), Pc);
         {cmp_const_jump, Name, Op, Yes, No}
-          when is_binary(Name), not is_map_key(Pc + 1, Pcs),
+          when is_binary(Name), not ?IN_MAP(Pc + 1, Pcs),
                (Op =:= strict_not_eq orelse Op =:= loose_not_eq) ->
             ?ARITH:of_type(Name, from(No, e, X), from(Yes, e, X), Pc);
         _ ->
@@ -2141,7 +2230,7 @@ taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
     {More, Done} = after_next(Pc, X),
     Site = step_site(More, ?ITER:takes_step(More, Done, Pc), Done, Pc, X),
     case {element(Pc + 1, Ops), element(Pc + 2, Ops)} of
-        {{jump_if_true, _}, {unpack_array, _, _}} when not is_map_key(Pc + 1, X#cx.pcs) ->
+        {{jump_if_true, _}, {unpack_array, _, _}} when not ?IN_MAP(Pc + 1, X#cx.pcs) ->
             next_to_unpack(Site, Done);
         _ -> next(Site, Done)
     end;
@@ -2222,8 +2311,8 @@ taking(private_in_dyn = Op, Pc, X) ->
     N = ?ON(c),
     fun({?KEY_PRIVATE, Id, _} = T, [Obj | St1], ?ENV) ->
         case ?IS_HANDLE(Obj) andalso arena_get(Obj, ?CELLS(A)) of
-            Cell when ?IS_SHAPED(Cell) -> ?GO(N, is_map_key(Id, ?OFFSETS(Cell)), St1);
-            {?SOBJECT_TAG, _, _, Props, _, _} -> ?GO(N, is_map_key(Id, Props), St1);
+            Cell when ?IS_SHAPED(Cell) -> ?GO(N, ?IN_MAP(Id, ?OFFSETS(Cell)), St1);
+            {?SOBJECT_TAG, _, _, Props, _, _} -> ?GO(N, ?IN_MAP(Id, Props), St1);
             {?STYPEDARRAY_TAG, _, _, _, _, _} -> ?GO(N, false, St1);
             _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
         end
@@ -2259,7 +2348,7 @@ installed(Op, K, Fn, Obj, #agent{cells = Cells, prop_seq = Seq} = A)
     end,
     case Found of
         {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true}
-          when not is_map_key(?KEY_ID(K), Props) ->
+          when not ?IN_MAP(?KEY_ID(K), Props) ->
             case arena_get(Fn, Cells) of
                 #s_closure{template = #func_template{name = {?SOME, _}}} = Method ->
                     Props1 = Props#{?KEY_ID(K) => installing(Op, K, Fn, Seq)},
@@ -2344,9 +2433,9 @@ on_nullish(Yes, No) when ?IS_OP(Yes), ?IS_OP(No) ->
 %% which the next op nearly always branches on. These take just the value
 after_next(Pc, #cx{ops = Ops, pcs = Pcs} = X) ->
     case element(Pc + 1, Ops) of
-        {jump_if_true, To} when not is_map_key(Pc + 1, Pcs) ->
+        {jump_if_true, To} when not ?IN_MAP(Pc + 1, Pcs) ->
             {from(Pc + 2, c, X), from(To, c, X)};
-        {jump_if_false, To} when not is_map_key(Pc + 1, Pcs) ->
+        {jump_if_false, To} when not ?IN_MAP(Pc + 1, Pcs) ->
             {from(To, c, X), from(Pc + 2, c, X)};
         %% a head, so that holding it twice holds no code twice
         _ ->

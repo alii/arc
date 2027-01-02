@@ -8,8 +8,8 @@
 %% a builtin that is {builtin, token}
 %% The first place is no site's. It holds
 %%   the next number
-%%   places by what was looked up: a function, {prototype, key}, {function, new}, or
-%%     {class made for, {super, function}}
+%%   places by what was looked up: a function, {prototype, key}, {function, new},
+%%     {class made for, {super, function}}, or {object, own} for all that an object has
 %%   places by function
 %%   by prototype, what was looked up through it, and the shape it had before
 %%   the free places
@@ -131,7 +131,7 @@ unfilled([Callee | Rest], Place, Places) ->
     [Bare | unfilled(Rest, Place + 1, Places)];
 unfilled([], _, _) -> [].
 
-is_listed(P, Callees) -> is_map_key(P, element(4, element(1, Callees))).
+is_listed(P, Callees) -> ?IN_MAP(P, element(4, element(1, Callees))).
 
 %% P has become ?WATCHEDOBJ, and was of the shape Was or none
 watch(P, Was, Callees) ->
