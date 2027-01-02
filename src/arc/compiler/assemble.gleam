@@ -342,7 +342,7 @@ fn may_allocate(op: IrOp) -> Bool {
     | IrUnpackArray(..)
     | IrIterateView(..)
     | IrSpread(..)
-    | IrPushTry(..)
+    | IrPushTry(_, opcode.IterCloseGuard)
     | IrAsyncLoopTake(..)
     | IrGosub(_)
     | IrGetField(_)
@@ -358,7 +358,10 @@ fn may_allocate(op: IrOp) -> Bool {
     | IrJumpIfLocal(..)
     | IrIncLocalCmpConstJump(..)
     | IrIncLocalCmpLocalJump(..) -> False
-    IrAsyncYieldStarResume(_)
+    // for the error that it catches
+    IrPushTry(_, opcode.CatchOnly)
+    | IrPushTry(_, opcode.Finally(_))
+    | IrAsyncYieldStarResume(_)
     | IrWithGetVar(..)
     | IrWithGetVarThis(..)
     | IrWithPutVar(..)

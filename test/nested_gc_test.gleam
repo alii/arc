@@ -267,3 +267,30 @@ pub fn async_functions_that_call_each_other_dont_each_collect_test() {
   let many = cost(4000)
   assert many < 30 * few
 }
+
+// loops in which nothing but a step of the iterator, or an error that's caught, makes
+// anything
+pub fn a_loop_with_no_expression_that_makes_anything_frees_its_garbage_test() {
+  use body <- list.each([
+    "for (const m of 'a'.repeat(n).matchAll(/a/g));",
+    "for (const m of 'ab'.repeat(n).matchAll(/(a)(b)/g)) m[1];",
+    "for (const e of new Array(n).fill(1).entries());",
+    "for (const e of new Uint8Array(n).entries());", "for (const e of numbers);",
+    "for (const e of numbers.entries());",
+    "for (const e of new Set(numbers.keys()).entries());",
+    "for (const e of numbers.entries().filter(x => x));",
+    "for (const e of numbers.entries().drop(1));",
+    "for (let i = 0; i < n; i++) try { null.x } catch {}",
+    "for (let i = 0; i < n; i++) try { null.x } catch (e) { e.message }",
+    "for (let i = 0; i < n; i++) try { missing } catch {}",
+    "for (let i = 0; i < n; i++) try { n() } catch {}",
+    "for (let i = 0; i < n; i++) try { try { null.x } finally { i } } catch {}",
+    "for (let i = 0; i < n; i++) { try { null.x } catch { continue } }",
+    "for (const x of numbers.keys()) try { null.x } catch {}",
+  ])
+  let source = "function run(n) {
+      const numbers = new Map();
+      for (let i = 0; i < n; i++) numbers.set(i, 1);
+      " <> body <> "; return 1; }"
+  assert #(body, grown(source) < bound) == #(body, True)
+}

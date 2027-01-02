@@ -2335,6 +2335,12 @@ after_next(Pc, #cx{ops = Ops, pcs = Pcs} = X) ->
             {?FN -> ?GO(N, false, [T | St]) end, ?FN -> ?GO(N, true, [T | St]) end}
     end.
 
+%% goes on with what a step of an iterator may have made, which nothing else in the
+%% loop has to be collected for
+-define(MADE_BY_STEP(Made, Rest, Agent),
+        ?GO(?NEXT, Made, Rest,
+            made_room([Made | Rest], F, L, Agent, ?FAR, C, ?RS, ?PC1 - 1))).
+
 iterator_next(undefined, St, ?ENV, _, Done) -> ?GO(Done, undefined, [undefined | St]);
 iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:array_iter_next(A, Record) of
@@ -2342,7 +2348,7 @@ iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
         {iter_step, true, V, Record1} -> ?GO(Done, V, [Record1 | St]);
         {iter_pair, Key, V, Record1} ->
             {Pair, A1} = arc_rt_store_ffi:new_array(A, [Key, V]),
-            ?GO(?NEXT, Pair, [Record1 | St], A1);
+            ?MADE_BY_STEP(Pair, [Record1 | St], A1);
         iter_miss ->
             via(iterator_next, [Record | St], ?ENV, on_done(?NEXT, Done), ?PC1 - 1, c)
     end;
@@ -2381,11 +2387,11 @@ is_helper(_, _) -> false.
 
 step_any(Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:iter_step(A, Record) of
-        {advanced, false, V, A1} -> ?GO(?NEXT, V, [Record | St], A1);
+        {advanced, false, V, A1} -> ?MADE_BY_STEP(V, [Record | St], A1);
         {advanced, true, V, A1} -> ?GO(Done, V, [undefined | St], A1);
         {pair_advanced, Key, V, A1} ->
             {Pair, A2} = arc_rt_store_ffi:new_array(A1, [Key, V]),
-            ?GO(?NEXT, Pair, [Record | St], A2);
+            ?MADE_BY_STEP(Pair, [Record | St], A2);
         Plan -> next_by(Plan, Record, St, ?ENV, Site, Done)
     end.
 
@@ -2393,7 +2399,7 @@ next_by(Plan, Record, St, ?ENV, Site, Done) ->
     State = state(?PC1 - 1, [Record | St], F, L, A),
     case 'arc@interp@interpreter':iterator_next_general(State, Record, St, Plan) of
         {ok, #state{agent = A1, stack = [false, V | St1]}} ->
-            ?GO(?NEXT, V, St1, made_room([V | St1], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+            ?MADE_BY_STEP(V, St1, A1);
         {ok, #state{agent = A1, stack = [true, V | St1]}} -> ?GO(Done, V, St1, A1);
         Exit -> stepped(Exit, ?KEPT, none, ?PC1 - 1, c)
     end.
