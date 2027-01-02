@@ -1,4 +1,6 @@
 import arc/bytecode/opcode.{type Op}
+import arc/bytecode/packed_ops
+import arc/bytecode/symbol
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/types.{type JsVal}
@@ -15,7 +17,7 @@ pub fn disassemble(template: FuncTemplate) -> String {
 }
 
 fn render(template: FuncTemplate, label: String, path: String) -> List(String) {
-  let ops = tuple_array.to_list(template.bytecode)
+  let ops = packed_ops.to_list(template.bytecode)
   let width = pc_width(list.length(ops))
 
   let #(_, code) =
@@ -101,7 +103,15 @@ fn line_marker(width: Int, line: Int) -> String {
 
 fn format_op(pc: Int, width: Int, op: Op, template: FuncTemplate) -> String {
   let addr = string.pad_start(int.to_string(pc), width, " ")
-  let text = string.inspect(op)
+  let text = case op {
+    opcode.GroupLocals(from:, groups:) ->
+      "GroupLocals("
+      <> int.to_string(from)
+      <> ", "
+      <> int.to_string(list.length(groups))
+      <> " groups)"
+    _ -> string.inspect(op)
+  }
   case annotate(op, template) {
     None -> "  " <> addr <> "  " <> text
     Some(note) ->
@@ -145,7 +155,7 @@ fn constant_to_string(constant: JsVal) -> String {
     types.KNull -> "null"
     types.KUndef -> "undefined"
     types.KTdz -> "<uninitialized>"
-    types.KSym(id) -> types.symbol_descriptive_string(id)
+    types.KSym(id) -> symbol.descriptive_string(id)
     types.KHandle(_) -> "<object ref>"
   }
 }

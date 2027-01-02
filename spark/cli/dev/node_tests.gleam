@@ -15,7 +15,6 @@ import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/io as console
 import gleam/list
-import gleam/option.{Some}
 import gleam/result
 import gleam/set
 import gleam/string
@@ -63,7 +62,7 @@ type Event {
 type Suite {
   Suite(
     folder: String,
-    compiled: fn() -> spark.Compiled(Nil),
+    prepared: fn() -> spark.Prepared(Nil),
     program: fn(String) -> Program,
   )
 }
@@ -141,9 +140,9 @@ fn is_test(file: String) -> Bool {
 fn suite(folder: String) -> Suite {
   let assert Ok(platform) = machine.platform()
   let assert Ok(folder) = absolute(folder)
-  let assert Ok(compiled) = spark.compile(program.blank_engine())
+  let prepared = program.prepare(machine.this_machine(platform))
   let root = string.drop_end(folder, string.length("/test"))
-  Suite(folder:, compiled: share(compiled), program: fn(script) {
+  Suite(folder:, prepared: share(prepared), program: fn(script) {
     Program(
       platform:,
       options: [],
@@ -268,7 +267,7 @@ fn run_test(suite: Suite, worker: Int, name: String) -> Ran {
   let pid =
     process.spawn_unlinked(fn() {
       limit_heap(2000)
-      case program.run(Some(suite.compiled()), program) {
+      case program.run(suite.prepared(), program) {
         Ok(Nil) -> Nil
         Error(error) -> {
           let message = spark.start_error_message(error)

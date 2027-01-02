@@ -4,7 +4,7 @@ import arc/rt/call as rt_call
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type JsVal, DataProperty, JFloat, JInt, KBool, KHandle, KNum, KStr,
-  StringKey, classify, mk_int, mk_string,
+  classify, mk_int, mk_string,
 }
 import gleam/int
 import gleam/list
@@ -12,7 +12,7 @@ import gleam/option.{type Option, None, Some}
 import rt_helpers
 
 fn key(name: String) {
-  StringKey(key.canonical(name))
+  key.canonical(name)
 }
 
 fn json(st: Agent, method: String, args: List(JsVal)) -> #(JsVal, Agent) {

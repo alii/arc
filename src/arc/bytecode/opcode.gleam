@@ -1,6 +1,10 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
+import arc/compiler/scope.{type Holder, type VisibleName, VisibleName}
+import arc/internal/tree_array.{type TreeArray}
+import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -25,6 +29,20 @@ pub type TryKind(target) {
   IterCloseGuard
 }
 
+/// what the code around a direct eval is to the code in it
+pub type EvalPlace {
+  EvalPlace(
+    visible: List(VisibleName),
+    // the objects that are searched there for names, innermost first
+    holders: List(Holder),
+    // §19.2.1.3 those that no var of the eval may have
+    no_vars: List(String),
+    // those of the catch parameters around it
+    catch_params: List(String),
+    private_names: List(String),
+  )
+}
+
 pub type Op {
   PushConst(value: JsVal)
   Pop
@@ -32,8 +50,6 @@ pub type Op {
   Swap
   // [a, b, c] -> [c, a, b]
   Rot3
-  // [a, b, c, d] -> [b, c, d, a]
-  Unrot4
 
   GetLocal(index: Int)
   PutLocal(index: Int)
@@ -43,13 +59,14 @@ pub type Op {
   PutGlobal(key: PropertyKey)
   // §9.1.1.4.7 sloppy delete identifier at global scope
   DeleteGlobalVar(name: String)
-  // eval_env first, else global; sloppy direct-eval contexts
-  GetEvalVar(name: String)
-  PutEvalVar(name: String)
-  DeclareEvalVar(name: String)
-  TypeofEvalVar(name: String)
+  // §19.2.1.3 a var of a sloppy direct eval, in the object that the box in the slot
+  // has for what the evals of its caller declare. That is made with the first one
+  DeclareEvalVar(name: String, slot: Int)
+  PutEvalVar(name: String, slot: Int)
 
   ToObject
+  // §7.2.1 throws for null and undefined, leaves the rest
+  RequireObjectCoercible
   // string-hint tostring, for template substitutions
   ToStringVal
   // §13.2.8.4 cached per site and parse id
@@ -114,44 +131,43 @@ pub type Op {
   // [src, key_n .. key_1] -> [rest_obj]
   ObjectRestCopy(excluded_count: Int)
   ArrayFrom(count: Int)
-  // holes sorted ascending
-  ArrayFromWithHoles(count: Int, holes: List(Int))
+  // an array of constants. Each that this makes shares them until it is written to
+  ArrayOfConstants(items: TreeArray(JsVal))
 
-  // an array literal or a call that spreads gathers its values in a list, which
-  // no program can see, and the array is made or the call done with all of them
-  // [v_n .. v_1] -> [list]
-  ListFrom(count: Int)
-  // [v_n .. v_1, list] -> [list]
-  ListAdd(count: Int)
-  // [iterable, list] -> [list]
-  ListSpread
-  // what the running function was called with
-  ListOfArguments
-  // [v_n .. v_1, list] -> [arr], holes stay holes
-  ArrayFromList(count: Int)
+  // ...iterable leaves all its values as one item of the stack, which the ops
+  // with a count of items below take apart. [iterable] -> [values], then on to
+  // done, when no code could notice. It also takes an iterator that is under way.
+  // An array made of it can share the items of the one that is spread
+  Spread(done: Pc, shares: Bool)
+  // [iterator] -> [iterator, values], with none so far
+  SpreadStart
+  // [value, iterator, values] -> [iterator, values]
+  SpreadPush
+  // [undefined, iterator, values] -> [values]
+  SpreadEnd
+  // [] -> [values], all that the running call was given
+  SpreadArguments
+  ArrayFromItems(items: Int)
+  // holes sorted ascending, and not on the stack. Each other one is an item
+  ArrayFromWithHoles(count: Int, holes: List(Int))
 
   Call(arity: Int)
   // direct eval if callee is intrinsic eval, else call
-  CallEval(
-    arity: Int,
-    param_scope_names: List(String),
-    with_names: List(String),
-    private_names: List(String),
-  )
+  CallEval(arity: Int, place: EvalPlace)
   // [arg_n .. arg_1, receiver, fn] -> [result]
   CallMethod(arity: Int)
   // [arg_n .. arg_1, new_target, ctor] -> [instance]
   CallConstructor(arity: Int)
   // [arg_n .. arg_1, ctor] -> [instance]
   CallNew(arity: Int)
-  // [args_list, callee] -> [result]
-  CallApply
-  // [args_list, callee, receiver] -> [result]
-  CallMethodApply
+  // [item_n .. item_1, callee] -> [result]
+  CallSpread(items: Int)
+  // [item_n .. item_1, callee, receiver] -> [result]
+  CallMethodSpread(items: Int)
   // lazy f.apply(t, arguments): [t, apply_fn, f] -> [result]
   ApplyArguments(slot: Int, simple_params: Bool)
-  // [args_list, new_target, ctor] -> [instance]
-  CallConstructorApply
+  // [item_n .. item_1, new_target, ctor] -> [instance]
+  CallConstructorSpread(items: Int)
   Return
 
   // gc check at the head of loops that can allocate
@@ -184,27 +200,42 @@ pub type Op {
 
   MakeClosure(func_index: Int)
   // makes a closure of a function not compiled yet from the template at
-  // stub_index, with the function's packed record as its last capture
+  // stub_index, with the function's packed record as its last capture. What it
+  // captures is read from the record, which a script with thousands of
+  // functions would otherwise hold twice
   MakeLazyClosure(stub_index: Int, record: BitArray)
   // is the whole body of a stub. It compiles the function its closure's record
-  // names from its unit's text, then runs it
+  // names from its unit's packed syntax, then runs it
   CompileSelf
-  // comes first in a script that leaves functions for later and keeps its text
-  KeepUnitText(bytes: BitArray, is_module: Bool)
+  // comes first in a script that leaves functions for later, and keeps what they
+  // compile from
+  KeepSyntax(packed: BitArray)
   BoxLocal(index: Int)
   // slots ascending; an uninit box holds tdz, else the slot's value
   BoxLocals(slots: List(Int), uninit: Bool)
   GetBoxed(index: Int)
+  // the same for a captured box that gets its value just once
+  GetBoxedOnce(index: Int)
   PutBoxed(index: Int)
   // bindthisvalue for boxed this
   PutBoxedCheckInit(index: Int)
   // the same ops on a box the closure captured, found by its place among the
   // captures the frame keeps as one tuple in slot 0
   GetEnvBoxed(index: Int)
+  GetEnvBoxedOnce(index: Int)
   PutEnvBoxed(index: Int)
   PutEnvBoxedCheckInit(index: Int)
   // reads such a capture itself
   GetEnv(index: Int)
+  // comes first in a function that keeps its locals from that slot on in groups,
+  // see arc/compiler/grouped_locals. These are the last elements of its frame
+  GroupLocals(from: Int, groups: List(TupleArray(JsVal)))
+  // the ops on a local for one that is the nth of the group at that position
+  GetGrouped(group: Int, nth: Int)
+  PutGrouped(group: Int, nth: Int)
+  BoxGrouped(group: Int, nth: Int)
+  GetGroupedBoxed(group: Int, nth: Int)
+  PutGroupedBoxed(group: Int, nth: Int)
 
   // build with bin_op, never classify at execution time
   BinOp(kind: binop.BinOp)
@@ -253,6 +284,8 @@ pub type Op {
   CmpJump(kind: binop.BinOp, then: Pc, otherwise: Pc)
   // [left] -> []
   CmpConstJump(value: JsVal, kind: binop.BinOp, then: Pc, otherwise: Pc)
+  // a switch whose cases are all constants: [val] -> []
+  SwitchOn(cases: Dict(JsVal, Pc), otherwise: Pc)
   GetLocalField(index: Int, key: PropertyKey)
   // [] -> [val, obj]
   GetLocalFieldKeep(index: Int, key: PropertyKey)
@@ -265,6 +298,8 @@ pub type Op {
   PutFieldPop(key: PropertyKey)
   PutLocalLocalField(obj: Int, value: Int, key: PropertyKey)
   PutLocalConstField(obj: Int, value: JsVal, key: PropertyKey)
+  // DefineField of a constant on what a local holds
+  DefineLocalConstField(obj: Int, value: JsVal, key: PropertyKey)
   BinOpConst(kind: binop.BinOp, value: JsVal)
   BinOpLocal(kind: binop.BinOp, index: Int)
   BinOpLocalLocal(kind: binop.BinOp, left: Int, right: Int)
@@ -288,17 +323,29 @@ pub type Op {
   ForInNext
   GetIterator
   GetAsyncIterator
+  // `for await`, whose iterator is one of rt/async_loop's: [iterable] -> [iterator]
+  StartAsyncLoop
+  // has it make a step and waits for that: [iterator] -> [got, iterator]
+  AsyncLoopNext
+  // [got, iterator] -> [value, iterator] with a try around the iterator, whose kind is
+  // Finally(close), or [iterator] and jump to done
+  AsyncLoopTake(done: Pc, catch_target: Pc, close: Pc)
+  // [iterator] -> [the object it stands for]
+  AsyncLoopObject
   // caches next method for async yield*
   IteratorRecord
   IteratorNext
+  // around an IteratorNext under `over` operands, which a throw has to find undefined:
+  // [..over, iter] -> [iter, ..over, undefined]
+  LiftIterator(over: Int)
+  // [value, iter, ..over, undefined] -> [value, ..over, iter]
+  LowerIterator(over: Int)
   // §7.4.11 normal close: [iter] -> []
   IteratorClose
   // §7.4.11 throw close: [thrown, iter], rethrows thrown
   IteratorCloseThrow
   // typeerror if top is not an object, stack unchanged
   IteratorCheckObject
-  // [iter] -> [arr], drains without re-getting iterator
-  IteratorRest
 
   // [parent, ctor] -> [ctor]
   SetupDerivedClass
@@ -312,6 +359,8 @@ pub type Op {
 
   InitialYield
   Yield
+  // §27.6.3.8 awaits the value first
+  AsyncYield
   // [arg, iter]; loops on itself until inner is done
   YieldStar
   AsyncYieldStarNext
@@ -388,7 +437,9 @@ pub type IrOp {
   IrJumpUndefinedIfNullish(label: LabelId)
   IrIterateView(view: IterView, hit: LabelId)
   IrUnpackArray(count: Int, miss: LabelId)
+  IrSpread(done: LabelId, shares: Bool)
   IrPushTry(catch_label: LabelId, kind: TryKind(LabelId))
+  IrAsyncLoopTake(done: LabelId, catch_label: LabelId, close: LabelId)
   IrGosub(label: LabelId)
   IrAsyncYieldStarResume(next_label: LabelId)
 
@@ -426,6 +477,7 @@ pub type IrOp {
   )
   IrCmpJump(kind: binop.BinOp, label: LabelId, when: Bool)
   IrCmpConstJump(value: JsVal, kind: binop.BinOp, label: LabelId, when: Bool)
+  IrSwitchOn(cases: Dict(JsVal, LabelId), otherwise: LabelId)
   IrIncLocalJump(index: Int, label: LabelId)
   IrJumpIfLocal(index: Int, label: LabelId, when: Bool)
   IrIncLocalCmpConstJump(
@@ -446,6 +498,9 @@ pub type IrOp {
   )
 }
 
+// The next four are for what builds a function's code. registers.add_uses and
+// assemble know the same of each op
+
 // local slots an op touches, paired with whether it writes them
 pub fn slot_uses(op: Op) -> List(#(Int, Bool)) {
   case op {
@@ -456,6 +511,7 @@ pub fn slot_uses(op: Op) -> List(#(Int, Bool)) {
     | GetFieldCall1(_, i)
     | GetLocalFieldCall(i, _)
     | PutLocalConstField(i, _, _)
+    | DefineLocalConstField(i, _, _)
     | BinOpLocal(_, i)
     | BinOpLocalConst(_, i, _)
     | BinOpLocalField(_, i, _)
@@ -492,10 +548,10 @@ pub fn is_call(op: Op) -> Bool {
     | CallMethod(..)
     | CallConstructor(..)
     | CallNew(..)
-    | CallApply
-    | CallMethodApply
+    | CallSpread(..)
+    | CallMethodSpread(..)
     | ApplyArguments(..)
-    | CallConstructorApply
+    | CallConstructorSpread(..)
     | GetFieldCall(..)
     | GetFieldCall1(..)
     | GetLocalFieldCall(..) -> True
@@ -510,97 +566,11 @@ pub fn pinned_slots(op: Op) -> List(Int) {
     | ApplyArguments(slot: i, ..)
     | BoxLocal(i)
     | GetBoxed(i)
+    | GetBoxedOnce(i)
     | PutBoxed(i)
     | PutBoxedCheckInit(i) -> [i]
     BoxLocals(slots:, ..) -> slots
     _ -> []
-  }
-}
-
-/// Rewrites the op for a frame that keeps its first `count` slots, which are
-/// all captures, as one tuple in slot 0. Returns an error if the op does
-/// something to a capture that only a slot can take.
-pub fn nest_captures(op: Op, count: Int) -> Result(Op, Nil) {
-  let moved = fn(slot) { slot - count + 1 }
-  case op {
-    GetBoxed(i) if i < count -> Ok(GetEnvBoxed(i))
-    PutBoxed(i) if i < count -> Ok(PutEnvBoxed(i))
-    PutBoxedCheckInit(i) if i < count -> Ok(PutEnvBoxedCheckInit(i))
-    PutLocalCheckInit(i) if i >= count -> Ok(PutLocalCheckInit(moved(i)))
-    ApplyArguments(slot:, simple_params:) if slot >= count ->
-      Ok(ApplyArguments(slot: moved(slot), simple_params:))
-    BoxLocal(i) if i >= count -> Ok(BoxLocal(moved(i)))
-    GetBoxed(i) -> Ok(GetBoxed(moved(i)))
-    PutBoxed(i) -> Ok(PutBoxed(moved(i)))
-    PutBoxedCheckInit(i) -> Ok(PutBoxedCheckInit(moved(i)))
-    BoxLocals(slots:, uninit:) ->
-      case list.any(slots, fn(slot) { slot < count }) {
-        True -> Error(Nil)
-        False -> Ok(BoxLocals(slots: list.map(slots, moved), uninit:))
-      }
-    PutLocalCheckInit(_) | ApplyArguments(..) | BoxLocal(_) -> Error(Nil)
-    _ ->
-      case list.any(slot_uses(op), fn(use_) { use_.0 < count }) {
-        True -> Error(Nil)
-        False -> Ok(map_slots(op, moved))
-      }
-  }
-}
-
-pub fn map_slots(op: Op, f: fn(Int) -> Int) -> Op {
-  case op {
-    GetLocal(i) -> GetLocal(f(i))
-    PutLocal(i) -> PutLocal(f(i))
-    IncLocal(i) -> IncLocal(f(i))
-    DecLocal(i) -> DecLocal(f(i))
-    JumpIfLocal(i, t, w) -> JumpIfLocal(f(i), t, w)
-    IncLocalJump(i, t) -> IncLocalJump(f(i), t)
-    IncLocalCmpConstJump(i, by, c, k, t, w) ->
-      IncLocalCmpConstJump(f(i), by, c, k, t, w)
-    IncLocalCmpLocalJump(i, by, r, k, t, w) ->
-      IncLocalCmpLocalJump(f(i), by, f(r), k, t, w)
-    CmpLocalLocalJump(a, b, k, t, w) -> CmpLocalLocalJump(f(a), f(b), k, t, w)
-    CmpLocalConstJump(a, c, k, t, w) -> CmpLocalConstJump(f(a), c, k, t, w)
-    GetLocalField(i, k) -> GetLocalField(f(i), k)
-    GetLocalFieldKeep(i, k) -> GetLocalFieldKeep(f(i), k)
-    GetFieldCall1(k, i) -> GetFieldCall1(k, f(i))
-    GetLocalFieldCall(i, k) -> GetLocalFieldCall(f(i), k)
-    PutLocalLocalField(a, b, k) -> PutLocalLocalField(f(a), f(b), k)
-    PutLocalConstField(a, c, k) -> PutLocalConstField(f(a), c, k)
-    BinOpLocal(k, i) -> BinOpLocal(k, f(i))
-    BinOpLocalLocal(k, a, b) -> BinOpLocalLocal(k, f(a), f(b))
-    BinOpLocalConst(k, a, c) -> BinOpLocalConst(k, f(a), c)
-    PostIncLocal(i) -> PostIncLocal(f(i))
-    PostDecLocal(i) -> PostDecLocal(f(i))
-    GetElemLocals(a, b) -> GetElemLocals(f(a), f(b))
-    GetElemPostInc(a, b) -> GetElemPostInc(f(a), f(b))
-    BinOpLocalField(k, i, key) -> BinOpLocalField(k, f(i), key)
-    BinOpPut(k, d) -> BinOpPut(k, f(d))
-    BinOpConstPut(k, c, d) -> BinOpConstPut(k, c, f(d))
-    BinOpLocalPut(k, i, d) -> BinOpLocalPut(k, f(i), f(d))
-    BinOpLocalLocalPut(k, a, b, d) -> BinOpLocalLocalPut(k, f(a), f(b), f(d))
-    other -> other
-  }
-}
-
-/// Turns every slot the op names into its position in the tuple that holds
-/// it, counted from 1, which is what a finished template's ops carry.
-pub fn to_positions(op: Op, position: fn(Int) -> Int) -> Op {
-  case op {
-    PutLocalCheckInit(i) -> PutLocalCheckInit(position(i))
-    ApplyArguments(slot:, simple_params:) ->
-      ApplyArguments(slot: position(slot), simple_params:)
-    BoxLocal(i) -> BoxLocal(position(i))
-    BoxLocals(slots:, uninit:) ->
-      BoxLocals(slots: list.map(slots, position), uninit:)
-    GetBoxed(i) -> GetBoxed(position(i))
-    PutBoxed(i) -> PutBoxed(position(i))
-    PutBoxedCheckInit(i) -> PutBoxedCheckInit(position(i))
-    GetEnvBoxed(i) -> GetEnvBoxed(i + 1)
-    PutEnvBoxed(i) -> PutEnvBoxed(i + 1)
-    PutEnvBoxedCheckInit(i) -> PutEnvBoxedCheckInit(i + 1)
-    GetEnv(i) -> GetEnv(i + 1)
-    _ -> map_slots(op, position)
   }
 }
 
@@ -626,5 +596,73 @@ pub fn jump_target(op: Op) -> Option(Int) {
     | CmpJump(_, a, b)
     | CmpConstJump(_, _, a, b) -> Some(int.min(a, b))
     _ -> None
+  }
+}
+
+/// Turns every slot the op names into its position in the tuple that holds
+/// it, counted from 1, which is what a finished template's ops carry. The first
+/// `nested` slots, which are all captures, sit in a tuple of their own
+pub fn to_positions(op: Op, nested: Int, position: fn(Int) -> Int) -> Op {
+  case op {
+    GetLocal(i) -> GetLocal(position(i))
+    PutLocal(i) -> PutLocal(position(i))
+    GetEnv(i) -> GetEnv(i + 1)
+    GetBoxed(i) if i < nested -> GetEnvBoxed(i + 1)
+    GetBoxedOnce(i) if i < nested -> GetEnvBoxedOnce(i + 1)
+    PutBoxed(i) if i < nested -> PutEnvBoxed(i + 1)
+    PutBoxedCheckInit(i) if i < nested -> PutEnvBoxedCheckInit(i + 1)
+    GetBoxed(i) -> GetBoxed(position(i))
+    GetBoxedOnce(i) -> GetBoxedOnce(position(i))
+    PutBoxed(i) -> PutBoxed(position(i))
+    PutBoxedCheckInit(i) -> PutBoxedCheckInit(position(i))
+    PutLocalCheckInit(i) -> PutLocalCheckInit(position(i))
+    ApplyArguments(slot:, simple_params:) ->
+      ApplyArguments(slot: position(slot), simple_params:)
+    BoxLocal(i) -> BoxLocal(position(i))
+    DeclareEvalVar(name:, slot:) -> DeclareEvalVar(name:, slot: position(slot))
+    PutEvalVar(name:, slot:) -> PutEvalVar(name:, slot: position(slot))
+    BoxLocals(slots:, uninit:) ->
+      BoxLocals(slots: list.map(slots, position), uninit:)
+    CallEval(arity:, place:) -> {
+      let visible = {
+        use variable <- list.map(place.visible)
+        VisibleName(..variable, slot: position(variable.slot))
+      }
+      CallEval(arity:, place: EvalPlace(..place, visible:))
+    }
+    IncLocal(i) -> IncLocal(position(i))
+    DecLocal(i) -> DecLocal(position(i))
+    JumpIfLocal(i, t, w) -> JumpIfLocal(position(i), t, w)
+    IncLocalJump(i, t) -> IncLocalJump(position(i), t)
+    IncLocalCmpConstJump(i, by, c, k, t, w) ->
+      IncLocalCmpConstJump(position(i), by, c, k, t, w)
+    IncLocalCmpLocalJump(i, by, r, k, t, w) ->
+      IncLocalCmpLocalJump(position(i), by, position(r), k, t, w)
+    CmpLocalLocalJump(a, b, k, t, w) ->
+      CmpLocalLocalJump(position(a), position(b), k, t, w)
+    CmpLocalConstJump(a, c, k, t, w) ->
+      CmpLocalConstJump(position(a), c, k, t, w)
+    GetLocalField(i, k) -> GetLocalField(position(i), k)
+    GetLocalFieldKeep(i, k) -> GetLocalFieldKeep(position(i), k)
+    GetFieldCall1(k, i) -> GetFieldCall1(k, position(i))
+    GetLocalFieldCall(i, k) -> GetLocalFieldCall(position(i), k)
+    PutLocalLocalField(a, b, k) ->
+      PutLocalLocalField(position(a), position(b), k)
+    PutLocalConstField(a, c, k) -> PutLocalConstField(position(a), c, k)
+    DefineLocalConstField(a, c, k) -> DefineLocalConstField(position(a), c, k)
+    BinOpLocal(k, i) -> BinOpLocal(k, position(i))
+    BinOpLocalLocal(k, a, b) -> BinOpLocalLocal(k, position(a), position(b))
+    BinOpLocalConst(k, a, c) -> BinOpLocalConst(k, position(a), c)
+    PostIncLocal(i) -> PostIncLocal(position(i))
+    PostDecLocal(i) -> PostDecLocal(position(i))
+    GetElemLocals(a, b) -> GetElemLocals(position(a), position(b))
+    GetElemPostInc(a, b) -> GetElemPostInc(position(a), position(b))
+    BinOpLocalField(k, i, key) -> BinOpLocalField(k, position(i), key)
+    BinOpPut(k, d) -> BinOpPut(k, position(d))
+    BinOpConstPut(k, c, d) -> BinOpConstPut(k, c, position(d))
+    BinOpLocalPut(k, i, d) -> BinOpLocalPut(k, position(i), position(d))
+    BinOpLocalLocalPut(k, a, b, d) ->
+      BinOpLocalLocalPut(k, position(a), position(b), position(d))
+    other -> other
   }
 }
