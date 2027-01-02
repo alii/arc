@@ -243,9 +243,12 @@ pub type Want {
   /// Failure, and then spark keeps all of the stream. The answer is Number, for
   /// FeedZlib and Hangup
   StartZlib(stream: ZlibStream)
-  /// give the stream these bytes. The answer is Bytes, what comes out. What's
-  /// wrong with the data is a Failure by zlib's name, such as "Z_DATA_ERROR", or
-  /// "trailing" if it's all after the end of something whole
+  /// give the stream these bytes. The answer is Bytes, what comes out, but no more
+  /// than a few hundred KB of it. Asked again with no bytes, it gives what comes
+  /// then, until that's empty. After that, `is_last` says that the data is over, with
+  /// no bytes either. The answer to that is Number, how many bytes came after the end
+  /// of the stream. What's wrong with the data is a Failure by zlib's name, such as
+  /// "Z_DATA_ERROR", or "trailing" if it's all after the end of something whole
   FeedZlib(fd: Int, data: BitArray, is_last: Bool)
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
@@ -253,9 +256,16 @@ pub type Want {
   Exit(code: Int)
 }
 
-/// how zlib reads a stream. `window_bits` is in zlib's own numbers
+/// how zlib reads a stream. `window_bits` is in zlib's own numbers. With `is_single`
+/// anything after its end is wrong. Without, gzip can go on with more of it there, and
+/// other formats leave it
 pub type ZlibStream {
-  Unpack(format: ZlibFormat, window_bits: Int, dictionary: BitArray)
+  Unpack(
+    format: ZlibFormat,
+    window_bits: Int,
+    dictionary: BitArray,
+    is_single: Bool,
+  )
 }
 
 pub type ZlibFormat {
