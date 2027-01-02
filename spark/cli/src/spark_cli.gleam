@@ -1,6 +1,5 @@
 import argv
 import gleam/bit_array
-import gleam/option.{Some}
 import gleam/result
 import spark
 import spark/io.{type Answer, type Failure, type Stream, Stderr}
@@ -37,14 +36,14 @@ fn kill(pid: Int, signal: Int) -> Result(Answer, Failure)
 @external(erlang, "spark_cli_ffi", "stop")
 fn stop(code: Int) -> Nil
 
+@external(erlang, "spark_cli_modules_ffi", "preload_first")
+fn preload_first() -> Nil
+
 @external(erlang, "spark_cli_modules_ffi", "preload")
 fn preload() -> Nil
 
 @external(erlang, "spark_cli_ffi", "roomy_binaries")
 fn roomy_binaries() -> Nil
-
-@external(erlang, "spark_cli_ffi", "room_to_grow")
-fn room_to_grow() -> Nil
 
 fn run(arguments: List(String)) -> Result(Nil, CliError) {
   use platform <- result.try(
@@ -54,7 +53,9 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
   case options, arguments, terminal.kind(0) {
     [], [], "TTY" -> Error(Usage)
     _, _, _ -> {
-      room_to_grow()
+      // what reading it leaves behind goes before the modules come
+      let prepared = program.prepared(platform)
+      preload()
       Program(
         platform:,
         options:,
@@ -66,7 +67,7 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
         kill:,
         exit: stop,
       )
-      |> program.run(Some(program.compiled()), _)
+      |> program.run(prepared, _)
       |> result.map_error(ProgramFailed)
     }
   }
@@ -75,7 +76,7 @@ fn run(arguments: List(String)) -> Result(Nil, CliError) {
 pub fn main() -> Nil {
   handles.plain_signals()
   roomy_binaries()
-  preload()
+  preload_first()
   start_output()
   case run(argv.load().arguments) {
     Ok(Nil) -> stop(0)

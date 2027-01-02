@@ -986,7 +986,14 @@ const permissionModel = () =>
     : undefined;
 
 // what stands in for internal/process/permission until something needs the real one
-const allAllowed = { isEnabled: () => false, isAuditMode: () => false, has: () => true };
+let permissionForFiles;
+function processPermission() {
+  if (permissionForFiles === undefined) {
+    permissionForFiles = { isEnabled: () => false, isAuditMode: () => false, has: () => true };
+    loop.atStart(() => Object.assign(permissionForFiles, permissionModel()?.forProcess));
+  }
+  return permissionForFiles;
+}
 
 function internalBinding(name) {
   if (name in madeBindings) return madeBindings[name];
@@ -997,15 +1004,24 @@ function internalBinding(name) {
     error.code = "ERR_INVALID_MODULE";
     throw error;
   }
-  let made = bindings[name]();
-  if (guardedBindings.has(name)) made = permissionModel()?.guard(name, made) ?? made;
+  const made = bindings[name]();
   madeBindings[name] = made;
+  if (guardedBindings.has(name)) {
+    // a program's options aren't known while its set-up is still being made
+    loop.atStart(() => {
+      const guarded = permissionModel()?.guard(name, { ...made });
+      if (guarded !== undefined) Object.assign(made, guarded);
+    });
+  }
   return made;
 }
 
 options.setHome({
   get process() {
     const real = optional("node:process");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error("an option was read before the program started");
+    }
     return {
       env: real?.env ?? {},
       argv: real?.argv ?? [],
@@ -1070,7 +1086,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     "internal/util/debuglog": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -8841,7 +8857,7 @@ module.exports = {
   get permission() {
     return permissionModel();
   },
-  processPermission: () => permissionModel()?.forProcess ?? allAllowed,
+  processPermission,
   options,
   process: processForFiles,
 };

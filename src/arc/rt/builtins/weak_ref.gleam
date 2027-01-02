@@ -4,9 +4,8 @@ import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type Handle, type JsVal, type Realm,
-  type WeakRefNative, WeakRefConstructor, WeakRefN, WeakRefObj,
-  WeakRefPrototypeDeref, mk_undefined,
+  type Agent, type BuiltinPair, type Handle, type JsVal, type WeakRefNative,
+  WeakRefConstructor, WeakRefN, WeakRefObj, WeakRefPrototypeDeref, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{None, Some}
@@ -71,11 +70,9 @@ fn construct(
     rt_val.throw_type_error(st, "Invalid value used as weak ref target")
   })
   let #(proto_h, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(realm: Realm) {
-      realm.weak_ref.prototype
-    })
+    rt_call.instance_proto(st, new_target, fn(r) { r.weak_ref })
   let st = rt_gc.hold_for_job(st, target)
-  realm_ops.alloc_object(st, WeakRefObj(target: Some(target)), proto_h)
+  realm_ops.alloc_instance(st, WeakRefObj(target: Some(target)), proto_h)
 }
 
 // §26.1.3.2 weakref.prototype.deref

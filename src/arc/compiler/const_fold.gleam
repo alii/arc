@@ -1,15 +1,68 @@
 import arc/bytecode/binop
 import arc/bytecode/opcode
+import arc/internal/bytes
 import arc/parser/ast
 import arc/rt/limits
 import arc/rt/types.{
-  type JsNum, type JsVal, JFloat, JInt, JNegInf, JPosInf, KNum, classify,
-  mk_bigint, mk_bool, mk_int, mk_number, mk_undefined,
+  type JsNum, type JsVal, JFloat, JInt, JNegInf, JPosInf, KBig, KBool, KNull,
+  KNum, KStr, classify, mk_bigint, mk_bool, mk_int, mk_null, mk_number,
+  mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/float
 import gleam/int
+import gleam/list
 import gleam/option.{type Option, None, Some}
+
+/// the value of a literal, or of what is made of literals alone
+pub fn constant(expr: ast.Expression) -> Option(JsVal) {
+  case expr {
+    ast.NumberLiteral(_, value) -> Some(number_const(value))
+    ast.BigIntLiteral(value:, ..) -> Some(mk_bigint(value))
+    ast.StringLiteral(_, value) -> Some(mk_string(bytes.unshared(value)))
+    ast.BooleanLiteral(_, value) -> Some(mk_bool(value))
+    ast.NullLiteral(_) -> Some(mk_null())
+    ast.UnaryExpression(_, op, arg) -> fold_unary(op, arg)
+    _ -> None
+  }
+}
+
+/// writes the elements of an array of constants out again
+pub fn literals(values: List(JsVal)) -> List(Option(ast.Expression)) {
+  use value <- list.map(values)
+  Some(literal(value))
+}
+
+fn literal(value: JsVal) -> ast.Expression {
+  case classify(value) {
+    KNum(JInt(n)) if n < 0 -> negative(ast.FiniteNumber(int.to_float(-n)))
+    KNum(JInt(n)) -> ast.NumberLiteral(0, ast.FiniteNumber(int.to_float(n)))
+    KNum(JFloat(f)) ->
+      case f <. 0.0 || rt_val.is_neg_zero(f) {
+        True -> negative(ast.FiniteNumber(float.negate(f)))
+        False -> ast.NumberLiteral(0, ast.FiniteNumber(f))
+      }
+    KNum(JPosInf) -> ast.NumberLiteral(0, ast.InfiniteNumber)
+    KNum(JNegInf) -> negative(ast.InfiniteNumber)
+    KBig(n) if n < 0 ->
+      ast.UnaryExpression(0, ast.Negate, ast.BigIntLiteral(0, -n))
+    KBig(n) -> ast.BigIntLiteral(0, n)
+    KStr(text) -> ast.StringLiteral(0, text)
+    KBool(value) -> ast.BooleanLiteral(0, value)
+    KNull -> ast.NullLiteral(0)
+    // not the name, which code can give another meaning
+    _ ->
+      ast.UnaryExpression(
+        0,
+        ast.Void,
+        ast.NumberLiteral(0, ast.FiniteNumber(0.0)),
+      )
+  }
+}
+
+fn negative(number: ast.LiteralNumber) -> ast.Expression {
+  ast.UnaryExpression(0, ast.Negate, ast.NumberLiteral(0, number))
+}
 
 // same int/float rule as the aot emitter: ints in [0, 2^31) except -0
 pub fn number_const(n: ast.LiteralNumber) -> JsVal {
@@ -97,6 +150,27 @@ fn sum(op: ast.BinaryOp, a: Int, b: Int) -> Option(Int) {
     ast.Multiply -> Some(a * b)
     ast.Exponentiation if b >= 0 && b <= 53 -> Some(power(a, b, 1))
     _ -> None
+  }
+}
+
+/// what a switch looks a constant up by. Two that are === have the same, so 1.0 and
+/// -0 become whole numbers
+pub fn case_key(value: JsVal) -> Option(JsVal) {
+  case classify(value) {
+    KNum(JFloat(f)) ->
+      // range-check first, as in literal_num
+      case float.absolute_value(f) <=. 9_007_199_254_740_991.0 {
+        True -> {
+          let n = float.truncate(f)
+          case int.to_float(n) == f || rt_val.is_neg_zero(f) {
+            True -> Some(mk_int(n))
+            False -> Some(value)
+          }
+        }
+        False -> Some(value)
+      }
+    KBig(_) -> None
+    _ -> Some(value)
   }
 }
 

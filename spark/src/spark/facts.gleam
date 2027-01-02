@@ -17,8 +17,6 @@ pub type Facts {
     /// the name the program was called by
     argv0: String,
     cwd: String,
-    platform: Platform,
-    arch: String,
     pid: Int,
     ppid: Int,
     /// the program that runs scripts, which child_process starts again
@@ -29,22 +27,25 @@ pub type Facts {
     gid: Int,
     /// the permissions new files don't get, such as 0o022
     umask: Int,
+  )
+  /// what every program is told alike, whoever starts it and however
+  Machine(
+    /// decides `os.type()` and the numbers in `os.constants` too
+    platform: Platform,
+    arch: String,
+    endianness: Endianness,
     /// what `process.version` reports, such as "v26.11.1"
     version: String,
     versions: List(#(String, String)),
   )
   /// what scripts see through `os`
   Os(
-    /// decides `os.platform()`, `os.type()` and the numbers in `os.constants`
-    platform: Platform,
-    arch: String,
     release: String,
     version: String,
     machine: String,
     hostname: String,
     homedir: String,
     tmpdir: String,
-    endianness: Endianness,
     /// what `os.availableParallelism()` reports
     parallelism: Int,
     /// who `os.userInfo()` says is running the script
@@ -115,13 +116,10 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
       let #(env, ctx) = host.object(ctx, strings(facts.env))
       let #(argv, ctx) = texts(ctx, facts.argv)
       let #(exec_argv, ctx) = texts(ctx, facts.exec_argv)
-      let #(versions, ctx) = host.object(ctx, strings(facts.versions))
       host.object(ctx, [
         #("env", env),
         #("argv", argv),
         #("cwd", mk_string(facts.cwd)),
-        #("platform", mk_string(platform.name(facts.platform))),
-        #("arch", mk_string(facts.arch)),
         #("pid", mk_int(facts.pid)),
         #("ppid", mk_int(facts.ppid)),
         #("execPath", mk_string(facts.exec_path)),
@@ -130,20 +128,13 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
         #("uid", mk_int(facts.uid)),
         #("gid", mk_int(facts.gid)),
         #("umask", mk_int(facts.umask)),
-        #("version", mk_string(facts.version)),
-        #("versions", versions),
       ])
     }
-    Os(..) ->
+    Machine(..) -> {
+      let #(versions, ctx) = host.object(ctx, strings(facts.versions))
       host.object(ctx, [
         #("platform", mk_string(platform.name(facts.platform))),
         #("arch", mk_string(facts.arch)),
-        #("release", mk_string(facts.release)),
-        #("version", mk_string(facts.version)),
-        #("machine", mk_string(facts.machine)),
-        #("hostname", mk_string(facts.hostname)),
-        #("homedir", mk_string(facts.homedir)),
-        #("tmpdir", mk_string(facts.tmpdir)),
         #(
           "endianness",
           mk_string(case facts.endianness {
@@ -151,6 +142,18 @@ pub fn encode(ctx: Context(host), facts: Facts) -> #(JsVal, Context(host)) {
             BigEndian -> "BE"
           }),
         ),
+        #("version", mk_string(facts.version)),
+        #("versions", versions),
+      ])
+    }
+    Os(..) ->
+      host.object(ctx, [
+        #("release", mk_string(facts.release)),
+        #("version", mk_string(facts.version)),
+        #("machine", mk_string(facts.machine)),
+        #("hostname", mk_string(facts.hostname)),
+        #("homedir", mk_string(facts.homedir)),
+        #("tmpdir", mk_string(facts.tmpdir)),
         #("parallelism", mk_int(facts.parallelism)),
         #("uid", mk_int(facts.user.uid)),
         #("gid", mk_int(facts.user.gid)),
