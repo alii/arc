@@ -8,8 +8,7 @@ import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, DataProperty, KStr, KUndef, ProxyObj,
-  SObject, SShapedObject, StringKey, classify, mk_object, mk_string,
-  mk_undefined,
+  SObject, SShapedObject, classify, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import arc_aot/compile
@@ -477,7 +476,7 @@ fn print_native(
     rt_obj.set_prop(
       st,
       mk_object(st.realm.global_object),
-      StringKey(named(print_output)),
+      named(print_output),
       mk_string(str),
     )
   #(Ok(mk_undefined()), host.Context(..ctx, agent: st))
@@ -492,7 +491,7 @@ fn ordinary_proto(st: Agent, h: Handle) -> Option(Handle) {
 }
 
 fn get_data(st: Agent, h: Handle, key: String) -> Option(JsVal) {
-  case rt_obj.ordinary_own_property(st, h, StringKey(named(key))) {
+  case rt_obj.ordinary_own_property(st, h, named(key)) {
     Some(DataProperty(value: val, ..)) -> Some(val)
     Some(_) -> None
     None -> option.then(ordinary_proto(st, h), get_data(st, _, key))

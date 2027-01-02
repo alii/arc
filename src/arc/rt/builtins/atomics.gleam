@@ -533,7 +533,7 @@ fn wait_result_object(
   value value: JsVal,
 ) -> #(JsVal, Agent) {
   let #(h, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [
+    common.alloc_plain_object(st, [
       #("async", mk_bool(is_async)),
       #("value", value),
     ])
