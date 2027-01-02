@@ -228,6 +228,20 @@ pub fn new_gives_what_the_constructor_says_test() {
   ") == "'even,odd,x,RangeError,TypeError,TypeError,odd,TypeError,'"
 }
 
+pub fn a_class_that_is_called_as_a_method_throws_test() {
+  assert result(sites <> "
+    class B { constructor() { ran++ } }
+    var ran = 0;
+    each(() => new B());
+    class A {}
+    A.prototype.K = B;
+    const inherits = new A(), owns = { K: B }, keeps = class { static K = B };
+    const name = (call) => { try { return call() } catch (e) { return e.name } };
+    const x = 1;
+    [inherits, owns, keeps].map((o) => each(() => name(() => o.K())) + each(() => name(() => o.K(x)))).join() + ran
+  ") == "'TypeErrorTypeError,TypeErrorTypeError,TypeErrorTypeError40'"
+}
+
 // what such a variable holds is kept with the code that reads it
 pub fn a_variable_written_once_is_read_as_it_is_test() {
   assert result(sites <> "

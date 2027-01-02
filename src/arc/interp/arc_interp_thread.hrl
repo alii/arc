@@ -395,10 +395,12 @@
 -define(CALLEES(A), A#agent.store#store.callees).
 
 %% calls the method known as Id at Place from a site of Next, Pc1 and Mode: Slow when it
-%% is no longer found there, and Fast when it is but takes more than entering it
+%% is no longer found there, and Fast when it is but takes more than entering it. Classes
+%% can't be called
 -define(CALL_METHOD(IsAt, Place, Id, Fast, Slow),
         (case element(Place, ?CALLEES(A)) of
-             {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
+             {Id, _, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table}
+               when IsAt, Takes =/= constructor ->
                  case F of
                      #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                        when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
