@@ -1062,9 +1062,7 @@ const shims = {
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === "0",
   }),
   "internal/process/task_queues": () => ({
-    queueMicrotask: (callback) => {
-      Promise.resolve().then(callback);
-    },
+    queueMicrotask: loop.enqueueMicrotask,
   }),
   "internal/process/warning": () => ({
     emitWarning: (...args) => processForFiles().emitWarning(...args),

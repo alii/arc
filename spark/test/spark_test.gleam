@@ -1291,6 +1291,31 @@ pub fn an_error_nobody_caught_ends_the_program_test() {
   assert string.contains(report, "TypeError: nobody\n    at ")
 }
 
+pub fn an_error_in_a_microtask_goes_the_same_way_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const { AsyncLocalStorage } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      process.on('uncaughtException', (error, origin) => out.push(`${origin} ${error.message}`));
+      process.on('unhandledRejection', (error) => out.push(`rejection ${error.message}`));
+      Promise.resolve().then(() => out.push('promise'));
+      queueMicrotask(() => { throw new Error('thrown') });
+      queueMicrotask(async () => { throw new Error('async') });
+      storage.run('kept', () => {
+        queueMicrotask((...args) => out.push(`${storage.getStore()} ${args.length}`));
+      });
+      queueMicrotask(() => out.push(`${storage.getStore()}`));
+      ",
+    )
+  assert out_lines(run_to_end(rt))
+    == [
+      "promise", "uncaughtException thrown", "kept 0", "undefined",
+      "rejection async",
+    ]
+}
+
 pub fn an_error_in_a_finalization_callback_goes_the_same_way_test() {
   let rt =
     run_commonjs(

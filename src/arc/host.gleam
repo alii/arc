@@ -318,6 +318,12 @@ pub fn resume(
   }
 }
 
+/// what queueMicrotask does: calls `callback` with nothing after the jobs that
+/// are already waiting, in the async context of now
+pub fn queue_microtask(ctx: Context(host), callback: JsVal) -> Context(host) {
+  Context(..ctx, agent: rt_async.queue_call(ctx.agent, callback))
+}
+
 type TicketState {
   // root cell still names the promise
   Live
