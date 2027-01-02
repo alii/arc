@@ -372,7 +372,8 @@ unpack_array(St, Id, N, Tail) when ?IS_HANDLE(Id) ->
         {?SARGUMENTS_TAG, Items, _, Shared} ->
             unpacked(unpack({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items), N - 1, Tail), St,
                      element(?REALMSHARED_ARRAY_PROTO, Shared));
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when Props =:= #{} ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _}
+          when not is_map_key(?KEY_ID(?SYMBOL_ITERATOR), Props) ->
             unpacked(unpack(Els, Len, N - 1, Tail), St, Proto);
         _ -> miss
     end;

@@ -73,12 +73,8 @@ list_from_array_like(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
         {?SARGUMENTS_TAG, Items, _, _} -> arc_tree_array_ffi:to_list(Items);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, {?ELEMS_DENSE, A}, _}
-          when map_size(Props) =:= 0 ->
-            dense_list(A, Len);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, Props, _, _}
-          when map_size(Props) =:= 0 ->
-            [];
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, {?ELEMS_DENSE, A}, _} -> dense_list(A, Len);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, _, _, _} -> [];
         _ -> miss
     end;
 list_from_array_like(_, _) -> miss.

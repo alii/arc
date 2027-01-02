@@ -203,7 +203,7 @@ walk(State, Cx, Line, Seen, H, Acc) when is_binary(Acc), is_binary(Line) ->
                 special -> ?GENERAL:write_generally(State, Cx, Line, Seen, H, Acc);
                 Items -> array(Items, Cx, Line, Seen, Acc, State)
             end;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, _} = Cell when map_size(Props) =:= 0 ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} = Cell ->
             case items_of(Cell) of
                 special -> ?GENERAL:write_generally(State, Cx, Line, Seen, H, Acc);
                 Items -> array(Items, Cx, Line, Seen, Acc, State)
@@ -281,7 +281,7 @@ object({?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell, Id, Cx, Line, Seen, Ac
             special(Cx, Line, Seen, Acc, State, Before, Name);
         #{ProtoKey := Round} ->
             case Kind of
-                {?ARRAYOBJ_TAG, _} when map_size(Props) =:= 0 ->
+                {?ARRAYOBJ_TAG, _} ->
                     case items_of(Cell) of
                         special -> special(Cx, Line, Seen, Acc, State, Before, Name);
                         Items ->
@@ -541,7 +541,8 @@ array(Items, Cx, Line, Seen, Acc, State) when Line =:= <<>> ->
 array(Items, Cx, Line, Seen, Acc, State) ->
     items(Items, Cx, deeper(Line, Cx), ended(Line, $]), Seen, Acc, State, $[, 0, none).
 
-%% special if an item isn't there, as a prototype may have one
+%% special if an item isn't there, as a prototype may have one, or the array itself one
+%% that isn't plain data
 items_of({?SARRAY_TAG, Items, _}) -> elems({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items));
 items_of({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _}) -> elems(Els, Len).
 

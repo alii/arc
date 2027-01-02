@@ -86,8 +86,8 @@ probe_sparse(_, Idx, End) when Idx >= End -> false;
 probe_sparse(M, Idx, End) ->
     is_map_key(Idx, M) orelse probe_sparse(M, Idx + 1, End).
 
-%% a whole array with no properties of its own, or what comes from a slot on; a hole
-%% means take the long way
+%% a whole array, or what comes from a slot on; a hole means take the long way, and an
+%% element that isn't plain data leaves one
 scan_plain_array(St, Id, [Search], Eq) -> scan_from(St, Id, Search, 0, Eq);
 scan_plain_array(St, Id, [Search, From], Eq) when ?IS_INT(From), From >= 0 ->
     scan_from(St, Id, Search, From, Eq);
@@ -97,8 +97,7 @@ scan_from(St, Id, Search, From, Eq) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} ->
             scan_forward({?ELEMS_DENSE, Items}, Search, From, ?ITEM_COUNT(Items), Eq);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, Els, _}
-          when map_size(Props) =:= 0 ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, _, Els, _} ->
             scan_forward(Els, Search, From, Length, Eq);
         _ -> {hole_at, 0}
     end;
@@ -219,7 +218,7 @@ scan_backward(Els, Search, Idx, Eq) ->
 eq(strict, A, B) -> arc_rt_val_ffi:strict_eq(A, B);
 eq(same_value_zero, A, B) -> arc_rt_val_ffi:same_value_zero(A, B).
 
-%% only for a plain extensible array with no own props and a free proto chain
+%% only for an extensible array whose length may change, with a free proto chain
 push(St, Id, Args) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
@@ -242,7 +241,7 @@ push(St, Id, Args) when ?IS_HANDLE(Id) ->
                     {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, true}
-          when Props =:= #{} ->
+          when not is_map_key(?KEY_ID(?LENGTH_KEY), Props) ->
             N = length(Args),
             NewLen = Len + N,
             case NewLen =< ?MAX_DENSE_INDEX
@@ -313,7 +312,8 @@ set_each([], _, A) -> A.
 pop(St, Id) when ?IS_HANDLE(Id) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
-        {?SARRAY_TAG, Items, Proto} when Items =/= {} ->
+        {?SARRAY_TAG, {}, _} -> {popped, undefined, St};
+        {?SARRAY_TAG, Items, Proto} ->
             Last = ?ITEM_COUNT(Items) - 1,
             case arc_tree_array_ffi:get_or_hole(Last, Items) of
                 ?ELEMS_HOLE -> pop_miss;
@@ -322,6 +322,16 @@ pop(St, Id) when ?IS_HANDLE(Id) ->
                     {popped, V,
                      setelement(?AGENT_CELLS, St,
                                            arc_rt_arena_ffi:set(Id, Cell, Cells))}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, true}
+          when Len > 0, not is_map_key(?KEY_ID(?LENGTH_KEY), Props) ->
+            case ?ITEM_COUNT(Items) =:= Len andalso arc_tree_array_ffi:get_or_hole(Len - 1, Items) of
+                None when None =:= false; None =:= ?ELEMS_HOLE -> pop_miss;
+                V ->
+                    Els = {?ELEMS_DENSE, arc_tree_array_ffi:resize(Items, Len - 1)},
+                    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len - 1}, Proto, Props, Els, true},
+                    {popped, V,
+                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells))}
             end;
         _ -> pop_miss
     end;

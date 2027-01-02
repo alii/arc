@@ -417,8 +417,7 @@ run_at(_, _) -> none.
 whole(St, Id, Len) when ?IS_HANDLE(Id) ->
     Items = case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Slots, _} -> Slots;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, {?ELEMS_DENSE, Slots}, _} when Props =:= #{} ->
-            Slots;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, {?ELEMS_DENSE, Slots}, _} -> Slots;
         _ -> {}
     end,
     case ?ITEM_COUNT(Items) =:= Len andalso arc_tree_array_ffi:is_whole(Items) of
@@ -429,8 +428,7 @@ whole(_, _, _) -> ?NONE.
 
 plain_items(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_store_ffi:opened(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))) of
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when Props =:= #{} ->
-            dense_prefix(Els, Len);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} -> dense_prefix(Els, Len);
         _ -> ?NONE
     end;
 plain_items(_, _) -> ?NONE.
@@ -455,9 +453,7 @@ arg_list(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, _} -> hole_free(arc_tree_array_ffi:to_list(Items));
         {?SARGUMENTS_TAG, Items, _, _} -> {?SOME, arc_tree_array_ffi:to_list(Items)};
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _}
-          when map_size(Props) =:= 0 ->
-            dense_prefix(Els, Len);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} -> dense_prefix(Els, Len);
         _ -> ?NONE
     end;
 arg_list(_, _) -> ?NONE.

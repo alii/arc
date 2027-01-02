@@ -10,6 +10,7 @@
 -define(MANY_ITEMS, 256).
 %% the method itself joins a longer array piece by piece
 -define(JOIN_AT_ONCE, 1024).
+-define(FEW_NAMES, 8).
 
 %% {done, value, agent}, or miss, which leaves the call to the method itself
 call(array_is_array, St, _, [V | _]) -> is_array(St, V);
@@ -26,9 +27,36 @@ call(Which, St, This, Args) when ?IS_HANDLE(This) ->
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, true} when Props =:= #{} ->
             loosely(Which, St, This, Len, Els, Proto, Args);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, true} ->
+            case ?ITEM_COUNT(Items) =:= Len andalso only_names(Props) of
+                true -> with_names(Props, This, method(Which, St, This, Items, Proto, Args));
+                false -> miss
+            end;
         _ -> miss
     end;
 call(_, _, _, _) -> miss.
+
+%% whether an array with Props, like what a regex matched, is a plain one but for some
+%% names that no method asks for
+only_names(Props) ->
+    map_size(Props) =< ?FEW_NAMES andalso not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props)
+        andalso not is_map_key(?KEY_ID(?LENGTH_KEY), Props) andalso all_named(maps:keys(Props)).
+
+all_named([Slot | Slots]) when Slot >= 0 -> all_named(Slots);
+all_named(Left) -> Left =:= [].
+
+%% a method that wrote to the array left it a plain one
+with_names(_, _, miss) -> miss;
+with_names(Props, Id, {done, Made, St}) ->
+    case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, Items, Proto} ->
+            Kind = {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)},
+            {done, Made,
+             with(St, Id, {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_DENSE, Items}, true})};
+        {?SOBJECT_TAG, _, _, Props, _, _} -> {done, Made, St};
+        {?SOBJECT_TAG, Kind, Proto, _, Els, _} ->
+            {done, Made, with(St, Id, {?SOBJECT_TAG, Kind, Proto, Props, Els, true})}
+    end.
 
 is_array(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
@@ -269,6 +297,12 @@ given([V | Args], Proto, Cells) when ?IS_HANDLE(V) ->
                 Values -> and_given(Values, Args, Proto, Cells)
             end;
         {?SARRAY_TAG, _, _} -> miss;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, _}
+          when not is_map_key(?KEY_ID(?SYMBOL_IS_CONCAT_SPREADABLE), Props) ->
+            case ?ITEM_COUNT(Items) =:= Len andalso values(Items) of
+                Values when is_list(Values) -> and_given(Values, Args, Proto, Cells);
+                _ -> miss
+            end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} -> miss;
         Cell ->
             case not_spread(Cells, Cell) of

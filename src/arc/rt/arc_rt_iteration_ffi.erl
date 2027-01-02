@@ -202,6 +202,12 @@ spread(St, V) when ?IS_HANDLE(V) ->
         {?SARGUMENTS_TAG, Items, _, Shared} ->
             Proto = element(?REALMSHARED_ARRAY_PROTO, Shared),
             shared(St, Items, Proto, by_itself(St, ?ARRAY, Proto));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, Items}, _}
+          when ?ITERATES_AS_CLASS(Props) ->
+            case ?ITEM_COUNT(Items) =:= Len andalso arc_tree_array_ffi:is_whole(Items) of
+                true -> shared(St, Items, Proto, by_itself(St, ?ARRAY, Proto));
+                false -> changed(values(St, V))
+            end;
         _ -> changed(values(St, V))
     end;
 spread(St, {?ARC_ITER, V, From, _, View}) when ?IS_HANDLE(V) ->
@@ -222,6 +228,11 @@ spread(St, {?ARC_ITER, V, From, _, View}) when ?IS_HANDLE(V) ->
                             Keys = lists:seq(From, From + length(Left) - 1),
                             changed(pairs(lists:zip(Keys, Left), St))
                     end
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} when View =:= ?VIEW_VALUES ->
+            case dense_list(Els, Len) of
+                miss -> observable;
+                All -> lists:nthtail(min(From, Len), All)
             end;
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _} when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
             Entries = live(Table, From),
@@ -278,6 +289,12 @@ values(St, Id) when ?IS_HANDLE(Id) ->
                     case known(St, ?ARRAY, Proto) of
                         miss -> observable;
                         St1 -> plain(slots(St1, Els, Len, Proto), St1)
+                    end;
+                %% where it has no element it may still have one that isn't plain data
+                {?ARRAYOBJ_TAG, Len} when ?ITERATES_AS_CLASS(Props) ->
+                    case known(St, ?ARRAY, Proto) of
+                        miss -> observable;
+                        St1 -> plain(dense_list(Els, Len), St1)
                     end;
                 {?SETOBJ_TAG, Table} when ?ITERATES_AS_CLASS(Props) ->
                     case known(St, ?SET, Proto) of
@@ -346,6 +363,13 @@ held(St, Id) when ?IS_HANDLE(Id) ->
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, Els, _} when Props =:= #{} ->
             case known(St, ?ARRAY, Proto) of
                 miss -> ?NONE;
+                St1 -> {?SOME, {{held_elements, Els, Len}, St1}}
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_DENSE, A} = Els, _}
+          when ?ITERATES_AS_CLASS(Props) ->
+            case ?ITEM_COUNT(A) =:= Len andalso arc_tree_array_ffi:is_whole(A)
+                 andalso known(St, ?ARRAY, Proto) of
+                No when No =:= false; No =:= miss -> ?NONE;
                 St1 -> {?SOME, {{held_elements, Els, Len}, St1}}
             end;
         {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _}, _, Props, _, _} = Cell
@@ -442,7 +466,7 @@ firsts([Id | Arrays], Cells) when ?IS_HANDLE(Id) ->
         {?SARRAY_TAG, {K, V} = Entry, _} when K =/= ?ELEMS_HOLE, V =/= ?ELEMS_HOLE ->
             entry_and(Entry, Arrays, Cells);
         {?SARRAY_TAG, Items, _} -> first_two({?ELEMS_DENSE, Items}, Arrays, Cells);
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, Props, Els, _} when Len >= 2, Props =:= #{} ->
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} when Len >= 2 ->
             first_two(Els, Arrays, Cells);
         _ -> miss
     end;

@@ -352,7 +352,7 @@ elem_lacking(Cells, Proto, Idx) when Idx =< ?MAX_ARRAY_INDEX ->
     end;
 elem_lacking(_, _, _) -> miss.
 
--compile({inline, [elem_read/2, elem_overwrite/3, string_proto/1]}).
+-compile({inline, [elem_read/2, elem_overwrite/3, string_proto/1, with_elements/5]}).
 elem_read({?ELEMS_DENSE, {?VEC_TAG, _, _, _, _, _} = A}, Idx) ->
     case arc_tree_array_ffi:get_or_hole(Idx, A) of
         ?ELEMS_HOLE -> miss;
@@ -563,7 +563,7 @@ put_elem(St, Id, Idx, V)
                 Idx < Length ->
                     case elem_overwrite(Elems, Idx, V) of
                         hole ->
-                            fill_hole(St, Cells, Id, Cell, Proto, Elems, Idx, V);
+                            fill_hole(St, Cells, Id, Cell, Idx, V);
                         NewE ->
                             NewCell = {?SOBJECT_TAG, Kind, Proto, Props, NewE, true},
                             setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells))
@@ -683,15 +683,28 @@ put_first_prop(St, Cells, Id, Proto, K, V) when tuple_size(St) =:= ?AGENT_SIZE -
                setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)),
                Seq + 1).
 
-%% a hole is a missing property, so the protos get a say
-fill_hole(St, Cells, Id, Cell, Proto, Elems, Idx, V) ->
+%% a hole is a missing property, so the protos get a say. An array that has got as many
+%% elements as its length says, like one from new Array(n), is a plain one from there on
+fill_hole(St, Cells, Id, {_, {_, Length}, Proto, Props, Elems, _} = Cell, Idx, V) ->
     case arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
         false -> miss;
         Free ->
-            NewCell = setelement(?SOBJECT_ELEMENTS, Cell, elem_write_grow(Elems, Idx, V)),
-            setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
-                       arc_rt_arena_ffi:set(Id, NewCell, Cells))
+            St1 = arc_rt_obj_ffi:remembering(Free, St),
+            case elem_write_grow(Elems, Idx, V) of
+                {?ELEMS_DENSE, Items} when Props =:= #{} ->
+                    case ?ITEM_COUNT(Items) of
+                        Length ->
+                            Cells1 = arc_rt_arena_ffi:set(Id, {?SARRAY_TAG, Items, Proto}, Cells),
+                            ?GROWN(setelement(?AGENT_CELLS, St1, Cells1), 0, Length);
+                        _ -> with_elements(St1, Cells, Id, Cell, {?ELEMS_DENSE, Items})
+                    end;
+                Elems1 -> with_elements(St1, Cells, Id, Cell, Elems1)
+            end
     end.
+
+with_elements(St, Cells, Id, Cell, Elems) ->
+    setelement(?AGENT_CELLS, St,
+               arc_rt_arena_ffi:set(Id, setelement(?SOBJECT_ELEMENTS, Cell, Elems), Cells)).
 
 length_writable(#{?KEY_ID(?LENGTH_KEY) := [_ | Meta]}) -> ?IS_WRITABLE(Meta);
 length_writable(_) -> true.

@@ -14,6 +14,8 @@
 -define(MOST_ROUNDS, 10000000).
 %% between two stretches of a long array it may collect what the calls left behind
 -define(STRETCH, 256).
+%% in a plain array and in any other
+-define(ARRAY_PROTO, 3).
 
 %% what all the calls have in common
 -record(calls, {obj, fn, this, env, home, entry, start, code, frame, depth, frames,
@@ -24,37 +26,37 @@
 
 call(Which, A, Token, This, [Fn | More] = Args) when ?IS_HANDLE(This), ?IS_HANDLE(Fn) ->
     Cells = ?CELLS(A),
-    case arena_get(This, Cells) of
-        {?SARRAY_TAG, Items, _} = Cell ->
-            Len = ?ITEM_COUNT(Items),
-            case arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, Cells)) of
-                #s_closure{} = Closure when Len =< ?MOST_ROUNDS ->
-                    try over(Which, A, This, Len, Cell, {Fn, Closure}, More) of
-                        miss -> generally(A, Token, This, Args);
-                        Done -> Done
-                    catch
-                        error:?JS_THROW(A1, Thrown) ->
-                            erlang:error(
-                              ?JS_THROW(A1#agent{gc_at = ?DUE_AFTER(A#agent.gc_at, A1)}, Thrown))
-                    end;
-                _ -> generally(A, Token, This, Args)
+    Cell = arena_get(This, Cells),
+    Len = case Cell of
+        {?SARRAY_TAG, Items, _} -> ?ITEM_COUNT(Items);
+        %% one with names of its own, or with more length than elements
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, {?ELEMS_DENSE, _}, _}
+          when not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props) ->
+            Length;
+        _ -> none
+    end,
+    case arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, Cells)) of
+        #s_closure{} = Closure when Len =< ?MOST_ROUNDS ->
+            try over(Which, A, This, Len, Cell, {Fn, Closure}, More) of
+                miss -> generally(A, Token, This, Args);
+                Done -> Done
+            catch
+                error:?JS_THROW(A1, Thrown) ->
+                    erlang:error(
+                      ?JS_THROW(A1#agent{gc_at = ?DUE_AFTER(A#agent.gc_at, A1)}, Thrown))
             end;
         _ -> generally(A, Token, This, Args)
     end;
 call(Which, A, Token, This, [])
   when ?IS_HANDLE(This), (Which =:= array_prototype_sort orelse Which =:= array_prototype_to_sorted) ->
-    case arena_get(This, ?CELLS(A)) of
-        {?SARRAY_TAG, Items, _} = Cell ->
-            Len = ?ITEM_COUNT(Items),
-            case Len =< ?MOST_ROUNDS andalso sortable(Items) of
-                false -> generally(A, Token, This, []);
-                Values ->
-                    case arc_rt_sorting_ffi:plain(Values) of
-                        {sorted, Sorted} -> arranged(Which, A, This, Len, Cell, Sorted);
-                        {unsorted, _} -> generally(A, Token, This, [])
-                    end
-            end;
-        _ -> generally(A, Token, This, [])
+    Cell = arena_get(This, ?CELLS(A)),
+    case sortable(Cell) of
+        false -> generally(A, Token, This, []);
+        Values ->
+            case arc_rt_sorting_ffi:plain(Values) of
+                {sorted, Sorted} -> arranged(Which, A, This, length(Values), Cell, Sorted);
+                {unsorted, _} -> generally(A, Token, This, [])
+            end
     end;
 call(_, A, Token, This, Args) -> generally(A, Token, This, Args).
 
@@ -70,7 +72,8 @@ over(array_prototype_for_each, A, Obj, Len, Cell, Fn, More) ->
             Call = prepared(A1, Fn, This),
             {undefined, ?ARRAY:array_for_each_loop(A1, Obj, Idx, Len, Call)}
     end;
-over(array_prototype_map, A, Obj, Len, {_, _, Proto} = Cell, Fn, More) ->
+over(array_prototype_map, A, Obj, Len, Cell, Fn, More) ->
+    Proto = element(?ARRAY_PROTO, Cell),
     case arc_rt_plain_array_ffi:species(A, Proto) of
         no -> miss;
         A0 ->
@@ -83,7 +86,8 @@ over(array_prototype_map, A, Obj, Len, {_, _, Proto} = Cell, Fn, More) ->
                     ?ARRAY:finish_array(A2, Els, Len)
             end
     end;
-over(array_prototype_filter, A, Obj, Len, {_, _, Proto} = Cell, Fn, More) ->
+over(array_prototype_filter, A, Obj, Len, Cell, Fn, More) ->
+    Proto = element(?ARRAY_PROTO, Cell),
     case arc_rt_plain_array_ffi:species(A, Proto) of
         no -> miss;
         A0 ->
@@ -119,9 +123,9 @@ over(array_prototype_find_index, A, Obj, Len, Cell, Fn, More) ->
         {{found, _, Idx}, A1} -> {Idx, A1};
         {not_found, A1} -> {-1, A1}
     end;
-over(Which, A, Obj, Len, {_, Items, _} = Cell, {_, Closure} = Fn, _)
+over(Which, A, Obj, Len, Cell, {_, Closure} = Fn, _)
   when Which =:= array_prototype_sort; Which =:= array_prototype_to_sorted ->
-    case sortable(Items) of
+    case sortable(Cell) of
         false -> miss;
         [_, _ | _] = Values ->
             {Sorted, A1} = case arc_interp_sort_ffi:by(A, Closure, Values) of
@@ -133,9 +137,14 @@ over(Which, A, Obj, Len, {_, Items, _} = Cell, {_, Closure} = Fn, _)
     end.
 
 %% what has to be put in order, or false where some are left out of that
-sortable(Items) ->
-    Values = arc_tree_array_ffi:to_list(Items),
-    all_there(Values) andalso Values.
+sortable({?SARRAY_TAG, Items, _}) ->
+    ?ITEM_COUNT(Items) =< ?MOST_ROUNDS andalso there(arc_tree_array_ffi:to_list(Items));
+sortable({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, {?ELEMS_DENSE, Items}, true}) ->
+    ?ITEM_COUNT(Items) =:= Len andalso Len =< ?MOST_ROUNDS
+        andalso there(arc_tree_array_ffi:to_list(Items));
+sortable(_) -> false.
+
+there(Values) -> all_there(Values) andalso Values.
 
 all_there([V | Vs]) when V =/= ?ELEMS_HOLE, V =/= undefined -> all_there(Vs);
 all_there(Rest) -> Rest =:= [].
@@ -143,10 +152,15 @@ all_there(Rest) -> Rest =:= [].
 arranged(array_prototype_to_sorted, A, _, _, _, Values) ->
     Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, A#agent.realm),
     arc_rt_store_ffi:cell_new(A, {?SARRAY_TAG, arc_tree_array_ffi:from_list(Values), Proto});
-arranged(array_prototype_sort, #agent{cells = Cells} = A, Obj, Len, {_, _, Proto} = Cell, Values) ->
+arranged(array_prototype_sort, #agent{cells = Cells} = A, Obj, Len, Cell, Values) ->
     case arena_get(Obj, Cells) of
         Cell ->
-            Cell1 = {?SARRAY_TAG, arc_tree_array_ffi:from_list(Values), Proto},
+            Items = arc_tree_array_ffi:from_list(Values),
+            Cell1 = case Cell of
+                {?SARRAY_TAG, _, Proto} -> {?SARRAY_TAG, Items, Proto};
+                {?SOBJECT_TAG, Kind, Proto, Props, _, Ext} ->
+                    {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_DENSE, Items}, Ext}
+            end,
             {Obj, A#agent{cells = arc_rt_arena_ffi:set(Obj, Cell1, Cells)}};
         _ -> {Obj, 'arc@rt@builtins@array_sort':write_sort_result(A, Obj, Values, Len, 0)}
     end.
@@ -256,8 +270,14 @@ runs(How, Idx, End, Acc, A, #calls{obj = Obj} = Calls) ->
     runs(How, Idx, End, Acc, A, Calls, Cells, arena_get(Obj, Cells)).
 
 runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
-    case Cell of
-        {?SARRAY_TAG, Items, _} ->
+    Held = case Cell of
+        {?SARRAY_TAG, Items0, _} -> Items0;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, {?ELEMS_DENSE, Items0}, _} -> Items0;
+        _ -> none
+    end,
+    case Held of
+        none -> {Idx, Acc, A};
+        Items ->
             case arc_tree_array_ffi:run_at(Idx, Items) of
                 {Base, Slots} ->
                     Vs = side_by_side(Slots, Idx - Base, End - Base),
@@ -275,8 +295,7 @@ runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
                         _ -> Went
                     end;
                 none -> {Idx, Acc, A}
-            end;
-        _ -> {Idx, Acc, A}
+            end
     end.
 
 side_by_side(Slots, 0, Size) when tuple_size(Slots) =< Size -> tuple_to_list(Slots);
