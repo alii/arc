@@ -598,7 +598,7 @@ pub fn collect_in_run(
   case began < 0 {
     True -> collect_some(st, extra_roots)
     False ->
-      case is_run_major_due(st.store.meta, began) {
+      case is_run_major_wanted(st.store.meta, began) {
         True -> collect_run(st, extra_roots, began)
         False -> collect_run_minor(st, extra_roots, began)
       }
@@ -615,6 +615,11 @@ fn is_run_major_due(meta: StoreMeta, began: Int) -> Bool {
     is_major_due(meta, live, minors)
     || passed_over >= int.max(2 * meta.gc_threshold, live / 2)
   }
+}
+
+fn is_run_major_wanted(meta: StoreMeta, began: Int) -> Bool {
+  let piled_up = rt_store.binaries_piled_up()
+  piled_up && began < meta.young_start || is_run_major_due(meta, began)
 }
 
 fn collect_run_minor(
@@ -687,7 +692,7 @@ fn collect_between(
   count: Int,
 ) -> #(Watch, Agent) {
   let Watch(began:, seen:, ..) = watch
-  let after = case is_run_major_due(st.store.meta, began) {
+  let after = case is_run_major_wanted(st.store.meta, began) {
     True -> collect_run(st, handles(held), began)
     False ->
       collect_run_minor(st, handles(list.take(held, count - seen)), began)
@@ -706,7 +711,9 @@ pub const minors_per_major: Int = 32
 
 pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
   let meta = st.store.meta
-  let due = is_major_due(meta, meta.major_live, meta.minors_since_major)
+  let due =
+    rt_store.binaries_piled_up()
+    || is_major_due(meta, meta.major_live, meta.minors_since_major)
   case meta.young_start > 0 && !due {
     True -> collect_minor(st, extra_roots, meta.young_start)
     False -> collect(st, extra_roots)
@@ -1115,7 +1122,6 @@ fn collect_above(
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
-  let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
     list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h, ..a] })

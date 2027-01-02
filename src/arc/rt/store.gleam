@@ -57,10 +57,11 @@ fn in_room(collect_after: Bool, run: fn() -> a) -> a
 @external(erlang, "arc_rt_store_ffi", "collected")
 pub fn collected() -> Nil
 
-/// For a run that goes on for long: has the process's own collections stay cheap
-/// while it keeps long strings and buffers
-@external(erlang, "arc_rt_store_ffi", "room_for_binaries")
-pub fn room_for_binaries() -> Nil
+/// For before each collection in such a run: has the process's own collections stay cheap
+/// while it keeps long strings and buffers. Also says whether so much more of them
+/// gathered since the last look that only a major gc may free it
+@external(erlang, "arc_rt_store_ffi", "binaries_piled_up")
+pub fn binaries_piled_up() -> Bool
 
 /// what literals make is filed after this shape, apart from what follows a shape key
 /// by key, of which there may only be so many
