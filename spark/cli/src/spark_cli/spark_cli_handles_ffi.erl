@@ -1,5 +1,6 @@
 -module(spark_cli_handles_ffi).
 -export([start/0, close/2, clean/1, kind/2]).
+-export([start_kept/2, add/2, find/2, ask/2]).
 -export([bind/3, listen/3, connect/4, accept/2, name_of/3]).
 -export([configure/3, buffer_size/3, reset/2]).
 -export([bind_datagram/3, send_to/4, offer_to/4, receive_from/2]).
@@ -228,15 +229,6 @@ endpoint(#{addr := Ip, port := Port, scope_id := Scope}) when Scope =/= 0 ->
     {endpoint, unicode:characters_to_binary([inet:ntoa(Ip), "%", Zone]), Port};
 endpoint(#{addr := Ip, port := Port}) -> {endpoint, list_to_binary(inet:ntoa(Ip)), Port}.
 
-configure(Handles, Fd, {zlib_params, Level, Strategy}) ->
-    case find(Handles, Fd) of
-        {zlib, Stream} ->
-            case spark_zlib_ffi:tune(Stream, Level, Strategy) of
-                ok -> {ok, done};
-                {error, Code} -> {error, {failure, Code}}
-            end;
-        _ -> failure(ebadf)
-    end;
 configure(Handles, Fd, Setting) ->
     with_socket(Handles, Fd, fun(Socket) ->
         #{domain := Domain} = socket:info(Socket),
@@ -423,7 +415,7 @@ pass(Handles, Fd, Data, Passed, Timeout) ->
     Wait = case Timeout < 0 of true -> infinity; false -> Timeout end,
     case Wait =:= infinity orelse ready(Handles, Fd) of
         true -> pass(Handles, Fd, Data, Passed, Wait, rights);
-        false -> failure(etimedout)
+        false -> {ok, {number, 0}}
     end.
 
 pass(Handles, Fd, Data, Passed, Wait, rights) ->
@@ -432,8 +424,15 @@ pass(Handles, Fd, Data, Passed, Wait, rights) ->
             {ok, Number} = socket:getopt(Socket, {otp, fd}),
             Rights = #{level => socket, type => rights, data => <<Number:32/native>>},
             case socket:sendmsg(Channel, #{iov => [Data], ctrl => [Rights]}, [], Wait) of
-                ok -> {ok, done};
-                {ok, Rest} -> done(socket:send(Channel, Rest, infinity));
+                ok -> {ok, {number, byte_size(Data)}};
+                {ok, Rest} ->
+                    case socket:send(Channel, Rest, infinity) of
+                        ok -> {ok, {number, byte_size(Data)}};
+                        {error, Reason} -> failure(Reason)
+                    end;
+                {error, {timeout, Rest}} ->
+                    {ok, {number, byte_size(Data) - iolist_size(Rest)}};
+                {error, timeout} -> {ok, {number, 0}};
                 {error, {Reason, _}} -> failure(Reason);
                 {error, Reason} -> failure(Reason)
             end
@@ -478,7 +477,7 @@ close({handles, Keeper, Table} = Handles, Fd) ->
     case Thing of
         {socket, Socket} -> ask(Keeper, {let_go, Socket}), {ok, done};
         none -> {error, {failure, <<"EBADF">>}};
-        {zlib, Stream} -> spark_zlib_ffi:close(Stream), {ok, done};
+        {zlib, Stream} -> spark_inflate_ffi:close(Stream), {ok, done};
         {_, Pid} ->
             Pid ! {finish, self(), make_ref()},
             {ok, done}
@@ -488,16 +487,16 @@ close({handles, Keeper, Table} = Handles, Fd) ->
 %% program's own, since all of these come through `now`
 
 start_zlib(Handles, Stream) ->
-    case spark_zlib_ffi:open(Stream) of
-        {ok, Opened} -> {ok, {number, add(Handles, {zlib, Opened})}};
-        {error, Code} -> {error, {failure, Code}}
-    end.
+    {ok, {number, add(Handles, {zlib, spark_inflate_ffi:open(Stream)})}}.
 
-feed_zlib(Handles, Fd, Data, Flush) ->
+feed_zlib({handles, _, Table} = Handles, Fd, Data, IsLast) ->
     case find(Handles, Fd) of
         {zlib, Stream} ->
-            case spark_zlib_ffi:feed(Stream, Data, Flush) of
-                {ok, Out} -> {ok, {bytes, Out}};
+            {Answer, Next} = spark_inflate_ffi:feed(Stream, Data, IsLast),
+            ets:insert(Table, {Fd, {zlib, Next}}),
+            case Answer of
+                {ok, Out} when is_binary(Out) -> {ok, {bytes, Out}};
+                {ok, Left} -> {ok, {number, Left}};
                 {error, Code} -> {error, {failure, Code}}
             end;
         _ -> failure(ebadf)
@@ -513,7 +512,7 @@ feed_zlib(Handles, Fd, Data, Flush) ->
 %%
 %% `Vm` is {vm, OwnsStdio, Write, FilePath}
 spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
-    case find_program(File, Env, Cwd) of
+    case with_room(find_program(File, Env, Cwd)) of
         {error, Reason} -> failure(Reason);
         {ok, Path} ->
             Folder = private_folder(),
@@ -583,6 +582,17 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
             end
     end.
 
+%% a child takes some open files for its pipes, and when there are too many already
+%% it's better to hear of that before there is one
+with_room({error, _} = Failed) -> Failed;
+with_room(Found) ->
+    Tried = [prim_file:open("/dev/null", [read]) || _ <- lists:seq(1, 9)],
+    [prim_file:close(File) || {ok, File} <- Tried],
+    case [Failed || {error, _} = Failed <- Tried] of
+        [] -> Found;
+        [Failed | _] -> Failed
+    end.
+
 %% what the shell does for a stream, the pipe that this needs, and what we do with
 %% our end of it
 plan(Handles, Kind, N, {vm, Owns, _, FilePath}, Pipe) ->
@@ -637,11 +647,15 @@ private_name(End) ->
     filename:join(case os:getenv("TMPDIR") of false -> "/tmp"; T -> T end,
                   "spark-" ++ os:getpid() ++ "-" ++ End).
 
+%% a killed program with the same pid may have left a folder behind
 private_folder() ->
     Folder = private_name(integer_to_list(erlang:unique_integer([positive]))),
-    ok = file:make_dir(Folder),
-    ok = file:change_mode(Folder, 8#700),
-    Folder.
+    case file:make_dir(Folder) of
+        ok ->
+            ok = file:change_mode(Folder, 8#700),
+            Folder;
+        {error, eexist} -> private_folder()
+    end.
 
 channel_listener(Plans) ->
     case [Path || {_, _, {channel, Path}} <- Plans] of

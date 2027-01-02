@@ -24,6 +24,14 @@ const schemeOnly = new Set([
   "vfs",
 ]);
 
+// modules that are only there when an option asks for them
+const gated = {
+  __proto__: null,
+  "stream/iter": "--experimental-stream-iter",
+  "zlib/iter": "--experimental-stream-iter",
+};
+const isOpen = (id) => gated[id] === undefined || getOptionValue(gated[id]);
+
 const bare = (name) => (name.startsWith("node:") ? name.slice(5) : name);
 
 // node's own files are only in here once a test has asked for one
@@ -45,6 +53,7 @@ class BuiltinModule {
     loop.modules
       .names()
       .filter((name) => name.startsWith("node:"))
+      .filter((name) => isOpen(bare(name)))
       .map((name) => [bare(name), new BuiltinModule(bare(name))]),
   );
   constructor(id) {
@@ -168,6 +177,8 @@ const homes = {
   "node:querystring": ["internal/querystring"],
   "node:readline": ["internal/readline"],
   "node:stream": ["internal/streams"],
+  "node:stream/iter": ["internal/streams/iter"],
+  "node:zlib/iter": ["internal/streams/iter/transform"],
   "node:stream/web": ["internal/webstreams"],
   "node:test": ["internal/test_runner", "internal/error_serdes", "internal/watch_mode"],
   "node:timers": ["internal/timers", "internal/linkedlist", "internal/priority_queue"],
@@ -181,9 +192,7 @@ const homes = {
 };
 
 internal.addLoader(
-  (id) => {
-    throw new Error("no module " + id + " here");
-  },
+  () => undefined,
   (id) => {
     if (id !== "internal/bootstrap/realm") throw new Error("no module " + id + " here");
     return { BuiltinModule, internalBinding: internal.internalBinding };
@@ -7579,13 +7588,13 @@ loop.runMain = () => {
 
 // only says whether a file is valid
 function check(file) {
-  const found = Module._findPath(file, null, true) || file;
+  const found = Module._resolveFilename(file);
   const source = fs.readFileSync(found, "utf8");
   const isModule = found.endsWith(".mjs")
     || (found.endsWith(".js") && nearestPackage(found)?.[2] === "module")
     || compiler.containsModuleSyntax(source);
   if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
-  else wraps.compileFunction(source, found, parameters);
+  else loader.wrapSafe(found, source, undefined, "commonjs");
 }
 
 const packages = load("internal/modules/package_json_reader");

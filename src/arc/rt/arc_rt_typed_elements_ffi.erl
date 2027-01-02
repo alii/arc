@@ -3,7 +3,7 @@
 %% times what their bytes do
 -module(arc_rt_typed_elements_ffi).
 -export([values/2, encode/2, append/3, encode_elements/3, converted/3, reversed/2, join/5,
-         decode/3, encode_numbers/3]).
+         decode/3, encode_numbers/3, size_of/1]).
 
 -include("arc_rt_layout.hrl").
 
@@ -24,6 +24,7 @@ size_of({num_kind, Kind}) ->
         uint32_kind -> 4;
         int16_kind -> 2;
         uint16_kind -> 2;
+        float16_kind -> 2;
         _ -> 1
     end;
 size_of({big_kind, _}) -> 8.
@@ -54,6 +55,7 @@ decode({_, Kind}, Bin, Tail) ->
         float32_kind -> float32(Bin, Tail);
         int8_kind -> int8(Bin, Tail);
         int16_kind -> int16(Bin, Tail);
+        float16_kind -> float16(Bin, Tail);
         big_int64_kind -> int64(Bin, Tail);
         big_uint64_kind -> uint64(Bin, Tail)
     end.
@@ -85,6 +87,9 @@ float32(<<?INF32:32/little, R/binary>>, T) -> [js_inf | float32(R, T)];
 float32(<<?NEG_INF32:32/little, R/binary>>, T) -> [js_neg_inf | float32(R, T)];
 float32(<<_:32, R/binary>>, T) -> [js_nan | float32(R, T)];
 float32(<<>>, T) -> T.
+float16(<<V:16/little, R/binary>>, T) ->
+    [arc_rt_typed_array_bytes_ffi:half(V) | float16(R, T)];
+float16(<<>>, T) -> T.
 
 %% the bytes of Values, none when converting one of them could run code or throw
 encode(Kind, Values) -> found(encode(Kind, Values, <<>>)).
@@ -121,6 +126,7 @@ encode({_, Kind}, Values, Acc) when is_binary(Acc) ->
         float32_kind -> to_float32(Values, Acc);
         int8_kind -> to_8(Values, Acc);
         int16_kind -> to_16(Values, Acc);
+        float16_kind -> to_float16(Values, Acc);
         _ -> to_big64(Values, Acc)
     end.
 
@@ -158,6 +164,15 @@ to_clamped([V | Vs], Acc) ->
         N -> to_clamped(Vs, <<Acc/binary, (clamped(N))>>)
     end;
 to_clamped([], Acc) -> Acc.
+
+to_float16([V | Vs], Acc) ->
+    case number(V) of
+        miss -> miss;
+        N ->
+            Bits = arc_rt_typed_array_bytes_ffi:half_bits(N),
+            to_float16(Vs, <<Acc/binary, Bits:16/little>>)
+    end;
+to_float16([], Acc) -> Acc.
 
 to_big64([{js_bigint, N} | Vs], Acc) -> to_big64(Vs, <<Acc/binary, N:64/little>>);
 to_big64([_ | _], _) -> miss;

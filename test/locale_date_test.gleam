@@ -208,7 +208,7 @@ pub fn ranges_test() {
 }
 
 fn kept_formatters(eng: Engine(host)) -> Int {
-  list.length(engine.agent(eng).store.meta.date_formatters)
+  list.length(engine.agent(eng).store.meta.formatters.dates)
 }
 
 pub fn formatters_are_reused_test() {
