@@ -1311,9 +1311,20 @@ elem_general(Key, St, ?ENV, N, Pc, Recv) ->
             Operands = [Key, Recv | St],
             case by_proxy(A, Recv, Key) of
                 {K, Behind} -> ?PROXY:get(Recv, St, ?ENV, N, Pc, K, get_elem, Operands, Behind);
-                _ -> ?CORE:via(get_elem, Operands, ?ENV, N, Pc, c)
+                none ->
+                    case by_accessor(A, Recv, Key) of
+                        {accessor, {?SOME, Getter}, _} ->
+                            ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv);
+                        _ -> ?CORE:via(get_elem, Operands, ?ENV, N, Pc, c)
+                    end
             end;
         V -> ?GO(N, V, St)
+    end.
+
+by_accessor(A, Recv, Key) ->
+    case arc_rt_val_ffi:property_key_of(Key) of
+        {_, _, _} = K -> arc_interp_prop_ffi:find_accessor(A, Recv, K);
+        _ -> no_accessor
     end.
 
 %% what Key is to a proxy, and what the proxy is for
