@@ -944,3 +944,13 @@ console.log(new C(1, 2).m(3, 4)());",
     "3\n1,2,3,9\n1,3,3,2\n6\n2,3\n2,3,4\n1\n",
   )
 }
+
+const call_in_parentheses_src =
+  "var o={y:4,f:function(v){return this.y+v},g:{y:5,f:function(v){return this.y+v}}},n=null;console.log((o.f)(1),((o['f']))(1),(o.f)?.(1),(o?.f)(1),(o?.g.f)(1),(o.h?.().f)?.(1));try{(n?.f)(1)}catch(e){console.log(e.name)}"
+
+pub fn call_in_parentheses_diff_test() {
+  let i = aot_harness.run_interpreted(call_in_parentheses_src)
+  let c = aot_harness.run_compiled(call_in_parentheses_src)
+  assert i.stdout == <<"5 5 5 5 6 undefined\nTypeError\n":utf8>>
+  assert c.stdout == i.stdout
+}

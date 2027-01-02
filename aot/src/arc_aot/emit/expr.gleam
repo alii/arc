@@ -2033,11 +2033,29 @@ fn emit_chain_callee(
       use f <- anf.then(emit_member_get(o, prop))
       anf.pure(CalleeAndThis(f, o))
     }
+    ast.ParenthesizedExpression(..) ->
+      emit_callee_in_parens(ast_util.unwrap_parens(callee))
     _ -> {
       use f <- anf.then(emit_chain(callee, exit, undef))
-      anf.pure(CalleeAndThis(f, undef))
+      use consts <- anf.then(consts())
+      anf.pure(CalleeAndThis(f, consts.undef))
     }
   }
+}
+
+// (a.b)() is a call on a, as a.b() is. In (a?.b)() the chain ends at the
+// parenthesis, so the call runs even where a is nullish
+fn emit_callee_in_parens(callee: ast.Expression) -> Build(CalleeAndThis) {
+  use consts <- anf.then(consts())
+  use nullish <- anf.then(anf.make_tuple([consts.undef, consts.undef]))
+  use pair <- anf.then({
+    use exit <- anf.let_block
+    use pair <- anf.then(emit_chain_callee(callee, exit, nullish))
+    anf.make_tuple([pair.callee, pair.this])
+  })
+  use f <- anf.then(anf.let_(anf.tuple_get(pair, 0)))
+  use this <- anf.then(anf.let_(anf.tuple_get(pair, 1)))
+  anf.pure(CalleeAndThis(f, this))
 }
 
 // §13.5.3 typeof unresolvable is "undefined", never throws
@@ -2168,7 +2186,7 @@ fn emit_apply_arguments(
 }
 
 fn emit_plain_call(ex: ast.Expression) -> Build(ir.Value) {
-  let assert ast.CallExpression(_, callee, args) = ex
+  let assert ast.CallExpression(span, callee, args) = ex
   case callee {
     ast.SuperExpression(_) -> emit_super_call(args)
     ast.MemberExpression(_, ast.SuperExpression(_), prop) -> {
@@ -2239,6 +2257,16 @@ fn emit_plain_call(ex: ast.Expression) -> Build(ir.Value) {
             },
             args,
           )
+        ast.MemberExpression(..) as member
+        | ast.OptionalMemberExpression(..) as member ->
+          case ast_util.chain_has_optional(member) {
+            False -> emit_plain_call(ast.CallExpression(span, member, args))
+            True -> {
+              use pair <- anf.then(emit_callee_in_parens(member))
+              use args_l <- anf.then(emit_args_list(args))
+              emit_call(pair.callee, pair.this, args_l)
+            }
+          }
         _ -> emit_generic_call(callee, args)
       }
   }

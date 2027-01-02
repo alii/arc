@@ -3346,8 +3346,40 @@ fn emit_chain_callee(
       use e <- result.map(emit_expr(e, key))
       #(MethodCall, emit_get_elem_method(e))
     }
+    ast.ParenthesizedExpression(..) -> emit_callee_in_parens(e, callee)
     other -> {
       use e <- result.map(emit_chain(e, other, exits))
+      #(PlainCall, e)
+    }
+  }
+}
+
+// (a.b)() is a call on a, as a.b() is. In (a?.b)() the chain ends at the
+// parenthesis, so the call runs even where a is nullish, on [undefined, undefined]
+fn emit_callee_in_parens(
+  e: Emitter,
+  callee: ast.Expression,
+) -> Result(#(CallForm, Emitter), EmitError) {
+  case ast_util.unwrap_parens(callee) {
+    ast.MemberExpression(..) as member
+    | ast.OptionalMemberExpression(..) as member -> {
+      let #(nullish_callee_pair, e) = fresh_label(e)
+      let #(nullish, e) = fresh_label(e)
+      let #(end_label, e) = fresh_label(e)
+      let exits = ChainExits(end: nullish, nullish_callee_pair:)
+      use #(form, e) <- result.map(emit_chain_callee(e, member, exits))
+      use <- bool.guard(!ast_util.chain_has_optional(member), #(form, e))
+      let e = emit_ir(e, IrJump(end_label))
+      let e = emit_ir(e, IrLabel(nullish_callee_pair))
+      let e = emit_op(e, opcode.Pop)
+      let e = emit_op(e, opcode.Pop)
+      let e = push_const(e, mk_undefined())
+      let e = emit_ir(e, IrLabel(nullish))
+      let e = push_const(e, mk_undefined())
+      #(form, emit_ir(e, IrLabel(end_label)))
+    }
+    other -> {
+      use e <- result.map(emit_expr(e, other))
       #(PlainCall, e)
     }
   }
@@ -3898,8 +3930,8 @@ fn emit_call(
         ast.Identifier(name:, ..), [_, ..] ->
           emit_var_get_as_callee(e, name) |> emit_call_args(args, MethodCall)
         _, _ -> {
-          use e <- result.try(emit_expr(e, callee))
-          emit_call_args(e, args, PlainCall)
+          use #(form, e) <- result.try(emit_callee_in_parens(e, callee))
+          emit_call_args(e, args, form)
         }
       }
   }
