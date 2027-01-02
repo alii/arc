@@ -637,11 +637,15 @@ private_name(End) ->
     filename:join(case os:getenv("TMPDIR") of false -> "/tmp"; T -> T end,
                   "spark-" ++ os:getpid() ++ "-" ++ End).
 
+%% a killed program with the same pid may have left a folder behind
 private_folder() ->
     Folder = private_name(integer_to_list(erlang:unique_integer([positive]))),
-    ok = file:make_dir(Folder),
-    ok = file:change_mode(Folder, 8#700),
-    Folder.
+    case file:make_dir(Folder) of
+        ok ->
+            ok = file:change_mode(Folder, 8#700),
+            Folder;
+        {error, eexist} -> private_folder()
+    end.
 
 channel_listener(Plans) ->
     case [Path || {_, _, {channel, Path}} <- Plans] of
