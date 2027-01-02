@@ -1,7 +1,7 @@
 import arc/internal/ordered_entries
 import arc/internal/tree_array
 import arc/rt/arena.{type Arena}
-import arc/rt/bytecode.{type SuspendedFrame, SuspendedFrame}
+import arc/rt/bytecode.{type FuncTemplate, type SuspendedFrame, SuspendedFrame}
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -623,6 +623,7 @@ fn collect_above_kept(
       Some,
     )
   let live_count = count + survivors
+  let #(threaded_before, ran_before) = still_kept(meta)
   Agent(
     ..st,
     cells:,
@@ -650,9 +651,9 @@ fn collect_above_kept(
         run_major_began: 0,
         plain_index_protos: dict.new(),
         threaded: dict.new(),
-        threaded_before: meta.threaded,
+        threaded_before:,
         ran_once: dict.new(),
-        ran_before: ran(meta),
+        ran_before:,
         thread_keys: dict.new(),
         draft_runs: dict.new(),
         checked_subject: types.mk_string(""),
@@ -822,13 +823,37 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
 /// function that ran once counts as new again
 const most_ran_before = 4096
 
-fn ran(meta: types.StoreMeta) -> Dict(Int, Nil) {
+fn ran(meta: types.StoreMeta) -> Dict(Int, Int) {
   let before = case dict.size(meta.ran_before) > most_ran_before {
     True -> dict.new()
     False -> meta.ran_before
   }
   use ids, id, _ <- dict.fold(meta.ran_once, before)
-  dict.insert(ids, id, Nil)
+  dict.insert(ids, id, 0)
+}
+
+/// code that had to be built again may have to be once more, as when each call of
+/// a function makes the same many closures anew and runs every one a few times.
+/// So from then on it stays through this many full gcs that nothing asked for it in
+const gcs_unused = 8
+
+/// the code that a full gc leaves for the next one to look at, and what it says
+/// of the code it drops
+fn still_kept(
+  meta: types.StoreMeta,
+) -> #(Dict(Int, FuncTemplate), Dict(Int, Int)) {
+  use #(kept, before) as acc, id, code <- dict.fold(meta.threaded_before, #(
+    meta.threaded,
+    ran(meta),
+  ))
+  case dict.has_key(meta.threaded, id), dict.get(before, id) {
+    True, _ -> acc
+    False, Ok(left) if left > 0 -> #(
+      dict.insert(kept, id, code),
+      dict.insert(before, id, left - 1),
+    )
+    False, _ -> #(kept, dict.insert(before, id, gcs_unused))
+  }
 }
 
 // A major gc of what a run has made since next_id was `began`. Any older cell may

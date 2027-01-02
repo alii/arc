@@ -123,6 +123,40 @@ pub fn functions_that_are_gone_are_forgotten_test() {
   assert dict.size(engine.agent(eng).store.meta.ran_before) < 5000
 }
 
+fn collect(eng: Engine(Nil), times: Int) -> Engine(Nil) {
+  case times {
+    0 -> eng
+    _ -> {
+      // does nothing when nothing was made since the last time
+      let #(_, eng) = run(eng, "for (let i = 0; i < 3000; i++) ({ i }); 0")
+      collect(engine.collect_garbage(eng), times - 1)
+    }
+  }
+}
+
+pub fn code_that_was_built_again_stays_for_longer_test() {
+  let eng: Engine(Nil) = engine.new()
+  let source =
+    "function make() { return (n) => ({ n }).n + 1 }
+     make()(1); make()(2); make()(3); var f = make(); 0"
+  let #(_, eng) = run(eng, source)
+  let id = template(eng, "f").id
+  let has_code = fn(eng: Engine(Nil)) {
+    let meta = engine.agent(eng).store.meta
+    dict.has_key(meta.threaded, id) || dict.has_key(meta.threaded_before, id)
+  }
+  assert has_code(eng)
+  let eng = collect(eng, 2)
+  assert !has_code(eng)
+  let #(_, eng) = run(eng, "f(1); make()(2); f = make(); 0")
+  assert template(eng, "f").id == id
+  let eng = collect(eng, 9)
+  assert has_code(eng)
+  let #(seen, eng) = run(eng, "f(4)")
+  assert seen == "5"
+  assert !has_code(collect(eng, 11))
+}
+
 // how many functions of a script have code that one function object ran, that
 // went with the object, and that stays
 fn codes(eng: Engine(Nil)) -> #(Int, Int, Int) {
