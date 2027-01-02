@@ -7,7 +7,6 @@
 -export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
--export([code_name/1]).
 
 -include_lib("kernel/include/file.hrl").
 
