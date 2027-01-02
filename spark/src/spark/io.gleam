@@ -164,7 +164,8 @@ pub type Want {
   /// a Channel and -1 for the others
   Spawn(command: Command)
   /// how a child that Spawn started ended, once it has. The answer is Numbers:
-  /// its exit code, then the signal that ended it or 0
+  /// its exit code, then the signal that ended it or 0. Spark asks once for each
+  /// child, so nothing needs to be kept of it after that
   WaitFor(pid: Int)
   /// start another program, give it `input` and answer with Ran once it's over.
   /// After `timeout` milliseconds, unless that's 0, or once a stream has more

@@ -550,9 +550,11 @@ spawn_child(Handles, {command, File, Called, Args, Env, Cwd, Stdio}, Vm) ->
                         {os_pid, OsPid} = erlang:port_info(Port, os_pid),
                         starts(Handles, OsPid, Started),
                         Self ! {Ref, OsPid},
+                        %% what it took to start one can come to 2 MB
+                        erlang:garbage_collect(),
                         Ending = watch(Port, Listener, Folder, []),
-                        started_ended(Handles, OsPid),
-                        ended(Ending)
+                        drop(Handles, {started, OsPid}),
+                        ended(Handles, OsPid, Ending)
                 catch
                     error:Reason -> Self ! {Ref, refused, Reason}
                 end
@@ -906,11 +908,15 @@ watch(Port, Listener, Folder, Copiers) ->
         {'EXIT', Pid, Reason} when is_pid(Pid) -> exit(Reason)
     end.
 
-ended(Ending) ->
+%% as with a system's own, nothing is left of a child once somebody has heard how
+%% it ended
+ended(Handles, OsPid, Ending) ->
     receive
-        {wait, From, Ref} -> From ! {Ref, Ending}, ended(Ending);
+        {wait, From, Ref} ->
+            drop(Handles, {child, OsPid}),
+            From ! {Ref, Ending};
         {'EXIT', Pid, Reason} when is_pid(Pid) -> exit(Reason);
-        _ -> ended(Ending)
+        _ -> ended(Handles, OsPid, Ending)
     end.
 
 %% erlang adds 128 to the signal that ended a program, as a shell does
@@ -1097,8 +1103,8 @@ hold_signal({handles, _, Table} = Handles, OsPid, Signal) ->
 starts({handles, _, Table}, OsPid, Started) ->
     try ets:insert(Table, {{started, OsPid}, Started}) catch error:badarg -> true end.
 
-started_ended({handles, _, Table}, OsPid) ->
-    try ets:delete(Table, {started, OsPid}) catch error:badarg -> true end.
+drop({handles, _, Table}, Key) ->
+    try ets:delete(Table, Key) catch error:badarg -> true end.
 
 starting(Started) ->
     not filelib:is_file(Started) andalso filelib:is_dir(filename:dirname(Started)).
