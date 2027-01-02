@@ -57,6 +57,7 @@
 -define(REALM_MAP, 18).
 -define(REALM_SET, 19).
 -define(REALM_DATE, 24).
+-define(REALM_ARRAY_BUFFER, 28).
 -define(REALM_TYPED_ARRAYS, 30).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
@@ -305,6 +306,7 @@
 -define(STRINGOBJ_VALUE, 2).
 -define(TYPEDARRAYOBJ_TAG, typed_array_obj).
 -define(ARRAYBUFFEROBJ_TAG, array_buffer_obj).
+-define(DATAVIEWOBJ_TAG, data_view_obj).
 -define(MODULENS_TAG, module_namespace).
 
 -define(FNFLAGS_TAG, fn_flags).
@@ -455,6 +457,7 @@
 %% constants
 %% bytecode key.max_array_index, 2^32 - 2
 -define(MAX_ARRAY_INDEX, 4294967294).
+-define(MAX_STRING_BYTES, 268435456).
 %% limits.max_safe_integer, 2^53 - 1
 -define(MAX_SAFE_INT, 9007199254740991).
 %% proto chain hops a kernel walks before it answers miss

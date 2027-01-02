@@ -418,6 +418,9 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token)
        Which =:= array_prototype_includes; Which =:= array_prototype_index_of;
        Which =:= array_is_array; Which =:= typed_array_get_length ->
     call_plain(Fn, St, ?ENV, Site, Args, This, Token);
+call_native(Fn, St, ?ENV, Site, Args, This, {Group, _} = Token)
+  when Group =:= typed_array_n; Group =:= data_view_n; Group =:= array_buffer_n ->
+    ?PLAINLY(arc_rt_typed_calls_ffi:method(A, Token, This, Args));
 call_native(Fn, St, ?ENV, Site, Args, This, Token) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
 
