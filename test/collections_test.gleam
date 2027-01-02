@@ -190,3 +190,35 @@ pub fn a_small_map_used_as_a_queue_test() {
     )
     == "'0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,23,21,24,25,26,27,28,29 0'"
 }
+
+/// all of them and what an iterator has left, after entries went
+pub fn listing_keys_and_values_test() {
+  assert result(
+      "
+const wrong = [], K = i => i % 5 === 0 ? 'k' + i : i % 5 === 1 ? i : i % 5 === 2 ? i + 0.5 : i % 5 === 3 ? -i : { i };
+const same = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+for (const size of [0, 1, 2, 3, 7, 8, 9, 16, 17, 40, 64, 65, 300])
+  for (const gone of ['none', 'first', 'last', 'some', 'most', 'all'])
+    for (const again of [false, true]) {
+      const m = new Map(), s = new Set(), keys = [], values = [];
+      const put = (k, v) => { m.set(k, v); s.add(k); keys.push(k); values.push(v); };
+      for (let i = 0; i < size; i++) put(K(i), [i]);
+      const out = { none: () => false, first: i => i === 0, last: i => i === size - 1, some: i => i % 3 === 1, most: i => i % 8 !== 3, all: () => true }[gone];
+      for (let i = size - 1; i >= 0; i--) if (out(i)) { m.delete(keys[i]); s.delete(keys[i]); keys.splice(i, 1); values.splice(i, 1); }
+      if (again) { put(NaN, 'nan'); put(undefined, null); }
+      const at = name => wrong.push([name, size, gone, again].join(' '));
+      if (!same([...s], keys)) at('set'); if (!same([...m.keys()], keys)) at('keys'); if (!same([...m.values()], values)) at('values');
+      if (!same([...s.values(), 'end'], [...keys, 'end'])) at('followed'); if (!same(Array.from(s), keys)) at('from'); if (!same(Array.from(m.values()), values)) at('from values');
+      if (!same([...s.entries()].flat(), keys.flatMap(k => [k, k]))) at('pairs'); if (!same([...m].map(e => e[1]), values)) at('entries');
+      if (!same([...new Set(s)], keys)) at('copy'); if (!same([...new Map(m).values()], values)) at('copied map'); if (!same([...new Set(keys)], keys)) at('of list');
+      for (const begun of [1, 2, 9]) {
+        const k = m.keys(), v = m.values(), e = s.entries(); for (let i = 0; i < begun; i++) { k.next(); v.next(); e.next(); }
+        if (!same([...k], keys.slice(begun))) at('keys from ' + begun); if (!same([...v], values.slice(begun))) at('values from ' + begun);
+        if (!same([...e].map(x => x[0]), keys.slice(begun))) at('pairs from ' + begun); const [...r] = k; if (r.length) at('over');
+      }
+    }
+wrong.join()
+",
+    )
+    == "''"
+}

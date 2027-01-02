@@ -14,7 +14,7 @@
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [there/2, method/1]}).
+-compile({inline, [key/1, there/2, method/1]}).
 
 %% the ways to iterate, by their places in that tuple
 -define(ARRAY, 3).
@@ -235,13 +235,11 @@ spread(St, {?ARC_ITER, V, From, _, View}) when ?IS_HANDLE(V) ->
                 All -> lists:nthtail(min(From, Len), All)
             end;
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _} when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
-            Entries = live(Table, From),
             case View of
-                ?VIEW_VALUES -> [X || {_, X} <- Entries];
-                ?VIEW_KEYS -> [arc_rt_val_ffi:map_key_value(K) || {K, _} <- Entries];
-                ?VIEW_ENTRIES when Tag =:= ?SETOBJ_TAG ->
-                    changed(pairs([{X, X} || {_, X} <- Entries], St));
-                ?VIEW_ENTRIES -> changed(pairs(Entries, St))
+                ?VIEW_VALUES -> arc_ordered_entries_ffi:values(Table, From);
+                ?VIEW_KEYS -> keys(Table, From);
+                ?VIEW_ENTRIES when Tag =:= ?SETOBJ_TAG -> changed(twice(Table, From, St));
+                ?VIEW_ENTRIES -> changed(pairs(live(Table, From), St))
             end;
         _ -> observable
     end;
@@ -299,7 +297,7 @@ values(St, Id) when ?IS_HANDLE(Id) ->
                 {?SETOBJ_TAG, Table} when ?ITERATES_AS_CLASS(Props) ->
                     case known(St, ?SET, Proto) of
                         miss -> observable;
-                        St1 -> {plain, [V || {_, V} <- live(Table, 0)], St1}
+                        St1 -> {plain, arc_ordered_entries_ffi:values(Table, 0), St1}
                     end;
                 {?MAPOBJ_TAG, Table} when ?ITERATES_AS_CLASS(Props) ->
                     case known(St, ?MAP, Proto) of
@@ -495,20 +493,19 @@ rest(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Cell) when 
     case Proto =:= {?SOME, element(IterProto, Realm)}
          andalso known(St, Way, element(?BUILTINPAIR_AS_PROTO, element(Class, Realm))) of
         St1 when is_tuple(St1) ->
-            Entries = case arc_rt_arena_ffi:get(Of, element(?AGENT_CELLS, St)) of
-                {?SOBJECT_TAG, {_, Table}, _, _, _, _} when From >= 0 -> live(Table, From);
-                _ -> []
+            {Table, Cursor} = case arc_rt_arena_ffi:get(Of, element(?AGENT_CELLS, St)) of
+                {?SOBJECT_TAG, {_, T}, _, _, _, _} when From >= 0 -> {T, From};
+                _ -> {arc_ordered_entries_ffi:new(), 0}
             end,
             St2 = arc_rt_store_ffi:cell_set(
                 St1, Id,
                 setelement(?SOBJECT_KIND, Cell, {Tag, Of, -1, Kind})),
             case Kind of
-                ?MAPITER_KEYS ->
-                    {plain, [arc_rt_val_ffi:map_key_value(K) || {K, _} <- Entries], St2};
+                ?MAPITER_KEYS -> {plain, keys(Table, Cursor), St2};
                 _ when Kind =:= ?MAPITER_VALUES; Kind =:= ?SETITER_VALUES ->
-                    {plain, [V || {_, V} <- Entries], St2};
-                _ when Tag =:= ?SETITERATOR_TAG -> pairs([{V, V} || {_, V} <- Entries], St2);
-                _ -> pairs(Entries, St2)
+                    {plain, arc_ordered_entries_ffi:values(Table, Cursor), St2};
+                _ when Tag =:= ?SETITERATOR_TAG -> twice(Table, Cursor, St2);
+                _ -> pairs(live(Table, Cursor), St2)
             end;
         _ -> observable
     end.
@@ -557,6 +554,14 @@ rest_of_array(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Ce
             end;
         _ -> observable
     end.
+
+keys(Table, From) -> [key(K) || K <- arc_ordered_entries_ffi:keys(Table, From)].
+
+key(K) when is_integer(K), K >= 0 -> K;
+key(K) -> arc_rt_val_ffi:map_key_value(K).
+
+twice(Table, From, St) ->
+    pairs([{V, V} || V <- arc_ordered_entries_ffi:values(Table, From)], St).
 
 pairs(Entries, St) ->
     {Arrays, St1} =
