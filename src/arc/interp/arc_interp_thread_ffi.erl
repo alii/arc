@@ -2477,7 +2477,7 @@ dropped(0, List) -> List;
 dropped(_, []) -> [];
 dropped(Count, [_ | List]) -> dropped(Count - 1, List).
 
-literal_shape(Shapes, Step) -> ?SHAPED_NEXT(Shapes, 0, Step).
+literal_shape(Shapes, Step) -> ?SHAPED_NEXT(Shapes, ?BEFORE_LITERALS_SHAPE, Step).
 
 literal(Shape, Count, S, N) when ?IS_OP(N) ->
     case {Count, S} of

@@ -560,7 +560,7 @@ parsed_object([], St, Keys, Values) ->
 %% are few enough shapes that text nobody vouches for cannot fill memory with them
 object_cell(St, Seen, Keys, Values) when length(Keys) =< ?MAX_SHAPE_SLOTS ->
     Step = iolist_to_binary(joined(Keys, [])),
-    case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), 0, Step) of
+    case ?SHAPED_NEXT(?STORED(?STORE_SHAPES, St), ?BEFORE_LITERALS_SHAPE, Step) of
         {_, _} = Shape -> {shaped_cell(St, Shape, Values), St, Seen};
         miss -> new_keys(erlang:crc32(Step), St, Seen, Keys, Values)
     end;

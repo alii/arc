@@ -1141,7 +1141,7 @@ fn append_shaped(
   rt_store.cell_set(st, h, SShapedObject(shape:, proto:, slots:))
 }
 
-// a literal's shape is one step from the empty shape however many keys it has,
+// a literal's shape is one step from an empty shape however many keys it has,
 // filed under its keys joined by a byte no property name holds. The compilers
 // only ask for keys with distinct ids. Also called by name from arc_rt_obj_ic_ffi
 pub fn literal_shape(
@@ -1159,7 +1159,7 @@ fn shape_of_step(
 ) -> #(types.HeldShape, Agent) {
   let store = st.store
   let assert Ok(ShapeDesc(transitions:, ..) as empty) =
-    dict.get(store.shapes, 0)
+    dict.get(store.shapes, rt_store.before_literals)
     as "rt_obj: the empty shape is missing (engine invariant)"
   let known = dict.get(transitions, step) |> result.map(fn(to) { #(to, st) })
   use <- result.lazy_unwrap(known)
@@ -1172,7 +1172,7 @@ fn shape_of_step(
   let shapes =
     store.shapes
     |> dict.insert(
-      0,
+      rt_store.before_literals,
       ShapeDesc(..empty, transitions: dict.insert(transitions, step, held)),
     )
     |> dict.insert(

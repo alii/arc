@@ -3,6 +3,9 @@
 
 import arc/engine.{Returned}
 import arc/rt/limits
+import arc/rt/store as rt_store
+import arc/rt/types
+import gleam/int
 
 const start =
   "
@@ -165,4 +168,26 @@ pub fn names_made_while_running_get_a_bounded_number_of_shapes_test() {
     )
   assert engine.agent(eng).store.next_shape
     <= 2 * limits.max_keys_after_shape + 20
+}
+
+// a big program has many literals, and the objects of its classes are to have
+// shapes all the same
+pub fn literals_do_not_use_up_the_shapes_of_other_objects_test() {
+  let literals =
+    int.range(
+      from: 0,
+      to: limits.max_keys_after_shape + 10,
+      with: "",
+      run: fn(source, i) {
+        let n = int.to_string(i)
+        source <> "({ a" <> n <> ": 1, b" <> n <> ": 2 });"
+      },
+    )
+  let source =
+    literals <> "class P { constructor() { this.x = 1; this.y = 2 } } new P"
+  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
+  let agent = engine.agent(eng)
+  let assert types.KHandle(handle) = types.classify(value)
+  let assert types.SShapedObject(..) = rt_store.cell_get(agent, handle)
+  Nil
 }
