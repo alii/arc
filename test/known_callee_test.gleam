@@ -360,3 +360,67 @@ pub fn an_async_function_and_a_generator_read_as_cheaply_as_a_function_test() {
 
 @external(erlang, "rt_helpers_ffi", "reductions")
 fn reductions(run: fn() -> a) -> Int
+
+pub fn functions_and_classes_made_anew_are_called_as_cheaply_as_others_test() {
+  let assert Ok(#(_, eng)) =
+    engine.eval(
+      engine.new(),
+      "
+    function kept(n) { let s = 0; for (let i = 0; i < n; i++) s += one() + new Point(i).x; return s }
+    const one = () => 1;
+    class Point { constructor(x) { this.x = x } }
+    function anew(n) {
+      const one = () => 1;
+      class Point { constructor(x) { this.x = x } }
+      let s = 0;
+      for (let i = 0; i < n; i++) s += one() + new Point(i).x;
+      return s;
+    }
+    for (let i = 0; i < 20; i++) { kept(20); anew(20) }",
+    )
+  let cost = fn(name) {
+    let assert Ok(#(_, eng)) = engine.eval(eng, name <> "(10)")
+    use <- reductions
+    engine.eval(eng, name <> "(20000)")
+  }
+  assert cost("anew") * 10 < cost("kept") * 11
+}
+
+pub fn a_function_made_anew_has_its_own_variables_and_this_test() {
+  assert result(
+      "
+    function outer(k) {
+      const arrow = (a) => k + a;
+      function sloppy() { return this === globalThis }
+      function strict() { 'use strict'; return this === undefined }
+      class Point { constructor(a, b, c, d) { this.sum = k + a + b + c + d } }
+      let s = '';
+      for (let i = 0; i < 3; i++)
+        s += arrow(i) + [sloppy(), strict()].join() + new Point(i, 0, 0, 1).sum;
+      return s;
+    }
+    const seen = [];
+    for (let k = 0; k < 40; k++) seen.push(outer(k) === [0, 1, 2].map((i) => (k + i) + 'true,true' + (k + i + 1)).join(''));
+    String(seen.every(Boolean)) + seen.length
+  ",
+    )
+    == "'true40'"
+}
+
+pub fn a_call_with_many_arguments_finds_what_is_there_now_test() {
+  assert result(
+      "
+    const four = (f, x) => f(x, 2, 3, 4), five = (f, x) => f(x, 2, 3, 4, 5), six = (f, x) => f(x, 2, 3, 4, 5, 6);
+    const method = (o, x) => o.f(x, 2, 3, 4, 5), made = (C, x) => new C(x, 2, 3, 4).last;
+    const count = function () { return arguments.length }, last = (a, b, c, d, e) => e, max = Math.max;
+    class Four { constructor(a, b, c, d) { this.last = d } }
+    class Spread { constructor(...all) { this.last = all.length } }
+    const all = () => [count, last, max, count.bind(0, 1)].map((f) => [four(f, 9), five(f, 9), six(f, 9), method({ f }, 9)].join()).join(' ')
+      + [Four, Spread].map((C) => made(C, 1)).join();
+    const seen = new Set();
+    for (let i = 0; i < 30; i++) seen.add(all());
+    [...seen].join('|')
+  ",
+    )
+    == "'4,5,6,5 ,5,5,5 9,9,9,9 5,6,7,64,4'"
+}
