@@ -1,4 +1,5 @@
 import arc/engine.{type Engine, Returned}
+import arc/host.{Context}
 import arc/interp/entry
 import arc/rt/call as rt_call
 import arc/rt/gc as rt_gc
@@ -42,6 +43,17 @@ pub fn target_is_weak_test() {
   let #(_fresh, st) = rt_obj.new_object_literal(st)
   let #(got, _st) = call_method(st, ref, "deref", [])
   assert classify(got) == KUndef
+}
+
+pub fn a_gc_asked_for_in_a_run_frees_what_was_made_before_it_test() {
+  let st = agent()
+  let #(target, st) = rt_obj.new_object_literal(st)
+  let #(ref, st) = new_weak_ref(st, target)
+  let st = rt_gc.end_job(st) |> rt_gc.collect_soon
+  let st = rt_gc.collect_in_run(st, [handle(ref)], st.next_id)
+  assert rt_gc.is_live(st, handle(target))
+  let st = rt_gc.maybe_collect(st)
+  assert !rt_gc.is_live(st, handle(target))
 }
 
 fn run(eng: Engine(Nil), source: String) -> #(String, Engine(Nil)) {
@@ -99,4 +111,28 @@ pub fn symbol_target_test() {
   let #(seen, _) =
     run(engine.new(), "new WeakRef(Symbol('s')).deref().description")
   assert seen == "'s'"
+}
+
+// several collections happen in the loop, and one in full
+pub fn many_targets_live_until_the_job_ends_and_no_longer_test() {
+  let count = "refs.filter(ref => ref.deref() !== undefined).length"
+  let eng = engine.new() |> engine.with_host_hooks(rt_helpers.quiet_hooks())
+  let assert Ok(#(Returned(alive), eng)) =
+    engine.eval(eng, "var refs = [], kept = [];
+       for (let i = 0; i < 20000; i++) {
+         const target = { i };
+         if (i % 100 === 0) kept.push(target);
+         refs.push(new WeakRef(target));
+       }
+       " <> count)
+  assert engine.inspect(eng, alive) == "20000"
+  let #(Nil, eng) =
+    engine.with_context(eng, fn(ctx) {
+      #(Nil, Context(..ctx, agent: rt_gc.collect(ctx.agent, [])))
+    })
+  let assert Ok(#(Returned(alive), eng)) = engine.eval(eng, count)
+  assert engine.inspect(eng, alive) == "200"
+  let assert Ok(#(Returned(right), eng)) =
+    engine.eval(eng, "refs.every((ref, i) => ref.deref() === kept[i / 100])")
+  assert engine.inspect(eng, right) == "true"
 }

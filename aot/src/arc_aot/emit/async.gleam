@@ -2,6 +2,7 @@
 //// a coroutine is the js function kind and a machine is its lowered form
 
 import arc/compiler/ast_util
+import arc/compiler/name_id
 import arc/compiler/scope.{type ScopeId, type ScopeTree}
 import arc/parser/ast
 import arc/rt/async as rt_async
@@ -41,7 +42,7 @@ fn cursor_enter_scope(
     [child, ..rest] -> #(
       ArmCursor(
         cur_scope: child,
-        scope_cursor: state.block_child_scopes(tree, child),
+        scope_cursor: scope.get(tree, child).blocks,
         child_fn_cursor: c.child_fn_cursor,
       ),
       ArmCursor(..c, scope_cursor: rest),
@@ -618,6 +619,7 @@ fn expr_has_split(e: ast.Expression) -> Bool {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.ThisExpression(..)
     | ast.SuperExpression(..)
@@ -1110,6 +1112,7 @@ fn plan_expr(p: SplitPlanner, e: ast.Expression) -> SplitPlanner {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.ThisExpression(..)
     | ast.SuperExpression(..)
@@ -2255,10 +2258,24 @@ fn step_throw(v: ir.Value) -> ir.Expr {
 }
 
 fn step_yield(v: ir.Value, resume_state: Int, loc: ir.Value) -> ir.Expr {
+  step_out("yield", v, resume_state, loc)
+}
+
+// yield* giving the result of the iterator it runs as it got it
+fn step_hand_on(result: ir.Value, resume_state: Int, loc: ir.Value) -> ir.Expr {
+  step_out("hand_on", result, resume_state, loc)
+}
+
+fn step_out(
+  how: String,
+  v: ir.Value,
+  resume_state: Int,
+  loc: ir.Value,
+) -> ir.Expr {
   ir.Let(
     [step_var],
     ir.TermOp(ir.MakeTuple, [
-      ir.ConstAtom("yield"),
+      ir.ConstAtom(how),
       v,
       ir.ConstI32(resume_state),
       loc,
@@ -2656,11 +2673,6 @@ fn resume_state_term(n: Int) -> anf.Build(ir.Value) {
   anf.let_(ir.Convert(ir.BoxInt(ir.W32), ir.ConstI32(n)))
 }
 
-fn key_named(s: String) -> anf.Build(ir.Value) {
-  use inner <- anf.then(anf.let_(anf.wire_named(s)))
-  anf.make_tuple([ir.ConstAtom("string_key"), inner])
-}
-
 fn get_named(obj: ir.Value, name: String) -> anf.Build(ir.Value) {
   use site <- anf.then(fn(e: Emitter, k) {
     k(e.next_ic_site, state.Emitter(..e, next_ic_site: e.next_ic_site + 1))
@@ -2689,8 +2701,8 @@ fn emit_delegate_setup(
     use iterator <- anf.then(
       anf.host("get_iterator", [iterable, iter_hint(ctx.kind)]),
     )
-    use k_iter <- anf.then(key_named("iterator"))
-    use inner <- anf.then(anf.host("get_prop_untyped_key", [iterator, k_iter]))
+    use k_iter <- anf.then(anf.let_(anf.wire_named("iterator")))
+    use inner <- anf.then(anf.host("get_prop", [iterator, k_iter]))
     let ov =
       dict.from_list([
         #(iter_idx, iterator),
@@ -2754,8 +2766,7 @@ fn emit_delegate_arm(
             anf.wire_named("next"),
           )),
         )
-        use key <- anf.then(anf.make_tuple([ir.ConstAtom("string_key"), mname]))
-        anf.host("get_prop_untyped_key", [inner, key])
+        anf.host("get_prop", [inner, mname])
       },
       get_named(iterator, "next"),
     ))
@@ -2853,21 +2864,23 @@ fn delegate_result(
     {
       use done_t <- anf.then(get_named(res, "done"))
       use done <- anf.then(anf.host("to_boolean_i32", [done_t]))
-      use v <- anf.then(get_named(res, "value"))
       if_terminal(
         done,
-        if_terminal(
-          is_return,
-          anf.pure(route_return(ctx, current_try(ctx), v)),
-          {
-            use loc2 <- anf.then(repack_saved_locals(
-              ctx,
-              dict.from_list([#(result_idx, v)]),
-            ))
-            use rs <- anf.then(resume_state_term(delegate_spec.next_state))
-            anf.pure(ir.Continue(ctx.resume_loop_label, [rs, loc2]))
-          },
-        ),
+        {
+          use v <- anf.then(get_named(res, "value"))
+          if_terminal(
+            is_return,
+            anf.pure(route_return(ctx, current_try(ctx), v)),
+            {
+              use loc2 <- anf.then(repack_saved_locals(
+                ctx,
+                dict.from_list([#(result_idx, v)]),
+              ))
+              use rs <- anf.then(resume_state_term(delegate_spec.next_state))
+              anf.pure(ir.Continue(ctx.resume_loop_label, [rs, loc2]))
+            },
+          )
+        },
         {
           use loc2 <- anf.then(anf.let_if(
             first,
@@ -2877,7 +2890,13 @@ fn delegate_result(
             ),
             anf.pure(ctx.saved_locals),
           ))
-          anf.pure(step_yield(v, delegate_spec.state_id, loc2))
+          case delegate_spec.await_state {
+            None -> anf.pure(step_hand_on(res, delegate_spec.state_id, loc2))
+            Some(_) -> {
+              use v <- anf.then(get_named(res, "value"))
+              anf.pure(step_yield(v, delegate_spec.state_id, loc2))
+            }
+          }
         },
       )
     },
@@ -3343,9 +3362,9 @@ fn emit_seg_tail(
 fn fresh_boxes(e: Emitter, wanted: Bool, k: state.Next) -> EmitResult {
   use <- bool.lazy_guard(!wanted, fn() { k(e) })
   let boxed =
-    dict.values(scope.get(e.scope_tree, e.cur_scope).bindings)
+    state.declared_names(e.scope_tree, e.cur_scope)
+    |> list.map(fn(entry) { entry.1 })
     |> list.filter(fn(b) { b.boxed })
-    |> list.sort(fn(a, b) { int.compare(a.slot, b.slot) })
   use e, b, next <- cps.each(e, boxed, then: k)
   let old = ir.Var(state.get_slot_var(e, b.slot))
   use v, e <- cps.host(e, "box_get", [old])
@@ -3434,10 +3453,10 @@ fn emit_for_of_step(
           ir.CallHost("js", "iter_next", [ir.Var(iter_n)]),
           ir.Let(
             [dk_n],
-            named_key_tuple("done"),
+            anf.wire_named("done"),
             ir.Let(
               [vk_n],
-              named_key_tuple("value"),
+              anf.wire_named("value"),
               ir.Let(
                 [done_t],
                 ir.TermOp(ir.TupleGet(0), [ir.Var(res_n)]),
@@ -3465,7 +3484,7 @@ fn emit_for_in_setup(
   let over =
     dict.from_list([#(extra_idx(ctx.layout, iter_key), ir.Var(keys_n))])
   use t <- anf.wrap(jump_state_leaf(e, ctx, head, over))
-  let keys = ir.CallHost("js", "for_in_keys", [ir.Var(rhs_n)])
+  let keys = ir.CallHost("js", "for_in_start", [ir.Var(rhs_n)])
   state.bind_let(rhs_tree, rhs_n, ir.Let([keys_n], keys, t))
 }
 
@@ -3478,6 +3497,7 @@ fn emit_for_in_step(
   after: Int,
 ) -> EmitResult {
   let iter_idx = extra_idx(ctx.layout, iter_key)
+  let #(loop_n, e) = state.fresh_var(e)
   let #(keys_n, e) = state.fresh_var(e)
   let #(empty_n, e) = state.fresh_var(e)
   let #(key_n, e) = state.fresh_var(e)
@@ -3500,24 +3520,19 @@ fn emit_for_in_step(
   }
   #(
     ir.Let(
-      [keys_n],
+      [loop_n],
       ir.TermOp(ir.TupleGet(iter_idx), [ctx.saved_locals]),
       ir.Let(
-        [empty_n],
-        ir.TermOp(ir.IsEmptyList, [ir.Var(keys_n)]),
-        ir.If(ir.Var(empty_n), [ir.TTerm], done_branch, body_branch),
+        [keys_n],
+        ir.CallHost("js", "for_in_next", [ir.Var(loop_n)]),
+        ir.Let(
+          [empty_n],
+          ir.TermOp(ir.IsEmptyList, [ir.Var(keys_n)]),
+          ir.If(ir.Var(empty_n), [ir.TTerm], done_branch, body_branch),
+        ),
       ),
     ),
     e,
-  )
-}
-
-fn named_key_tuple(s: String) -> ir.Expr {
-  let inner_n = "_nk_" <> s
-  ir.Let(
-    [inner_n],
-    anf.wire_named(s),
-    ir.TermOp(ir.MakeTuple, [ir.ConstAtom("string_key"), ir.Var(inner_n)]),
   )
 }
 
@@ -3967,30 +3982,54 @@ fn add_temp_slots(
   case n {
     0 -> #(tree, info)
     _ -> {
-      let sc = scope.get(tree, fn_scope_id)
-      let bindings =
-        list.repeat(Nil, n)
-        |> list.index_map(fn(_, i) { i })
-        |> list.fold(sc.bindings, fn(bs, i) {
-          dict.insert(
-            bs,
-            temp_name(i),
-            scope.Binding(
-              slot: info.local_count + i,
-              kind: scope.VarBinding,
-              boxed: False,
-              declared_kind: scope.VarBinding,
-            ),
-          )
-        })
+      let declares = {
+        use _, i <- list.index_map(list.repeat(Nil, n))
+        scope.Declaration(
+          name: name_id.of(temp_name(i)),
+          binding: scope.Binding(
+            slot: info.local_count + i,
+            kind: scope.VarBinding,
+            boxed: False,
+            once: False,
+            declared_kind: scope.VarBinding,
+            within: 0,
+          ),
+          declared_before_use: False,
+        )
+      }
+      let top = scope.get(tree, fn_scope_id)
       let scopes =
-        dict.insert(tree.scopes, fn_scope_id, scope.Scope(..sc, bindings:))
+        dict.insert(
+          tree.scopes,
+          fn_scope_id,
+          scope.Scope(..top, declares: list.append(top.declares, declares)),
+        )
+        |> show_in(fn_scope_id, declares)
       #(
         scope.ScopeTree(..tree, scopes:),
         scope.FunctionInfo(..info, local_count: info.local_count + n),
       )
     }
   }
+}
+
+// makes names visible in a scope and in the blocks inside it
+fn show_in(
+  scopes: Dict(scope.ScopeId, scope.Scope),
+  scope_id: scope.ScopeId,
+  declares: List(scope.Declaration),
+) -> Dict(scope.ScopeId, scope.Scope) {
+  let assert Ok(shown) = dict.get(scopes, scope_id)
+    as "aot/async: unknown ScopeId"
+  let visible = {
+    use visible, declaration <- list.fold(declares, shown.visible)
+    dict.insert(visible, declaration.name, declaration.binding)
+  }
+  use scopes, block_id <- list.fold(
+    shown.blocks,
+    dict.insert(scopes, scope_id, scope.Scope(..shown, visible:)),
+  )
+  show_in(scopes, block_id, declares)
 }
 
 fn emit_for_await_head(
@@ -4156,6 +4195,7 @@ fn is_trivial(ex: ast.Expression) -> Bool {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.ThisExpression(..)
     | ast.MetaProperty(..)

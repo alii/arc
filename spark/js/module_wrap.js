@@ -35,7 +35,7 @@ const setId = (object, id) => ids.set(object, id);
 // the objects that node:vm made contexts of, with each one's realm
 const contexts = new WeakMap();
 // and who is asked when code in a realm imports something and has no origin
-const contextIds = new Map();
+const contextIds = new WeakMap();
 const main = { realm: native.realm(), ownJobs: false };
 let importDynamically;
 let fillMeta;
@@ -127,6 +127,8 @@ class ModuleWrap {
   #meta;
   #namespace;
   #source;
+  // what an import of its source gets
+  #sourceObject;
   #waiting;
   #context;
   // as in the spec
@@ -482,8 +484,13 @@ class ModuleWrap {
     native.setExport(namespace, name, value);
   }
 
+  setModuleSourceObject(object) {
+    this.#sourceObject = object;
+  }
+
   getModuleSourceObject() {
-    throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+    if (this.#sourceObject === undefined) throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+    return this.#sourceObject;
   }
 }
 

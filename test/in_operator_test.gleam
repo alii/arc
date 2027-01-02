@@ -79,7 +79,7 @@ pub fn kernel_answers_plain_chains_and_misses_the_rest_test() {
   let #(obj, st) = rt_obj.new_object_literal(st)
   assert !is_miss(erlang_kernels.has_property(st, mk_string("toString"), obj))
   assert !is_miss(erlang_kernels.has_property(st, mk_string("absent"), obj))
-  assert is_miss(erlang_kernels.has_property(st, mk_int(0), obj))
+  assert !is_miss(erlang_kernels.has_property(st, mk_int(0), obj))
   assert is_miss(erlang_kernels.has_property(st, obj, obj))
   assert is_miss(erlang_kernels.has_property(st, mk_string("a"), mk_int(1)))
 }

@@ -4,8 +4,8 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, JInt, KHandle, KNum, KStr, KUndef, ModuleSite, StringKey, classify,
-  mk_int, mk_string, mk_undefined,
+  type Agent, JInt, KHandle, KNum, KStr, KUndef, ModuleSite, classify, mk_int,
+  mk_string, mk_undefined,
 }
 import gleam/list
 import gleam/option.{Some}
@@ -41,7 +41,7 @@ pub fn iter_rest_and_spread_test() {
   let #(rec, st) = rt_lang.get_iterator(st, arr, rt_lang.Sync)
   let #(_, st) = rt_lang.iter_next(st, rec)
   let #(rest, st) = rt_lang.iter_rest(st, rec)
-  let #(len, st) = rt_obj.get_prop(st, rest, StringKey(names.length))
+  let #(len, st) = rt_obj.get_prop(st, rest, names.length)
   assert classify(len) == KNum(JInt(2))
   let #(spread, _st) = rt_lang.spread_into_list(st, [mk_string("a")], arr)
   assert list.map(spread, classify)
@@ -52,11 +52,11 @@ pub fn object_rest_excludes_keys_test() {
   let st = agent()
   let #(src_h, st) = rt_obj.new_object(st, Some(st.realm.object.prototype))
   let src = types.mk_object(src_h)
-  let #(_, st) = rt_obj.set_prop(st, src, StringKey(named("a")), mk_string("1"))
-  let #(_, st) = rt_obj.set_prop(st, src, StringKey(named("b")), mk_string("2"))
-  let #(rest, st) = rt_lang.object_rest(st, src, [StringKey(named("a"))])
-  let #(a, st) = rt_obj.get_prop(st, rest, StringKey(named("a")))
-  let #(b, _st) = rt_obj.get_prop(st, rest, StringKey(named("b")))
+  let #(_, st) = rt_obj.set_prop(st, src, named("a"), mk_string("1"))
+  let #(_, st) = rt_obj.set_prop(st, src, named("b"), mk_string("2"))
+  let #(rest, st) = rt_lang.object_rest(st, src, [named("a")])
+  let #(a, st) = rt_obj.get_prop(st, rest, named("a"))
+  let #(b, _st) = rt_obj.get_prop(st, rest, named("b"))
   assert classify(a) == KUndef
   assert classify(b) == KStr("2")
 }
@@ -72,10 +72,10 @@ pub fn template_object_is_cached_per_site_test() {
     rt_lang.get_template_object(st, ModuleSite("m", 12), cooked, ["a", "\\u"])
   assert t1 == t2
   assert t1 != t3
-  let #(raw, st) = rt_obj.get_prop(st, t1, StringKey(names.raw))
+  let #(raw, st) = rt_obj.get_prop(st, t1, names.raw)
   let assert KHandle(_) = classify(raw)
-  let #(r1, st) = rt_obj.get_prop(st, raw, StringKey(Index(1)))
+  let #(r1, st) = rt_obj.get_prop(st, raw, Index(1))
   assert classify(r1) == KStr("\\u")
-  let #(ok, _st) = rt_obj.set_prop(st, t1, StringKey(Index(0)), mk_string("z"))
+  let #(ok, _st) = rt_obj.set_prop(st, t1, Index(0), mk_string("z"))
   assert !ok
 }

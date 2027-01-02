@@ -2,12 +2,15 @@
 
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/rt/realm as rt_realm
-import arc/rt/types.{type Agent, type JsVal, JFloat, JInt, KNum, classify}
+import arc/rt/types.{
+  type Agent, type Handle, type JsVal, JFloat, JInt, KNum, classify,
+}
+import arc/rt/val as rt_val
 import gleam/float
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/string
 import spark/io.{type Io, type Want, KindOf}
+import spark/split
 
 pub type Next(host) =
   fn(Want, Context(host)) -> #(Result(JsVal, JsVal), Context(host))
@@ -57,10 +60,17 @@ pub fn number(value: JsVal) -> Option(Int) {
   }
 }
 
-/// does something in the realm that js knows by this number
+/// a realm, which js knows by an object that keeps it
+pub fn realm(ctx, args, at: Int, next) {
+  case rt_val.handle_of(host.arg_at(args, at)) {
+    Some(realm) -> next(realm, ctx)
+    None -> host.type_error(ctx, "expected a realm")
+  }
+}
+
 pub fn in_realm(
   ctx: Context(host),
-  realm: Int,
+  realm: Handle,
   body: fn(Agent) -> #(a, Agent),
 ) -> #(a, Context(host)) {
   let #(result, agent) = rt_realm.with_realm(ctx.agent, realm, body)
@@ -87,6 +97,6 @@ pub fn texts(ctx, args, at: Int, next) {
 
 /// the strings that each end in a zero byte here
 pub fn ended(joined: String) -> List(String) {
-  let pieces = string.split(joined, "\u{0}")
+  let pieces = split.at_each(joined, "\u{0}")
   list.take(pieces, list.length(pieces) - 1)
 }
