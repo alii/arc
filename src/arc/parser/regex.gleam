@@ -86,14 +86,22 @@ pub fn validate_flags(flags: String) -> Result(RegexFlags, PatternError) {
   RegexFlags(mode:, text: flags)
 }
 
-/// valid flags in the order that `flags` gives them
+/// valid flags in the order that `flags` gives them, which is that of the alphabet
 pub fn ordered_flags(flags: String) -> String {
-  case string.byte_size(flags) {
-    0 | 1 -> flags
-    _ ->
+  case are_in_order(<<flags:utf8>>) {
+    True -> flags
+    False ->
       string.to_graphemes(flags)
       |> list.sort(string.compare)
       |> string.concat
+  }
+}
+
+fn are_in_order(flags: BitArray) -> Bool {
+  case flags {
+    <<a, b, _:bits>> if a > b -> False
+    <<_, rest:bits>> -> are_in_order(rest)
+    _ -> True
   }
 }
 
@@ -165,7 +173,12 @@ pub fn validate_pattern(
       group_names: [],
       has_named_groups: False,
     )
-    |> scan_groups(byte_range(bytes, start, end), start, 0)
+    |> scan_groups(
+      byte_range(bytes, start, end),
+      start,
+      0,
+      flags.mode == UnicodeSets,
+    )
   use #(stop, _names) <- result.try(parse_disjunction(ctx, start))
   use <- bool.guard(stop < end, Error(UnmatchedParen(stop)))
   case ctx.mode {
@@ -190,18 +203,19 @@ fn scan_groups(
   rest: BitArray,
   pos: Int,
   class_depth: Int,
+  classes_nest: Bool,
 ) -> PatternContext {
-  let classes_nest = ctx.mode == UnicodeSets
   case rest, class_depth {
-    <<"\\", _, rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 2, class_depth)
+    <<"\\", _, rest:bytes>>, _ ->
+      scan_groups(ctx, rest, pos + 2, class_depth, classes_nest)
     <<"[", rest:bytes>>, _ if classes_nest ->
-      scan_groups(ctx, rest, pos + 1, class_depth + 1)
-    <<"[", rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 1, 1)
+      scan_groups(ctx, rest, pos + 1, class_depth + 1, classes_nest)
+    <<"[", rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 1, 1, classes_nest)
     <<"]", rest:bytes>>, _ if classes_nest ->
-      scan_groups(ctx, rest, pos + 1, int.max(class_depth - 1, 0))
-    <<"]", rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 1, 0)
+      scan_groups(ctx, rest, pos + 1, int.max(class_depth - 1, 0), classes_nest)
+    <<"]", rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 1, 0, classes_nest)
     <<"(?<=", rest:bytes>>, 0 | <<"(?<!", rest:bytes>>, 0 ->
-      scan_groups(ctx, rest, pos + 4, 0)
+      scan_groups(ctx, rest, pos + 4, 0, classes_nest)
     <<"(?<", rest:bytes>>, 0 -> {
       let group_names = case parse_group_name(ctx, pos + 3) {
         Ok(#(name, _)) -> [name, ..ctx.group_names]
@@ -214,14 +228,15 @@ fn scan_groups(
           group_names:,
           has_named_groups: True,
         )
-      scan_groups(ctx, rest, pos + 3, 0)
+      scan_groups(ctx, rest, pos + 3, 0, classes_nest)
     }
-    <<"(?", rest:bytes>>, 0 -> scan_groups(ctx, rest, pos + 2, 0)
+    <<"(?", rest:bytes>>, 0 -> scan_groups(ctx, rest, pos + 2, 0, classes_nest)
     <<"(", rest:bytes>>, 0 -> {
       let ctx = PatternContext(..ctx, capture_count: ctx.capture_count + 1)
-      scan_groups(ctx, rest, pos + 1, 0)
+      scan_groups(ctx, rest, pos + 1, 0, classes_nest)
     }
-    <<_, rest:bytes>>, _ -> scan_groups(ctx, rest, pos + 1, class_depth)
+    <<_, rest:bytes>>, _ ->
+      scan_groups(ctx, rest, pos + 1, class_depth, classes_nest)
     _, _ -> ctx
   }
 }
@@ -252,6 +267,7 @@ fn codepoint_width(cp: Int) -> Int {
 }
 
 fn char_width_at(ctx: PatternContext, pos: Int) -> Int {
+  use <- bool.guard(byte_at(ctx, pos) < 0x80, 1)
   case codepoint_at(ctx, pos) {
     Some(CodePoint(width:, ..)) -> width
     None -> 1
@@ -393,21 +409,52 @@ fn parse_alternative(
   pos: Int,
   acc: List(String),
 ) -> Result(#(Int, List(String)), PatternError) {
-  use <- bool.guard(pos >= ctx.end, Ok(#(pos, acc)))
-  case ascii_at(ctx, pos) {
-    Some("|") | Some(")") -> Ok(#(pos, acc))
-    _ -> {
-      use ParsedTerm(pos2, term_names, kind) <- result.try(parse_term(ctx, pos))
-      use Nil <- result.try(check_no_duplicate(term_names, acc, pos))
-      use #(pos3, quantified) <- result.try(parse_quantifier(ctx, pos2))
-      use Nil <- result.try(case quantified, kind, ctx.mode {
-        False, _, _ -> Ok(Nil)
-        True, AtomTerm, _ -> Ok(Nil)
-        True, LookaheadTerm, Legacy -> Ok(Nil)
-        True, _, _ -> Error(NothingToRepeat(pos2))
-      })
-      parse_alternative(ctx, pos3, list.append(term_names, acc))
-    }
+  case byte_at(ctx, pos) {
+    -1 | 0x7C | 0x29 -> Ok(#(pos, acc))
+    _ ->
+      case skip_plain(ctx, pos) {
+        after if after > pos -> {
+          use #(after, _quantified) <- result.try(parse_quantifier(ctx, after))
+          parse_alternative(ctx, after, acc)
+        }
+        _ -> {
+          use #(after, names) <- result.try(parse_quantified(ctx, pos, acc))
+          parse_alternative(ctx, after, names)
+        }
+      }
+  }
+}
+
+fn parse_quantified(
+  ctx: PatternContext,
+  pos: Int,
+  seen: List(String),
+) -> Result(#(Int, List(String)), PatternError) {
+  use ParsedTerm(pos2, term_names, kind) <- result.try(parse_term(ctx, pos))
+  use Nil <- result.try(check_no_duplicate(term_names, seen, pos))
+  use #(pos3, quantified) <- result.try(parse_quantifier(ctx, pos2))
+  case quantified, kind, ctx.mode {
+    False, _, _ | True, AtomTerm, _ | True, LookaheadTerm, Legacy ->
+      Ok(#(pos3, list.append(term_names, seen)))
+    True, _, _ -> Error(NothingToRepeat(pos2))
+  }
+}
+
+// past the characters that only stand for themselves in any mode
+fn skip_plain(ctx: PatternContext, pos: Int) -> Int {
+  case is_plain(byte_at(ctx, pos)) {
+    True -> skip_plain(ctx, pos + 1)
+    False -> pos
+  }
+}
+
+fn is_plain(byte: Int) -> Bool {
+  case byte {
+    b if b >= 0x61 && b <= 0x7A -> True
+    b if b >= 0x41 && b <= 0x5A -> True
+    b if b >= 0x30 && b <= 0x39 -> True
+    0x20 | 0x2D | 0x5F -> True
+    _ -> False
   }
 }
 
@@ -895,11 +942,16 @@ fn parse_class_atom(
   ctx: PatternContext,
   pos: Int,
 ) -> Result(ClassAtom, PatternError) {
-  case codepoint_at(ctx, pos) {
-    None -> Error(UnterminatedClass(pos))
-    Some(CodePoint(0x5C, _)) -> parse_class_escape(ctx, pos)
-    Some(CodePoint(value:, width:)) ->
-      Ok(ClassCharacter(after: pos + width, value:))
+  case byte_at(ctx, pos) {
+    0x5C -> parse_class_escape(ctx, pos)
+    byte if byte >= 0 && byte < 0x80 ->
+      Ok(ClassCharacter(after: pos + 1, value: byte))
+    _ ->
+      case codepoint_at(ctx, pos) {
+        None -> Error(UnterminatedClass(pos))
+        Some(CodePoint(value:, width:)) ->
+          Ok(ClassCharacter(after: pos + width, value:))
+      }
   }
 }
 

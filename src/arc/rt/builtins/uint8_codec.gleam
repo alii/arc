@@ -6,9 +6,9 @@ import arc/rt/builtins/realm_ops
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, ArrayBufferObj, Bytes, KHandle, KStr,
-  KUndef, NumKind, SObject, TypedArrayObj, Uint8Kind, classify, mk_built_string,
-  mk_int, mk_object,
+  type Agent, type Handle, type JsVal, Bytes, KHandle, KStr, KUndef, NumKind,
+  SObject, TypedArrayObj, Uint8Kind, classify, mk_built_string, mk_int,
+  mk_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -273,7 +273,7 @@ pub fn from_hex_static(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn read_written_result(st: Agent, read: Int, written: Int) -> #(JsVal, Agent) {
   let #(h, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [
+    common.alloc_plain_object(st, [
       #("read", mk_int(read)),
       #("written", mk_int(written)),
     ])
@@ -336,14 +336,12 @@ pub fn alloc_uint8_array(
   st: Agent,
   storage: types.BufferStorage,
 ) -> #(JsVal, Agent) {
-  let #(buf, st) =
-    realm_ops.alloc_object(
-      st,
-      ArrayBufferObj(storage:),
-      st.realm.array_buffer.prototype,
-    )
+  let #(buf, st) = realm_ops.alloc_array_buffer(st, storage)
+  let assert Ok(class) =
+    dict.get(st.realm.typed_arrays.by_kind, NumKind(Uint8Kind))
+    as "uint8_codec: Uint8Array missing from realm.typed_arrays"
   let #(typed_array_h, st) =
-    realm_ops.alloc_object(
+    realm_ops.alloc_instance(
       st,
       TypedArrayObj(
         buffer: buf,
@@ -351,16 +349,9 @@ pub fn alloc_uint8_array(
         byte_offset: 0,
         length: Some(buffer.storage_byte_size(storage)),
       ),
-      uint8_array_prototype(st),
+      class.as_proto,
     )
   #(mk_object(typed_array_h), st)
-}
-
-fn uint8_array_prototype(st: Agent) -> Handle {
-  let assert Ok(bt) =
-    dict.get(st.realm.typed_arrays.by_kind, NumKind(Uint8Kind))
-    as "uint8_codec: Uint8Array missing from realm.typed_arrays"
-  bt.prototype
 }
 
 type DecodeResult {

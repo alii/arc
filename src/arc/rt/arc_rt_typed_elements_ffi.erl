@@ -3,7 +3,7 @@
 %% times what their bytes do
 -module(arc_rt_typed_elements_ffi).
 -export([values/2, encode/2, append/3, encode_elements/3, converted/3, reversed/2, join/5,
-         decode/3, encode_numbers/3]).
+         decode/3, encode_numbers/3, size_of/1, append_all/3, all/3, as_items/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -28,6 +28,34 @@ size_of({num_kind, Kind}) ->
         _ -> 1
     end;
 size_of({big_kind, _}) -> 8.
+
+%% every element of the typed array V when it has Len, or none
+all(St, V, Len) when ?IS_HANDLE(V) ->
+    case arc_rt_arena_ffi:get(V, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_TYPED_ARRAY(Cell) ->
+            case 'arc@rt@buffer':view_bytes(St, V) of
+                {?SOME, {Kind, Bytes}} ->
+                    case byte_size(Bytes) =:= Len * size_of(Kind) of
+                        true -> {?SOME, values(Kind, Bytes)};
+                        false -> ?NONE
+                    end;
+                ?NONE -> ?NONE
+            end;
+        _ -> ?NONE
+    end;
+all(_, _, _) -> ?NONE.
+
+%% a typed array as an ordinary object with the same properties, for who goes through them.
+%% Any other object is given back as it is, and so is a typed array without its buffer
+as_items(St, Id, Cell) when ?IS_TYPED_ARRAY(Cell) ->
+    case 'arc@rt@buffer':view_bytes(St, Id) of
+        {?SOME, {Kind, Bytes}} ->
+            {?SOBJECT_TAG, _, Proto, Props, _, _} = arc_rt_store_ffi:opened(Cell),
+            Items = arc_tree_array_ffi:from_list(values(Kind, Bytes)),
+            {?SOBJECT_TAG, ?ORDINARY, Proto, Props, {?ELEMS_DENSE, Items}, true};
+        ?NONE -> Cell
+    end;
+as_items(_, _, Cell) -> Cell.
 
 %% every element, in order
 values(Kind, Bin) -> values(Kind, Bin, byte_size(Bin), ?CHUNK * size_of(Kind), []).
@@ -95,10 +123,12 @@ float16(<<>>, T) -> T.
 encode(Kind, Values) -> found(encode(Kind, Values, <<>>)).
 
 found(miss) -> ?NONE;
-found(Bin) -> {?SOME, arc_rt_buffer_ffi:kept(Bin)}.
+found(Bin) -> {?SOME, arc_bytes_ffi:kept(Bin)}.
 
 %% one more after what is there
 append(Kind, Bin, V) -> encode(Kind, [V], Bin).
+
+append_all(Kind, Bin, Values) -> encode(Kind, Values, Bin).
 
 %% likewise for the first Len elements of an array, none if one is missing too
 encode_elements(Kind, Els, Len) -> encode_runs(Kind, Els, 0, Len, <<>>).
@@ -134,15 +164,21 @@ encode({_, Kind}, Values, Acc) when is_binary(Acc) ->
 encode_numbers({big_kind, _}, Ns, Acc) -> to_64(Ns, Acc);
 encode_numbers(Kind, Ns, Acc) -> encode(Kind, Ns, Acc).
 
-to_64([N | Ns], Acc) -> to_64(Ns, <<Acc/binary, N:64/little>>);
+to_64([N | Ns], Acc) -> to_64(Ns, <<Acc/binary, (arc_rt_bigint_ffi:low_64(N)):64/little>>);
 to_64([], Acc) -> Acc.
 
 %% four at a time where it can be, since each time takes a new reference to Acc.
 %% The segment keeps the low bits, as the conversions wrap
--define(ENCODER(Name, Test, Segment, Bytes),
-        Name([A, B, C, D | Vs], Acc) when Test(A), Test(B), Test(C), Test(D) ->
+-define(OF_INTS(Name, Segment, Bytes),
+        ?ENCODER(Name, (?IS_INT(A) andalso ?IS_INT(B) andalso ?IS_INT(C) andalso ?IS_INT(D)),
+                 ?IS_INT(V), Segment, Bytes)).
+-define(OF_NUMBERS(Name, Segment, Bytes),
+        ?ENCODER(Name, (?IS_NUM(A) andalso ?IS_NUM(B) andalso ?IS_NUM(C) andalso ?IS_NUM(D)),
+                 ?IS_NUM(V), Segment, Bytes)).
+-define(ENCODER(Name, FourFit, Fits, Segment, Bytes),
+        Name([A, B, C, D | Vs], Acc) when FourFit ->
             Name(Vs, <<Acc/binary, A:Segment, B:Segment, C:Segment, D:Segment>>);
-        Name([V | Vs], Acc) when Test(V) -> Name(Vs, <<Acc/binary, V:Segment>>);
+        Name([V | Vs], Acc) when Fits -> Name(Vs, <<Acc/binary, V:Segment>>);
         Name([V | Vs], Acc) ->
             case Bytes(number(V)) of
                 miss -> miss;
@@ -150,11 +186,11 @@ to_64([], Acc) -> Acc.
             end;
         Name([], Acc) -> Acc).
 
-?ENCODER(to_8, is_integer, 8, bytes_8).
-?ENCODER(to_16, is_integer, 16/little, bytes_16).
-?ENCODER(to_32, is_integer, 32/little, bytes_32).
-?ENCODER(to_float64, is_number, 64/little-float, bytes_float64).
-?ENCODER(to_float32, is_number, 32/little-float, bytes_float32).
+?OF_INTS(to_8, 8, bytes_8).
+?OF_INTS(to_16, 16/little, bytes_16).
+?OF_INTS(to_32, 32/little, bytes_32).
+?OF_NUMBERS(to_float64, 64/little-float, bytes_float64).
+?OF_NUMBERS(to_float32, 32/little-float, bytes_float32).
 
 to_clamped([V | Vs], Acc) when is_integer(V), 0 =< V, V =< 255 ->
     to_clamped(Vs, <<Acc/binary, V>>);
@@ -174,7 +210,8 @@ to_float16([V | Vs], Acc) ->
     end;
 to_float16([], Acc) -> Acc.
 
-to_big64([{js_bigint, N} | Vs], Acc) -> to_big64(Vs, <<Acc/binary, N:64/little>>);
+to_big64([{js_bigint, N} | Vs], Acc) ->
+    to_big64(Vs, <<Acc/binary, (arc_rt_bigint_ffi:low_64(N)):64/little>>);
 to_big64([_ | _], _) -> miss;
 to_big64([], Acc) -> Acc.
 
@@ -196,7 +233,8 @@ bytes_float32(miss) -> miss;
 bytes_float32(N) -> <<N:32/little-float>>.
 
 whole(N) when is_integer(N) -> N;
-whole(N) when is_float(N) -> trunc(N);
+whole(N) when is_float(N), N < 1.0e15, N > -1.0e15 -> trunc(N);
+whole(N) when is_float(N) -> arc_rt_bigint_ffi:low_bits(N);
 whole(_) -> 0.
 
 clamped(js_nan) -> 0;
@@ -206,7 +244,7 @@ clamped(N) when is_integer(N) -> arc_rt_typed_array_bytes_ffi:clamp_uint8({j_int
 clamped(N) -> arc_rt_typed_array_bytes_ffi:clamp_uint8({j_float, N}).
 
 %% tonumber of what needs no code for it, else miss
-number(V) when is_number(V); V =:= js_nan; ?IS_INF(V) -> V;
+number(V) when ?IS_NUM(V); V =:= js_nan; ?IS_INF(V) -> V;
 number(?ELEMS_HOLE) -> miss;
 number(V) ->
     case 'arc@rt@val':prim_to_number(V) of
@@ -220,7 +258,7 @@ number(V) ->
 %% the bytes of From's elements, as To's
 converted(Kind, Kind, Bin) -> Bin;
 converted(From, To, Bin) ->
-    arc_rt_buffer_ffi:kept(converted(From, To, Bin, ?CHUNK * size_of(From), <<>>)).
+    arc_bytes_ffi:kept(converted(From, To, Bin, ?CHUNK * size_of(From), <<>>)).
 
 converted(From, To, Bin, Bytes, Acc) ->
     case Bin of

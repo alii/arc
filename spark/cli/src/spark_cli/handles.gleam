@@ -196,7 +196,7 @@ pub fn feed_zlib(
   handles: Handles,
   fd: Int,
   data: BitArray,
-  flush: Int,
+  is_last: Bool,
 ) -> Result(Answer, Failure)
 
 @external(erlang, "spark_cli_handles_ffi", "lookup")

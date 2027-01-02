@@ -91,6 +91,52 @@ pub fn statics_survive_a_snapshot_test() {
   assert engine.inspect(eng, value) == "'bd1'"
 }
 
+pub fn statics_belong_to_a_realm_test() {
+  let read =
+    "[RegExp.$1, RegExp.lastMatch, RegExp.rightContext, RegExp.input].join('|')"
+  let assert Ok(#(Returned(_), eng)) =
+    engine.eval(
+      engine.new(),
+      "var other = new ShadowRealm(), out = [], read = () => " <> read <> ";
+       var there = source => out.push(other.evaluate(source));
+       there(`globalThis.read = () => " <> read <> "; read()`);
+       /(b)c/.exec('abcd'); there('read()'); there('/(z)/g.test(`yzé`); read()');
+       out.push(read()); RegExp.input = 'set'; out.push(read()); there('read()');
+       'a1'.replace(/\\d/, ''); there('RegExp.input = `own`; read()');",
+    )
+  let assert Ok(image) = engine.serialize(eng)
+  let assert Ok(eng) = engine.deserialize(image)
+  let assert Ok(#(Returned(value), eng)) =
+    engine.eval(eng, "out.push(read()); there('read()'); out.join()")
+  assert engine.inspect(eng, value)
+    == "'|||,|||,z|z|é|yzé,b|bc|d|abcd,b|bc|d|set,z|z|é|yzé,z|z|é|own,|1||a1,z|z|é|own'"
+}
+
+pub fn many_matches_in_a_loop_test() {
+  assert eval_string(
+      "var out = [];
+       for (let unit of ['ab 12 ', 'éb 12 ']) for (let flags of ['g', 'gu']) {
+         let r = new RegExp('(\\\\w)(\\\\w)?', flags), s = unit.repeat(3000), m, n = 0, sum = 0, kept = [];
+         while ((m = r.exec(s)) !== null) { n++; sum += m.index; if (n % 1000 === 0) kept.push(m); }
+         out.push(n, sum, r.lastIndex, kept.every(m => s.startsWith(m[0], m.index) && m.input === s));
+       }
+       out.join()",
+    )
+    == "'6000,53991000,0,true,6000,53991000,0,true,6000,53994000,0,true,6000,53994000,0,true'"
+}
+
+pub fn a_replacement_that_grows_too_long_test() {
+  assert eval_string(
+      "var s = 'a'.repeat(1 << 16), out = [];
+       for (let [r, x] of [[/a/g, \"$'\"], [/a/g, s], [/a/, s], [/a/, \"$'\"]]) {
+         try { out.push(s.replace(r, x).length); } catch (e) { out.push(e.name, e.message); }
+       }
+       out.push(RegExp.leftContext.length);
+       out.join()",
+    )
+    == "'RangeError,Invalid string length,RangeError,Invalid string length,131071,131070,0'"
+}
+
 // lastIndex, the limit and the splitter can all run code that changes the regexp
 pub fn a_regexp_changed_on_the_way_test() {
   assert eval_string(
@@ -115,5 +161,42 @@ pub fn empty_classes_test() {
        'ab'.match(kind(/[]/)), 'ab'.match(kind(/a[]*b/)),
        '[]]'.match(kind(/[^][\\]]/)), 'é'.replace(kind(/[^]/gu), '-')])",
     "'[[\"a\\\\nb\"],[\"x]y\",\"x]\",\"y\"],null,[\"ab\"],[\"[]\"],\"-\"]'",
+  )
+}
+
+// the second regexp with a pattern takes what the first was compiled to
+pub fn a_pattern_that_ran_before_still_has_its_flags_checked_test() {
+  assert eval_string(
+      "const made = (...args) => { try { return new RegExp(...args) } catch (e) { return e.name } };
+       const out = [];
+       for (let i = 0; i < 2; i++) {
+         const r = made('a(b)?', 'mg');
+         out.push(r.test('xab'), r.lastIndex, r.flags, made('a(b)?', 'gg'), made('a(b)?', 'q'),
+           made('a(b)?', 'y').test('xab'), made('a(b', 'g'), made(r, 'i').exec('xAB')[1],
+           made('').source, r.compile('b').exec('xab').index, r.flags);
+       }
+       out.join()",
+    )
+    == "'true,3,gm,SyntaxError,SyntaxError,false,SyntaxError,B,(?:),2,,true,3,gm,SyntaxError,SyntaxError,false,SyntaxError,B,(?:),2,'"
+}
+
+pub fn source_escapes_what_a_literal_cannot_hold_test() {
+  assert eval_string(
+      "['a/b', 'a\\\\/b', '[/]/', '\\\\[/', '[\\\\]/]/', '\\n', '\\\\\\n', '[\\r]', '\\u2028\\u2029é', '\\\\\\\\/']
+         .map(p => new RegExp(p).source).join(' ')",
+    )
+    == "'a\\\\/b a\\\\/b [/]\\\\/ \\\\[\\\\/ [\\\\]/]\\\\/ \\\\n \\\\n [\\\\r] \\\\u2028\\\\u2029é \\\\\\\\\\\\/'"
+}
+
+// a pattern that can match only at the start is looked for just there
+pub fn all_matches_at_the_start_test() {
+  assert_for_all_kinds(
+    "var long = '\\n\\nabc '.repeat(99), out = []
+     out.push(long.replace(kind(/^\\n+/g), '').length, long.match(kind(/^\\n/g)).length,
+       long.match(kind(/^a/g)), 'aaé'.replace(kind(/^a|^é/g), '-'),
+       'éa'.replace(kind(/^[^a]|^(?=x)/g), '-'), long.match(kind(/^\\n/gm)).length,
+       [...'aab'.matchAll(kind(/^(a)?/g))].length, 'aab'.replace(kind(/^(?:)/g), '-'))
+     out.join()",
+    "'592,1,,-aé,-a,100,1,-aab'",
   )
 }

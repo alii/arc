@@ -4,6 +4,7 @@ import arc/internal/gregorian.{days_from_civil}
 import arc/internal/int_math.{floor_div, pow10}
 import arc/internal/temporal_calendar
 import arc/rt/builtins/common
+import arc/rt/builtins/date as b_date
 import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/intl_casing
 import arc/rt/builtins/intl_collate.{collator_compare, default_compare}
@@ -12,6 +13,7 @@ import arc/rt/builtins/intl_format.{
   PartElement, PartLiteral, PartMonth, PartTimeZoneName, PartYear,
 }
 import arc/rt/builtins/intl_locale
+import arc/rt/builtins/intl_memo
 import arc/rt/builtins/intl_segment
 import arc/rt/builtins/intl_timezone
 import arc/rt/builtins/options.{
@@ -89,8 +91,9 @@ import arc/rt/types.{
   type Agent, type Handle, type IntlHostOverrideName, type IntlMethodName,
   type IntlNative, type JsNum, type JsVal, type LocaleGetterName,
   type LocaleMethodName, type TemporalProtos, BigIntObj, BigIntToLocaleString,
-  DateObj, DateToLocaleDateString, DateToLocaleString, DateToLocaleTimeString,
-  IntlBoundGetter, IntlBoundMethod, IntlConstructor, IntlFormat, IntlFormatRange,
+  DateToLocaleDateString, DateToLocaleString, DateToLocaleTimeString,
+  ForLocaleDate, ForLocaleDateTime, ForLocaleTime, ForService, IntlBoundGetter,
+  IntlBoundMethod, IntlConstructor, IntlFormat, IntlFormatRange,
   IntlFormatRangeToParts, IntlFormatToParts, IntlGetCanonicalLocales,
   IntlHostOverride, IntlLocaleGetter, IntlLocaleMethod, IntlMethod, IntlN,
   IntlObj, IntlOf, IntlResolvedOptions, IntlSegmentIteratorNext,
@@ -103,10 +106,9 @@ import arc/rt/types.{
   LocaleGetTimeZones, LocaleGetWeekInfo, LocaleHourCycle, LocaleLanguage,
   LocaleMaximize, LocaleMinimize, LocaleNumberingSystem, LocaleNumeric,
   LocaleRegion, LocaleScript, LocaleToString, LocaleVariants, NumberObj,
-  NumberToLocaleString, SObject, StringKey, StringLocaleCompare,
-  StringToLocaleLowerCase, StringToLocaleUpperCase, SymbolKey,
-  TemporalDurationToLocaleString, TemporalObj, classify, mk_bool, mk_int,
-  mk_number, mk_object, mk_string, mk_undefined,
+  NumberToLocaleString, SObject, StringLocaleCompare, StringToLocaleLowerCase,
+  StringToLocaleUpperCase, TemporalDurationToLocaleString, TemporalObj, classify,
+  mk_bool, mk_int, mk_number, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/unicode_case
 import arc/rt/val as rt_val
@@ -298,7 +300,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       segments_proto,
-      types.symbol_iterator,
+      names.symbol_iterator,
       seg_iter_prop,
     )
   let #(segment_method, st) =
@@ -751,7 +753,7 @@ fn alloc_array(st: Agent, values: List(JsVal)) -> #(JsVal, Agent) {
 }
 
 fn alloc_pojo(st: Agent, props: List(#(String, JsVal))) -> #(JsVal, Agent) {
-  let #(h, st) = common.alloc_plain_object(st, st.realm.object.prototype, props)
+  let #(h, st) = common.alloc_plain_object(st, props)
   #(mk_object(h), st)
 }
 
@@ -855,7 +857,7 @@ fn canonical_tag_or_throw(st: Agent, s: String) -> #(String, Agent) {
 
 fn locale_list_from_object(st: Agent, h: Handle) -> #(List(String), Agent) {
   let o = mk_object(h)
-  let #(len_v, st) = rt_obj.get_prop(st, o, StringKey(names.length))
+  let #(len_v, st) = rt_obj.get_prop(st, o, names.length)
   let #(len_n, st) = rt_val.to_number(st, len_v)
   let len = rt_val.jsnum_to_length(len_n)
   locale_list_from_object_loop(st, o, 0, len, [])
@@ -871,7 +873,7 @@ fn locale_list_from_object_loop(
   case k >= len {
     True -> #(list.reverse(seen), st)
     False -> {
-      let key = StringKey(Index(k))
+      let key = Index(k)
       let #(has, st) = rt_obj.has_prop(st, o, key)
       case has {
         False -> locale_list_from_object_loop(st, o, k + 1, len, seen)
@@ -1066,51 +1068,63 @@ fn construct_service(
         })
       let arg0 = first_arg_or_undefined(args)
       let arg1 = helpers.arg_at(args, 1)
-      let #(data, st) = case service {
-        LocaleService -> {
-          let #(s, st) = locale_state(st, arg0, arg1)
-          #(LocaleData(s), st)
-        }
-        CollatorService -> {
-          let #(s, st) = collator_state(st, arg0, arg1)
-          #(CollatorData(s), st)
-        }
-        NumberFormatService -> {
-          let #(s, st) = number_format_state(st, arg0, arg1)
-          #(NumberFormatData(s), st)
-        }
-        DateTimeFormatService -> {
-          let #(s, st) = date_time_format_state(st, arg0, arg1)
-          #(DateTimeFormatData(s), st)
-        }
-        PluralRulesService -> {
-          let #(s, st) = plural_rules_state(st, arg0, arg1)
-          #(PluralRulesData(s), st)
-        }
-        ListFormatService -> {
-          let #(s, st) = list_format_state(st, arg0, arg1)
-          #(ListFormatData(s), st)
-        }
-        RelativeTimeFormatService -> {
-          let #(s, st) = relative_time_format_state(st, arg0, arg1)
-          #(RelativeTimeFormatData(s), st)
-        }
-        SegmenterService -> {
-          let #(s, st) = segmenter_state(st, arg0, arg1)
-          #(SegmenterData(s), st)
-        }
-        DisplayNamesService -> {
-          let #(s, st) = display_names_state(st, arg0, arg1)
-          #(DisplayNamesData(s), st)
-        }
-        DurationFormatService -> {
-          let #(s, st) = duration_format_state(st, arg0, arg1)
-          #(DurationFormatData(s), st)
-        }
-      }
+      let #(data, st) = service_data(st, service, arg0, arg1)
       let #(h, st) =
         realm_ops.alloc_object(st, IntlObj(data:, bound: None), proto)
       #(mk_object(h), st)
+    }
+  }
+}
+
+// what the service makes of the locales and options
+fn service_data(
+  st: Agent,
+  service: ConstructibleService,
+  locales: JsVal,
+  options: JsVal,
+) -> #(IntlData, Agent) {
+  let use_ = ForService(service)
+  use st <- intl_memo.formatter(st, use_, locales, options)
+  case service {
+    LocaleService -> {
+      let #(s, st) = locale_state(st, locales, options)
+      #(LocaleData(s), st)
+    }
+    CollatorService -> {
+      let #(s, st) = collator_state(st, locales, options)
+      #(CollatorData(s), st)
+    }
+    NumberFormatService -> {
+      let #(s, st) = number_format_state(st, locales, options)
+      #(NumberFormatData(s), st)
+    }
+    DateTimeFormatService -> {
+      let #(s, st) = date_time_format_state(st, locales, options)
+      #(DateTimeFormatData(s), st)
+    }
+    PluralRulesService -> {
+      let #(s, st) = plural_rules_state(st, locales, options)
+      #(PluralRulesData(s), st)
+    }
+    ListFormatService -> {
+      let #(s, st) = list_format_state(st, locales, options)
+      #(ListFormatData(s), st)
+    }
+    RelativeTimeFormatService -> {
+      let #(s, st) = relative_time_format_state(st, locales, options)
+      #(RelativeTimeFormatData(s), st)
+    }
+    SegmenterService -> {
+      let #(s, st) = segmenter_state(st, locales, options)
+      #(SegmenterData(s), st)
+    }
+    DisplayNamesService -> {
+      let #(s, st) = display_names_state(st, locales, options)
+      #(DisplayNamesData(s), st)
+    }
+    DurationFormatService -> {
+      let #(s, st) = duration_format_state(st, locales, options)
+      #(DurationFormatData(s), st)
     }
   }
 }
@@ -1532,7 +1546,11 @@ fn number_format_for(
 ) -> #(NumberFormatState, Agent) {
   case rt_val.is_undef(locales) && rt_val.is_undef(options) {
     True -> #(default_number_format(), st)
-    False -> number_format_state(st, locales, options)
+    False -> {
+      let assert #(NumberFormatData(nf), st) =
+        service_data(st, NumberFormatService, locales, options)
+      #(nf, st)
+    }
   }
 }
 
@@ -3370,7 +3388,7 @@ fn number_format_number(
     JPosInf -> intl_format.format_infinity_parts(opts, negative: False)
     JNegInf -> intl_format.format_infinity_parts(opts, negative: True)
     JFloat(f) -> intl_format.format_number_parts(opts, f)
-    JInt(i) -> intl_format.format_number_parts(opts, int.to_float(i))
+    JInt(i) -> intl_format.format_integer_parts(opts, i)
   }
   #(
     intl_format.apply_numbering_system(parts, nu, intl_format.is_number_digit),
@@ -3717,20 +3735,23 @@ fn date_formatter(
   st: Agent,
   pattern: DateTimePattern,
 ) -> #(intl_date_time.Formatter, Agent) {
-  let made = st.store.meta.date_formatters
-  case list.key_find(made, pattern) {
+  let formatters = st.store.meta.formatters
+  case list.key_find(formatters.dates, pattern) {
     Ok(formatter) -> #(formatter, st)
     Error(Nil) -> {
       let formatter = intl_date_time.formatter(pattern)
-      let date_formatters = [
+      let dates = [
         #(pattern, formatter),
-        ..list.take(made, max_date_formatters - 1)
+        ..list.take(formatters.dates, max_date_formatters - 1)
       ]
       #(
         formatter,
         rt_store.with_meta(
           st,
-          types.StoreMeta(..st.store.meta, date_formatters:),
+          types.StoreMeta(
+            ..st.store.meta,
+            formatters: types.Formatters(..formatters, dates:),
+          ),
         ),
       )
     }
@@ -4104,7 +4125,7 @@ fn host_bigint_to_locale_string(
   let #(nf, st) = number_format_for(st, locales, options)
   let parts =
     number_format_options(nf)
-    |> intl_format.format_decimal_string_parts(int.to_string(n))
+    |> intl_format.format_integer_parts(n)
     |> intl_format.apply_numbering_system(
       nf.numbering_system,
       intl_format.is_number_digit,
@@ -4130,7 +4151,8 @@ fn host_locale_compare(
   case classify(locales), classify(options) {
     KUndef, KUndef -> #(mk_int(default_compare(s, that)), st)
     _, _ -> {
-      let #(c, st) = collator_state(st, locales, options)
+      let assert #(CollatorData(c), st) =
+        service_data(st, CollatorService, locales, options)
       #(mk_int(collator_compare(c, s, that)), st)
     }
   }
@@ -4174,28 +4196,30 @@ fn host_date_to_locale(
   let not_date = fn() {
     rt_val.throw_type_error(st, "this is not a Date object")
   }
-  let tv = case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: DateObj(ms: tv), ..) -> tv
-        _ -> not_date()
-      }
-    _ -> not_date()
+  let tv = b_date.held_time(st, this) |> option.lazy_unwrap(not_date)
+  let use_ = case required {
+    DateOnly -> ForLocaleDate
+    TimeOnly -> ForLocaleTime
+    DateAndTime -> ForLocaleDateTime
   }
-  let defaults = case required {
-    DateOnly -> date_defaults()
-    TimeOnly -> time_defaults()
-    DateAndTime -> merge_components(date_defaults(), time_defaults())
+  let assert #(DateTimeFormatData(d), st) = {
+    use st <- intl_memo.formatter(st, use_, locales, options)
+    let defaults = case required {
+      DateOnly -> date_defaults()
+      TimeOnly -> time_defaults()
+      DateAndTime -> merge_components(date_defaults(), time_defaults())
+    }
+    let #(d, st) =
+      date_time_format_state_required(
+        st,
+        locales,
+        options,
+        defaults,
+        required,
+        None,
+      )
+    #(DateTimeFormatData(d), st)
   }
-  let #(d, st) =
-    date_time_format_state_required(
-      st,
-      locales,
-      options,
-      defaults,
-      required,
-      None,
-    )
   case tv {
     JInt(_) | JFloat(_) -> {
       let #(text, st) = date_time_format_text(st, d, TimeValue(tv))
@@ -4291,8 +4315,7 @@ fn string_list_from_iterable(
       #(items, st)
     }
     _ -> {
-      let #(method, st) =
-        rt_obj.get_prop(st, iterable, SymbolKey(types.symbol_iterator))
+      let #(method, st) = rt_obj.get_prop(st, iterable, names.symbol_iterator)
       use Nil <- helpers.guard(rt_val.is_callable(st, method), fn() {
         rt_val.throw_type_error(st, "object is not iterable")
       })
@@ -4300,7 +4323,7 @@ fn string_list_from_iterable(
       use Nil <- helpers.guard(rt_val.is_object(iter), fn() {
         rt_val.throw_type_error(st, "iterator result is not an object")
       })
-      let #(next_fn, st) = rt_obj.get_prop(st, iter, StringKey(names.next))
+      let #(next_fn, st) = rt_obj.get_prop(st, iter, names.next)
       iterate_strings(st, iter, next_fn, [])
     }
   }
@@ -4316,11 +4339,11 @@ fn iterate_strings(
   use Nil <- helpers.guard(rt_val.is_object(step), fn() {
     rt_val.throw_type_error(st, "iterator result is not an object")
   })
-  let #(done, st) = rt_obj.get_prop(st, step, StringKey(names.done))
+  let #(done, st) = rt_obj.get_prop(st, step, names.done)
   case rt_val.to_boolean(done) {
     True -> #(list.reverse(acc), st)
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, step, StringKey(names.value))
+      let #(v, st) = rt_obj.get_prop(st, step, names.value)
       case classify(v) {
         KStr(s) -> iterate_strings(st, iter, next_fn, [s, ..acc])
         _ ->
@@ -4441,7 +4464,8 @@ fn host_duration_to_locale_string(
 ) -> #(JsVal, Agent) {
   let d =
     require_temporal(st, this, "Duration", "toLocaleString", duration_slot_of)
-  let #(df, st) = duration_format_state(st, locales, options)
+  let assert #(DurationFormatData(df), st) =
+    service_data(st, DurationFormatService, locales, options)
   let parts = build_duration_parts(df, d)
   #(mk_string(intl_format.unit_parts_to_string(parts)), st)
 }
