@@ -810,6 +810,35 @@
              false -> arc_rt_store_ffi:weighed(St, max((Len) - (Was), 256))
          end)).
 
+%% and after an object kept as a dictionary got one more than the Size properties it had,
+%% of which each takes as much as 4 elements
+-define(DICTIONARY_GROWN(St, Size),
+        (case (Size) band 63 of
+             63 -> arc_rt_store_ffi:weighed(St, 256);
+             _ -> St
+         end)).
+
+%% and after the elements of a plain object went from Was to Elems
+-define(NUMBERS_GROWN(St, Was, Elems),
+        (case Elems of
+             {?ELEMS_SPARSE, Map} when map_size(Map) band 63 =:= 0 ->
+                 arc_rt_store_ffi:numbers_grown(St, Was, Elems);
+             {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}} when Size band 255 =:= 0 ->
+                 arc_rt_store_ffi:numbers_grown(St, Was, Elems);
+             _ -> St
+         end)).
+
+%% what comes behind an entry of a map, as {Key, Value, Rest} or none. The vm reads many at
+%% once, so it's mostly there already, which saves a call for each
+-define(NEXT_ENTRY(Rest),
+        (case Rest of
+             {_, _, _} -> Rest;
+             _ -> maps:next(Rest)
+         end)).
+
+%% whether an object may hold so much that it counts for more than a cell
+-define(MAY_BE_LARGE(Props, Elems), map_size(Props) > 64; Elems =/= ?ELEMS_NONE).
+
 %% the same after a map or set went from one OrderedEntries to another
 -define(TABLE_GROWN(St, Was, Table),
         (case ?IS_FEW(Table) orelse ?IS_FEW(Was) orelse

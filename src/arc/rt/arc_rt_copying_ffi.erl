@@ -8,7 +8,8 @@
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [with_cells/2, shape_of/2, item/3, plain_entry/4]}).
+-compile({inline, [with_cells/2, shape_of/2, item/3, plain_entry/4, with_cells_copied/4,
+                   takes_write/5]}).
 
 %% an index takes its place by this among names, which go by their seqs
 -define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
@@ -19,8 +20,14 @@ copy(St, TId, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(TId) ->
     Target = arc_rt_arena_ffi:get(TId, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
     case same_but_proto(St, bare_proto(Target), Source) of
-        miss -> copy_each(St, Cells, TId, Target, Source, all_pairs(St, Source));
-        NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))}
+        miss ->
+            case numbers_onto(Target, Source) of
+                miss -> copy_miss;
+                Target1 ->
+                    Names = all_pairs(St, without_numbers(Source)),
+                    copy_each(St, Cells, TId, Target1, Source, Names)
+            end;
+        NewCell -> whole_copied(St, Cells, TId, NewCell)
     end;
 copy(_, _, _) -> copy_miss.
 
@@ -57,15 +64,15 @@ same_but_proto(_, _, _) -> miss.
 %% whether every entry is a property as an assignment makes them, or locked when some
 %% are that but for what may be done to them
 all_as_assigned({_, [_ | Meta], Rest}, So) when ?IS_PLAIN_META(Meta) ->
-    all_as_assigned(maps:next(Rest), So);
+    all_as_assigned(?NEXT_ENTRY(Rest), So);
 all_as_assigned({_, [_ | Meta], Rest}, _) when ?IS_ENUMERABLE(Meta) ->
-    all_as_assigned(maps:next(Rest), locked);
+    all_as_assigned(?NEXT_ENTRY(Rest), locked);
 all_as_assigned({Slot, {_, _, Meta}, Rest}, So)
   when ?IS_PLAIN_META(Meta), not ?IS_PRIVATE_SLOT(Slot) ->
-    all_as_assigned(maps:next(Rest), So);
+    all_as_assigned(?NEXT_ENTRY(Rest), So);
 all_as_assigned({Slot, {_, _, Meta}, Rest}, _)
   when ?IS_ENUMERABLE(Meta), not ?IS_PRIVATE_SLOT(Slot) ->
-    all_as_assigned(maps:next(Rest), locked);
+    all_as_assigned(?NEXT_ENTRY(Rest), locked);
 all_as_assigned(none, So) -> So;
 all_as_assigned(_, _) -> false.
 
@@ -74,27 +81,26 @@ unlocked(Props) ->
                 (_, {Text, V, Meta}) -> {Text, V, Meta bor ?PLAIN_FLAGS}
              end, Props).
 
+whole_copied(St, Cells, Id, Cell) when ?IS_SHAPED(Cell) -> with_cells_copied(St, Cells, Id, Cell);
+whole_copied(St, Cells, Id, Cell) ->
+    with_cells_copied(arc_rt_store_ffi:with_shared(St, Cell), Cells, Id, Cell).
+
+%% the agent once an object got these properties, each in an entry of its own
+with_entries(St, [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ | _] = Pairs) ->
+    arc_rt_store_ffi:weighed(St, length(Pairs) bsl 2);
+with_entries(St, _) -> St.
+
 %% names that no shape comes after this one with get one the long way when they had
 %% one in the source, or are all there is. A dictionary's make this one a dictionary
 copy_each(_, _, _, _, _, miss) -> copy_miss;
-copy_each(St, Cells, Id, Target, Source, [{{?KEY_INDEX, _}, _} | _] = Pairs) ->
-    case 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Target)) of
-        {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} = Dictionary ->
-            case merge_numbers(Pairs, Props, Elems) of
-                miss -> copy_miss;
-                {Named, Elems1} ->
-                    copy_each(St, Cells, Id, setelement(?SOBJECT_ELEMENTS, Dictionary, Elems1),
-                              Source, Named)
-            end;
-        _ -> copy_miss
-    end;
+copy_each(_, _, _, _, _, [{{?KEY_INDEX, _}, _} | _]) -> copy_miss;
 copy_each(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, _, true} = Target, _, Pairs) ->
     case merge_pairs(Pairs, Props, element(?AGENT_PROP_SEQ, St)) of
         miss -> copy_miss;
         {Props1, Seq} ->
             NewCell = setelement(?SOBJECT_PROPS, Target, Props1),
-            {copied, setelement(?AGENT_PROP_SEQ,
-                                with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)), Seq)}
+            with_cells_copied(with_entries(setelement(?AGENT_PROP_SEQ, St, Seq), Pairs), Cells,
+                              Id, NewCell)
     end;
 copy_each(St, Cells, Id, Target, Source, Pairs)
   when ?IS_SHAPED(Target), ?CAN_GROW(Target) ->
@@ -110,10 +116,55 @@ devolved(Cell) ->
     {?SOBJECT_TAG, ?ORDINARY, ?SHAPED_PROTO(Cell),
      arc_rt_obj_ffi:shaped_props(?HELD_SHAPE(Cell), Cell), ?ELEMS_NONE, true}.
 
-merge_numbers([{{?KEY_INDEX, I}, _} | _], Props, _) when is_map_key(?INDEX_SLOT(I), Props) -> miss;
-merge_numbers([{{?KEY_INDEX, I}, V} | Pairs], Props, Elems) ->
-    merge_numbers(Pairs, Props, arc_rt_elements_ffi:set_numbered(Elems, I, V));
-merge_numbers(Named, _, Elems) -> {Named, Elems}.
+%% a plain target with the numbers that the source has among its elements, or miss when
+%% the target has its own way with one of them
+numbers_onto(Target, Source) ->
+    case elements_of(Source) of
+        ?ELEMS_NONE -> Target;
+        Added ->
+            case as_dictionary(Target) of
+                {?SOBJECT_TAG, _, _, Props, Elems, _} = Dictionary ->
+                    case has_slot_of(Props, Added) of
+                        true -> miss;
+                        false ->
+                            setelement(?SOBJECT_ELEMENTS, Dictionary,
+                                       merged_numbers(Elems, Added))
+                    end;
+                miss -> miss
+            end
+    end.
+
+as_dictionary({?SOBJECT_TAG, ?ORDINARY, _, _, _, true} = Cell) -> Cell;
+as_dictionary(Cell) when ?IS_SHAPED(Cell), ?CAN_GROW(Cell) -> devolved(Cell);
+as_dictionary(_) -> miss.
+
+elements_of({?SARRAY_TAG, {}, _}) -> ?ELEMS_NONE;
+elements_of({?SARRAY_TAG, Items, _}) -> {?ELEMS_DENSE, Items};
+elements_of({?SOBJECT_TAG, _, _, _, Elems, _}) -> Elems;
+elements_of(_) -> ?ELEMS_NONE.
+
+without_numbers({?SARRAY_TAG, _, Proto}) -> {?SARRAY_TAG, {}, Proto};
+without_numbers({?SOBJECT_TAG, _, _, _, _, _} = Cell) ->
+    setelement(?SOBJECT_ELEMENTS, Cell, ?ELEMS_NONE);
+without_numbers(Cell) -> Cell.
+
+%% whether one of the numbers in Added is kept with the names, as an element that is
+%% not plain is
+has_slot_of(Props, _) when map_size(Props) =:= 0 -> false;
+has_slot_of(Props, {?ELEMS_SPARSE, M}) when map_size(M) < map_size(Props) ->
+    lists:any(fun(I) -> is_map_key(?INDEX_SLOT(I), Props) end, maps:keys(M));
+has_slot_of(Props, _) -> lists:any(fun(Slot) -> ?IS_INDEX_SLOT(Slot) end, maps:keys(Props)).
+
+merged_numbers(?ELEMS_NONE, {Form, _} = Added)
+  when Form =:= ?ELEMS_DENSE; Form =:= ?ELEMS_SPARSE ->
+    Added;
+merged_numbers({?ELEMS_SPARSE, M}, {?ELEMS_SPARSE, Added}) ->
+    {?ELEMS_SPARSE, maps:merge(M, Added)};
+merged_numbers(Elems, Added) -> with_numbers(arc_rt_elements_ffi:numbered(Added), Elems).
+
+with_numbers([{I, V} | Numbers], Elems) ->
+    with_numbers(Numbers, arc_rt_elements_ffi:set_numbered(Elems, I, V));
+with_numbers([], Elems) -> Elems.
 
 merge_pairs([], Props, Seq) -> {Props, Seq};
 merge_pairs([{K, V} | Rest], Props, Seq) ->
@@ -251,68 +302,134 @@ assign(St, To, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(To) ->
         _ -> same_but_proto(St, bare_proto(Target), Source)
     end,
     case Whole of
-        miss -> assign_each(St, Cells, To, Target, all_pairs(St, Source));
+        miss -> assign_each(St, Cells, To, Target, Source);
         NewCell ->
             case takes_all(St, Cells, ?PROTO_OF(NewCell), NewCell) of
-                false -> assign_each(St, Cells, To, Target, all_pairs(St, Source));
-                true -> {copied, with_cells(St, arc_rt_arena_ffi:set(To, NewCell, Cells))};
-                {true, St1} -> {copied, with_cells(St1, arc_rt_arena_ffi:set(To, NewCell, Cells))}
+                false -> assign_each(St, Cells, To, Target, Source);
+                Free -> whole_copied(arc_rt_obj_ffi:remembering(Free, St), Cells, To, NewCell)
             end
     end;
 assign(_, _, _) -> copy_miss.
 
-%% true | false | {true, St1}: whether a chain leaves alone each write that makes Cell.
-%% Writing __proto__ sets the prototype of an object instead
+with_cells_copied(St, Cells, Id, Cell) ->
+    {copied, with_cells(St, arc_rt_arena_ffi:set(Id, Cell, Cells))}.
+
+%% true | false | {true, St1}: whether a chain leaves alone each write that makes Cell
 takes_all(St, Cells, Proto, {?SARRAY_TAG, _, _}) ->
     arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto);
 takes_all(St, Cells, Proto, {?SOBJECT_TAG, _, _, Props, _, _}) ->
-    case takes_any_name(St, Proto) andalso not is_map_key(?KEY_ID(?PROTO_KEY), Props) of
-        true -> arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto);
-        false -> false
+    case takes_names(St, Cells, Proto, Props) of
+        false -> false;
+        {true, St1} = Free ->
+            case arc_rt_obj_ffi:index_chain_plain(St1, Cells, Proto) of
+                true -> Free;
+                Other -> Other
+            end
     end;
-takes_all(St, _, Proto, Cell) ->
-    takes_any_name(St, Proto) andalso not is_map_key(?KEY_ID(?PROTO_KEY), ?OFFSETS(Cell)).
+takes_all(St, Cells, Proto, Cell) -> takes_names(St, Cells, Proto, ?OFFSETS(Cell)).
 
-%% whether a chain is known to leave every write alone but one to __proto__
-takes_any_name(_, ?NONE) -> true;
-takes_any_name(St, {?SOME, Id}) ->
-    case ?STORED(?STORE_PLAIN_WRITE_PROTOS, St) of
-        #{Id := nil} -> true;
-        _ -> false
+takes_names(St, Cells, Proto, Names) ->
+    case arc_rt_obj_ffi:write_memo(St, Cells, Proto) of
+        none -> false;
+        {nil, St1} -> not is_map_key(?KEY_ID(?PROTO_KEY), Names) andalso {true, St1};
+        {Memo, St1} ->
+            not lists:any(fun(Id) -> is_map_key(Id, Names) end, maps:keys(Memo))
+                andalso {true, St1}
     end.
 
-assign_each(_, _, _, _, miss) -> copy_miss;
-assign_each(St, _, To, _, [{{?KEY_INDEX, _}, _} | _] = Pairs) -> assign_kept(Pairs, St, To);
-assign_each(St, Cells, Id, Target, Pairs) when ?IS_SHAPED(Target) ->
-    case assign_shaped(Pairs, St, Cells, Target) of
-        miss -> copy_miss;
-        {St1, NewCell} -> {copied, with_cells(St1, arc_rt_arena_ffi:set(Id, NewCell, Cells))}
-    end;
-assign_each(St, _, To, _, Pairs) -> assign_kept(Pairs, St, To).
+assign_each(St, Cells, Id, Target, Source) when ?IS_SHAPED(Source) ->
+    assign_names(all_pairs(St, Source), St, Cells, Id, Target);
+assign_each(St, Cells, Id, Target, Source) ->
+    Names = all_pairs(St, without_numbers(Source)),
+    case takes_numbers(St, Cells, Target, Source, Names) of
+        {St1, Target1} -> assign_names(Names, St1, Cells, Id, Target1);
+        one_by_one -> assign_kept(all_pairs(St, Source), St, Id)
+    end.
 
-assign_shaped([], St, _, Cell) -> {St, Cell};
-assign_shaped([{K, V} | Pairs], St, Cells, Cell) ->
+%% a number that isn't plain in the source is among its names
+takes_numbers(_, _, _, _, [{{?KEY_INDEX, _}, _} | _]) -> one_by_one;
+takes_numbers(St, Cells, Target, Source, _) ->
+    case elements_of(Source) of
+        ?ELEMS_NONE -> {St, Target};
+        _ ->
+            case numbers_onto(Target, Source) of
+                miss -> one_by_one;
+                Target1 ->
+                    case arc_rt_obj_ffi:index_chain_plain(St, Cells, ?PROTO_OF(Target)) of
+                        false -> one_by_one;
+                        Free -> {arc_rt_obj_ffi:remembering(Free, St), Target1}
+                    end
+            end
+    end.
+
+assign_names(miss, _, _, _, _) -> copy_miss;
+assign_names(Names, St, Cells, Id, Cell) when ?IS_SHAPED(Cell) ->
+    assign_shaped(Names, St, Cells, Id, Cell);
+assign_names(Names, St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, Proto, Props, _, true} = Cell) ->
+    Seq = element(?AGENT_PROP_SEQ, St),
+    case arc_rt_obj_ffi:write_memo(St, Cells, Proto) of
+        none ->
+            assign_entries(Names, Props, Seq, none, with_entries(St, Names), Cells, Id, Cell);
+        {Memo, St1} ->
+            assign_entries(Names, Props, Seq, Memo, with_entries(St1, Names), Cells, Id, Cell)
+    end;
+assign_names(Names, St, _, Id, _) -> assign_kept(Names, St, Id).
+
+takes_write(Memo, _, _, _, K) when ?LETS_WRITE(Memo, ?KEY_ID(K)) -> true;
+takes_write(_, St, Cells, Cell, K) ->
+    arc_rt_obj_ffi:chain_takes_named_write(St, Cells, element(?SOBJECT_PROTO, Cell), K) =/= false.
+
+assign_entries([], Props, Seq, _, St, Cells, Id, Cell) ->
+    with_cells_copied(setelement(?AGENT_PROP_SEQ, St, Seq), Cells, Id,
+                      setelement(?SOBJECT_PROPS, Cell, Props));
+assign_entries([{K, V} | Names], Props, Seq, Memo, St, Cells, Id, Cell) ->
+    case Props of
+        #{?KEY_ID(K) := [_ | Meta]} when ?IS_WRITABLE(Meta) ->
+            Props1 = Props#{?KEY_ID(K) := [V | Meta]},
+            assign_entries(Names, Props1, Seq, Memo, St, Cells, Id, Cell);
+        #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_WRITABLE(Meta) ->
+            Props1 = Props#{?KEY_ID(K) := {T, V, Meta}},
+            assign_entries(Names, Props1, Seq, Memo, St, Cells, Id, Cell);
+        #{?KEY_ID(K) := _} -> copy_miss;
+        _ ->
+            case takes_write(Memo, St, Cells, Cell, K) of
+                true ->
+                    Props1 = Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)},
+                    assign_entries(Names, Props1, Seq + 1, Memo, St, Cells, Id, Cell);
+                false -> copy_miss
+            end
+    end.
+
+assign_shaped([], St, Cells, Id, Cell) -> with_cells_copied(St, Cells, Id, Cell);
+assign_shaped([{K, V} | Names], St, Cells, Id, Cell) ->
     case ?HELD_SHAPE(Cell) of
         {_, #{?KEY_ID(K) := {SK, Off}}} when ?SAME_TEXT(SK, K) ->
-            assign_shaped(Pairs, St, Cells, ?SLOT_SET(Cell, Off, V));
+            assign_shaped(Names, St, Cells, Id, ?SLOT_SET(Cell, Off, V));
         {Sid, _} ->
-            case arc_rt_obj_ffi:shaped_next(?STORED(?STORE_SHAPES, St), Sid, K) of
-                miss -> miss;
-                To ->
-                    case arc_rt_obj_ffi:chain_takes_named_write(St, Cells, ?SHAPED_PROTO(Cell),
-                                                                K) of
-                        false -> miss;
-                        Free ->
-                            assign_shaped(Pairs, arc_rt_obj_ffi:remembering(Free, St), Cells,
-                                          ?SLOT_ADDED(Cell, To, V))
+            case arc_rt_obj_ffi:chain_takes_named_write(St, Cells, ?SHAPED_PROTO(Cell), K) of
+                false -> copy_miss;
+                Free ->
+                    St1 = arc_rt_obj_ffi:remembering(Free, St),
+                    case arc_rt_obj_ffi:shaped_next(?STORED(?STORE_SHAPES, St1), Sid, K) of
+                        miss -> assign_first(K, V, Names, St1, Cells, Id, Cell);
+                        To -> assign_shaped(Names, St1, Cells, Id, ?SLOT_ADDED(Cell, To, V))
                     end
             end;
         {_, #{?KEY_ID(K) := {SK, Off}}, Integrity, _}
           when Integrity =/= ?FROZEN, ?SAME_TEXT(SK, K) ->
-            assign_shaped(Pairs, St, Cells, ?SLOT_SET(Cell, Off, V));
-        _ -> miss
+            assign_shaped(Names, St, Cells, Id, ?SLOT_SET(Cell, Off, V));
+        _ -> copy_miss
     end.
 
+%% no shape comes after this one with K yet. The write makes one, or a dictionary of
+%% the object, and runs nothing as the chain takes it
+assign_first(K, V, Names, St, Cells, Id, Cell) ->
+    St1 = with_cells(St, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+    {true, St2} = 'arc@rt@obj':set_prop(St1, Id, K, V),
+    Cells2 = element(?AGENT_CELLS, St2),
+    assign_names(Names, St2, Cells2, Id, arc_rt_arena_ffi:get(Id, Cells2)).
+
+assign_kept(miss, _, _) -> copy_miss;
 assign_kept([], St, _) -> {copied, St};
 assign_kept([{K, V} | Pairs], St, To) ->
     Kept = case K of
@@ -560,7 +677,7 @@ keys_of([], _) -> [].
 
 dictionary_of(St, Pairs) ->
     {Numbers, Names} = lists:partition(fun({K, _}) -> element(1, K) =:= ?KEY_INDEX end, Pairs),
-    {[], Elems} = merge_numbers(Numbers, #{}, ?ELEMS_NONE),
+    Elems = with_numbers([{I, V} || {{?KEY_INDEX, I}, V} <- Numbers], ?ELEMS_NONE),
     case merge_pairs(Names, #{}, element(?AGENT_PROP_SEQ, St)) of
         miss -> not_plain;
         {Props, Seq} ->

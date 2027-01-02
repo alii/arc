@@ -577,6 +577,8 @@ p_made(<<R/binary>>, Bin, P, In, Acc, Stack, Env, [Id | Cells], Cell) ->
     Env1 = case Cell of
         {?SARRAY_TAG, {?VEC_TAG, Len, _, _, _, _}, _} when Len > 64 ->
             setelement(1, Env, arc_rt_store_ffi:weighed(element(1, Env), Len));
+        {?SOBJECT_TAG, _, _, Props, Els, _} when ?MAY_BE_LARGE(Props, Els) ->
+            setelement(1, Env, arc_rt_store_ffi:with_large(element(1, Env), Props, Els));
         _ -> Env
     end,
     case Id band ?MADE_MASK of

@@ -30,16 +30,25 @@ push_refs(T, Acc) when tuple_size(T) =:= ?FUNCTEMPLATE_SIZE,
     Acc;
 push_refs(T, Acc) when is_tuple(T) -> push_tuple_refs(T, tuple_size(T), Acc);
 push_refs([H | T], Acc) -> push_refs(T, push_refs(H, Acc));
-push_refs(M, Acc) when is_map(M) ->
-    maps:fold(fun(K, V, A) -> push_refs(V, push_refs(K, A)) end, Acc, M);
+push_refs(M, Acc) when is_map(M) -> push_map_refs(maps:next(maps:iterator(M)), Acc);
 push_refs(_, Acc) -> Acc.
 
 push_tuple_refs(_, 0, Acc) -> Acc;
 push_tuple_refs(T, I, Acc) -> push_tuple_refs(T, I - 1, push_refs(element(I, T), Acc)).
 
+push_map_refs({K, V, Rest}, Acc) ->
+    push_map_refs(?NEXT_ENTRY(Rest), val(V, 0, val(K, 0, Acc)));
+push_map_refs(none, Acc) -> Acc.
+
 push_props_refs(Props, Acc) when map_size(Props) > ?FEW_PROPS ->
-    maps:fold(fun(_, Entry, A) -> push_prop_list_refs([Entry], A) end, Acc, Props);
+    push_entry_refs(maps:next(maps:iterator(Props)), Acc);
 push_props_refs(Props, Acc) -> push_prop_list_refs(maps:values(Props), Acc).
+
+push_entry_refs({_, [V | _], Rest}, Acc) ->
+    push_entry_refs(?NEXT_ENTRY(Rest), val(V, 0, Acc));
+push_entry_refs({_, Entry, Rest}, Acc) ->
+    push_entry_refs(?NEXT_ENTRY(Rest), push_prop_list_refs([Entry], Acc));
+push_entry_refs(none, Acc) -> Acc.
 
 push_prop_list_refs([[V | _] | T], Acc) -> push_prop_list_refs(T, val(V, 0, Acc));
 push_prop_list_refs([{_, V, _} | T], Acc) -> push_prop_list_refs(T, val(V, 0, Acc));
@@ -259,6 +268,8 @@ weight({?SOBJECT_TAG, _, _, _, {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}}, _})
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
 weight({?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, _, Slots}, _}) ->
     1 + (arc_tree_array_ffi:size(Slots) bsr ?ELEMENTS_PER_CELL_BITS);
+weight({?SOBJECT_TAG, _, _, Props, Elems, _}) when ?MAY_BE_LARGE(Props, Elems) ->
+    1 + (arc_rt_store_ffi:much_in(Props, Elems) bsr ?ELEMENTS_PER_CELL_BITS);
 weight(_) -> 1.
 
 proto({?SOME, Id}, W, Acc) when Id >= W -> [Id | Acc];

@@ -363,7 +363,8 @@ put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE 
     Seq = element(?AGENT_PROP_SEQ, St),
     NewCell = {?SOBJECT_TAG, Kind, Proto,
                Props#{Slot => ?PLAIN_ENTRY(Slot, Text, V, Seq)}, Elems, Ext},
-    setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1).
+    St1 = setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1),
+    ?DICTIONARY_GROWN(St1, map_size(Props)).
 
 %% some objects are read past, which a write puts an end to
 set_plain(St, Id, Cell, Cells, ?GLOBALOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -410,9 +411,8 @@ define_field(St, Id, K, V)
                     Seq = element(?AGENT_PROP_SEQ, St),
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
                                Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}, Elems, true},
-                    setelement(?AGENT_PROP_SEQ,
-                               setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                               Seq + 1)
+                    St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+                    ?DICTIONARY_GROWN(setelement(?AGENT_PROP_SEQ, St1, Seq + 1), map_size(Props))
             end;
         _ -> miss
     end;
@@ -422,9 +422,10 @@ define_numbered(St, Cells, Id, Cell, Idx, V) when ?IS_SHAPED(Cell) ->
     define_numbered(St, Cells, Id, 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Cell)), Idx, V);
 define_numbered(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} = Cell, Idx, V)
   when not is_map_key(?INDEX_SLOT(Idx), Props), tuple_size(St) =:= ?AGENT_SIZE ->
-    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
-                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
+    Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
+    NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
+    St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+    ?NUMBERS_GROWN(St1, Elems, Elems1);
 define_numbered(_, _, _, _, _, _) -> miss.
 
 %% keys given last first, values on top of stack
@@ -527,9 +528,11 @@ put_numbered(St, Cells, Id, {_, Kind, Proto, Props, Elems, true} = Cell, Idx, V)
                  orelse arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
                 false -> miss;
                 Free ->
-                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
-                                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
-                    set_plain(arc_rt_obj_ffi:remembering(Free, St), Id, NewCell, Cells, Kind)
+                    Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
+                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
+                    St1 = set_plain(arc_rt_obj_ffi:remembering(Free, St), Id, NewCell, Cells,
+                                    Kind),
+                    ?NUMBERS_GROWN(St1, Elems, Elems1)
             end
     end;
 put_numbered(_, _, _, _, _, _) -> miss.

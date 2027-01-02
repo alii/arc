@@ -4,7 +4,8 @@
          kept_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0, collected/0,
-         weighed/2, weighed_text/2, with_joined/2, with_made/2, small_promise/3, new_array/2]).
+         weighed/2, with_large/3, with_shared/2, much_in/2, numbers_grown/3, weighed_text/2,
+         with_joined/2, with_made/2, small_promise/3, new_array/2]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -154,6 +155,9 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
           when ?IS_TABLE(Tag), not ?IS_FEW(Table) ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
+        {?SOBJECT_TAG, ?ORDINARY, _, Props, Els, _} when ?MAY_BE_LARGE(Props, Els) ->
+            {Made, St1} = made(St, Cell),
+            {Made, with_large(St1, Props, Els)};
         {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));
         {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
             made(St, compact_closure(Cell));
@@ -180,6 +184,30 @@ cells_new(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE ->
 weighed(St, Elements) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_GC_AT, St,
                element(?AGENT_GC_AT, St) - (Elements bsr ?ELEMENTS_PER_CELL_BITS)).
+
+%% the agent after it got an object with these of its own
+with_large(St, Props, Elems) ->
+    case much_in(Props, Elems) of
+        Much when Much > 256 -> weighed(St, Much);
+        _ -> St
+    end.
+
+%% and after one that shares them with another for as long as neither is written to
+with_shared(St, {?SARRAY_TAG, Items, _}) -> with_large(St, #{}, {?ELEMS_DENSE, Items});
+with_shared(St, {?SOBJECT_TAG, _, _, Props, Elems, _}) ->
+    weighed(St, much_in(Props, Elems) bsr 4);
+with_shared(St, _) -> St.
+
+%% in elements of an array
+much_in(Props, {?ELEMS_SPARSE, Map}) -> (map_size(Props) + map_size(Map)) bsl 2;
+much_in(Props, {?ELEMS_DENSE, Items}) -> (map_size(Props) bsl 2) + ?ITEM_COUNT(Items);
+much_in(Props, _) -> map_size(Props) bsl 2.
+
+numbers_grown(St, Was, Elems) ->
+    case much_in(#{}, Elems) =:= much_in(#{}, Was) of
+        true -> St;
+        false -> weighed(St, 256)
+    end.
 
 %% the agent after an operator made the long text V
 with_joined(St, {?STR_TAG, Text, _, _}) -> with_joined(St, Text);

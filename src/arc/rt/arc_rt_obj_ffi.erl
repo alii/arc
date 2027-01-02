@@ -11,7 +11,8 @@
          array_lit_packed/2, pair_arrays/3,
          global_peek/2, global_get/2,
          named_write_walk/5, chain_takes_named_write/4, named_plain/2, lacks/3,
-         chain_takes_index_write/4, index_chain_plain/3, known_without_index/3, remembering/2,
+         chain_takes_index_write/4, write_memo/3, index_chain_plain/3,
+         known_without_index/3, remembering/2,
          shape_slots_new/0, shape_slots_from/1, shape_slots_get/2, shape_slots_set/3,
          shape_slots_append/2, held_shape/2, receiver_shape/0, locked_shape/3, unlocked_shape/1,
          shape_integrity/1, shape_step/1, without_step/1, slot_dropped/3, delete_named/3,
@@ -324,7 +325,7 @@ set_prop_new(St, Cells, Id, Cell, K, V)
     Props = element(?SOBJECT_PROPS, Cell),
     NewCell = with_props(Cell, Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}),
     St1 = store_put_seq(St, arc_rt_arena_ffi:set(Id, NewCell, Cells), Seq + 1),
-    noticed(St1, Id, Cell).
+    noticed(?DICTIONARY_GROWN(St1, map_size(Props)), Id, Cell).
 
 %% true when no proto can intercept a plain write at k, memo in plain_write_protos
 chain_takes_named_write(_, _, ?NONE, _) -> true;
@@ -394,10 +395,10 @@ index_chain_ids(_, _, _, _) -> false.
 index_props(none, Found) -> Found;
 index_props({Slot, Entry, I}, _) when ?IS_INDEX_SLOT(Slot) ->
     case Entry of
-        {_, _, Meta} when ?IS_WRITABLE(Meta) -> index_props(maps:next(I), writable);
+        {_, _, Meta} when ?IS_WRITABLE(Meta) -> index_props(?NEXT_ENTRY(I), writable);
         _ -> false
     end;
-index_props({_, _, I}, Found) -> index_props(maps:next(I), Found).
+index_props({_, _, I}, Found) -> index_props(?NEXT_ENTRY(I), Found).
 
 %% the store a true | {true, St1} answer leaves
 store_put_seq(St, Cells, Seq) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -456,7 +457,8 @@ create_data_prop(St, Recv, K, V) when ?IS_HANDLE(Recv) ->
         miss -> 'arc@rt@obj':create_data_prop_general(St, Recv, K, V);
         {seq, NewCell, Seq} ->
             St1 = store_put_seq(St, arc_rt_arena_ffi:set(Recv, NewCell, Cells), Seq),
-            {true, noticed(St1, Recv, NewCell)};
+            Size = map_size(element(?SOBJECT_PROPS, NewCell)) - 1,
+            {true, noticed(?DICTIONARY_GROWN(St1, Size), Recv, NewCell)};
         NewCell ->
             St1 = with_cells(St, arc_rt_arena_ffi:set(Recv, NewCell, Cells)),
             {true, noticed(St1, Recv, NewCell)}
@@ -950,11 +952,11 @@ index_element_write(St, Cells, Id, Cell, Idx, V) ->
                  orelse chain_takes_index_write(St, Cells, element(?SOBJECT_PROTO, Cell), Idx) of
                 false -> miss;
                 Free ->
-                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
-                                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
+                    Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
+                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
                     St1 = with_cells(remembering(Free, St),
                                      arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                    noticed(St1, Id, Cell)
+                    noticed(?NUMBERS_GROWN(St1, Elems, Elems1), Id, Cell)
             end
     end.
 
@@ -1087,11 +1089,24 @@ shaped_write(Cells, Shapes, Cell, K, V) ->
     end.
 
 %% true | false | {true, St1} once a chain is remembered
-remember_plain_chain(St, Cells, {?SOME, PId} = Proto, K) ->
-    case chain_memos(Cells, Proto, ?MAX_PROTO_HOPS, ?STORED(?STORE_PLAIN_WRITE_PROTOS, St)) of
-        #{PId := Memo} = Memos when ?LETS_WRITE(Memo, ?KEY_ID(K)) ->
-            {true, ?SET_STORED(?STORE_PLAIN_WRITE_PROTOS, St, Memos)};
+remember_plain_chain(St, Cells, Proto, K) ->
+    case write_memo(St, Cells, Proto) of
+        {Memo, St1} when ?LETS_WRITE(Memo, ?KEY_ID(K)) -> {true, St1};
         _ -> named_write_walk(Cells, ?STORED(?STORE_SHAPES, St), Proto, K, ?MAX_PROTO_HOPS)
+    end.
+
+%% {what LETS_WRITE goes by for a chain, the agent that remembers it}, or none
+write_memo(St, _, ?NONE) -> {#{}, St};
+write_memo(St, Cells, {?SOME, PId} = Proto) ->
+    Known = ?STORED(?STORE_PLAIN_WRITE_PROTOS, St),
+    case Known of
+        #{PId := Memo} -> {Memo, St};
+        _ ->
+            case chain_memos(Cells, Proto, ?MAX_PROTO_HOPS, Known) of
+                #{PId := Memo} = Memos ->
+                    {Memo, ?SET_STORED(?STORE_PLAIN_WRITE_PROTOS, St, Memos)};
+                false -> none
+            end
     end.
 
 %% Memos with every hop's added, or false if a hop has more to say about a write
