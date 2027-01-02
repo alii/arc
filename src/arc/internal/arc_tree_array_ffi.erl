@@ -111,7 +111,7 @@ filled_node(Size, S, Full, V) ->
     end.
 
 size({?VEC_TAG, Size, _, _, _, _}) -> Size;
-size(T) -> tuple_size(T).
+size(T) when is_tuple(T) -> tuple_size(T).
 
 get_or_hole(I, {?VEC_TAG, _, _, _, HotIx, Hot}) when I bsr ?LEVEL_BITS =:= HotIx ->
     element((I band ?MASK) + 1, Hot);
@@ -123,7 +123,7 @@ get_or_hole(I, {?VEC_TAG, Size, 8, N, _, _}) when I < Size, I >= 0 ->
     element((I bsr 8) + 1, N)));
 get_or_hole(I, {?VEC_TAG, Size, S, N, _, _}) when I < Size, I >= 0 -> vget(I, S, N);
 get_or_hole(_, {?VEC_TAG, _, _, _, _, _}) -> ?HOLE;
-get_or_hole(I, T) when I < tuple_size(T), I >= 0 -> element(I + 1, T);
+get_or_hole(I, T) when is_tuple(T), I < tuple_size(T), I >= 0 -> element(I + 1, T);
 get_or_hole(_, _) -> ?HOLE.
 
 get(I, V) ->
@@ -139,7 +139,7 @@ run_at(I, {?VEC_TAG, Size, 8, N, _, _}) when I < Size, I >= 0 ->
     {I band bnot ?MASK, in_node((I bsr 4) band ?MASK, in_node(I bsr 8, N))};
 run_at(I, {?VEC_TAG, Size, S, N, _, _}) when I < Size, I >= 0 ->
     {I band bnot ?MASK, leaf(I, S, N)};
-run_at(I, T) when element(1, T) =/= ?VEC_TAG, I < tuple_size(T), I >= 0 -> {0, T};
+run_at(I, T) when is_tuple(T), element(1, T) =/= ?VEC_TAG, I < tuple_size(T), I >= 0 -> {0, T};
 run_at(_, _) -> none.
 
 %% nodes with nothing in them may be a hole
@@ -180,8 +180,8 @@ set(I, V, {?VEC_TAG, Size, S, N, HotIx, Hot}) when I >= Size ->
     {S2, N2} = fill(((Size - 1) bsr ?LEVEL_BITS) + 1, I bsr ?LEVEL_BITS, S1, N1),
     {?VEC_TAG, I + 1, S2, N2, I bsr ?LEVEL_BITS,
      setelement((I band ?MASK) + 1, leaf(I, S2, N2), V)};
-set(I, V, T) when I < tuple_size(T), I >= 0 -> setelement(I + 1, T, V);
-set(I, V, T) when I =:= tuple_size(T), I < ?FLAT_MAX ->
+set(I, V, T) when is_tuple(T), I < tuple_size(T), I >= 0 -> setelement(I + 1, T, V);
+set(I, V, T) when is_tuple(T), I =:= tuple_size(T), I < ?FLAT_MAX ->
     erlang:append_element(T, V);
 set(I, V, T) when I < ?FLAT_MAX ->
     erlang:make_tuple(I + 1, ?HOLE, [{I + 1, V} | indexed(tuple_to_list(T), 1)]);
@@ -199,7 +199,7 @@ overwrite(I, V, {?VEC_TAG, _, _, _, _, _} = A) ->
         ?HOLE -> hole;
         _ -> set(I, V, A)
     end;
-overwrite(I, V, T) when I < tuple_size(T), I >= 0 ->
+overwrite(I, V, T) when is_tuple(T), I < tuple_size(T), I >= 0 ->
     case element(I + 1, T) of
         ?HOLE -> hole;
         _ -> setelement(I + 1, T, V)
@@ -209,7 +209,7 @@ overwrite(_, _, _) -> hole.
 indexed([X | Xs], K) -> [{K, X} | indexed(Xs, K + 1)];
 indexed([], _) -> [].
 
-promote(T) -> build(tuple_to_list(T), tuple_size(T)).
+promote(T) when is_tuple(T) -> build(tuple_to_list(T), tuple_size(T)).
 
 %% adds the missing leaves between the old size and the new hot one. They are all the
 %% same tuple, and so are the nodes with nothing below them
@@ -294,8 +294,8 @@ resize({?VEC_TAG, Size, S, N, HotIx, Hot}, NewSize) when NewSize > 0 ->
             {?VEC_TAG, NewSize, S1, N2, Ix,
              clear_from(leaf(Last, S1, N2), (Last band ?MASK) + 1)}
     end;
-resize(T, NewSize) when NewSize >= tuple_size(T) -> T;
-resize(T, NewSize) when NewSize >= 0, NewSize =:= tuple_size(T) - 1 ->
+resize(T, NewSize) when is_tuple(T), NewSize >= tuple_size(T) -> T;
+resize(T, NewSize) when is_tuple(T), NewSize >= 0, NewSize =:= tuple_size(T) - 1 ->
     erlang:delete_element(NewSize + 1, T);
 resize(T, NewSize) when NewSize >= 0 ->
     list_to_tuple(lists:sublist(tuple_to_list(T), NewSize)).
@@ -430,7 +430,7 @@ between({?VEC_TAG, _, _, _, _, _} = V, Lo, Hi) when Hi - Lo < ?FLAT_MAX ->
 between({?VEC_TAG, _, _, _, _, _} = V, Lo, Hi) ->
     {?VEC_TAG, _, S, N, _, _} = settle(V),
     between(N, S, Lo, Hi, []);
-between(T, Lo, Hi) when Lo =:= 0, Hi + 1 =:= tuple_size(T) -> tuple_to_list(T);
+between(T, Lo, Hi) when is_tuple(T), Lo =:= 0, Hi + 1 =:= tuple_size(T) -> tuple_to_list(T);
 between(T, Lo, Hi) -> slots(T, Lo, Hi, []).
 
 leaf_by_leaf(V, Lo, Hi, Acc) when Lo =< Hi ->
@@ -495,14 +495,14 @@ append_leaves({?VEC_TAG, Size, S, N, HotIx, Hot}, L) ->
 %% A with the values of L after its own
 joined(A, []) -> A;
 joined({?VEC_TAG, _, _, _, _, _} = A, L) -> append_list(A, L);
-joined(T, [V]) when tuple_size(T) < ?FLAT_MAX -> erlang:append_element(T, V);
+joined(T, [V]) when is_tuple(T), tuple_size(T) < ?FLAT_MAX -> erlang:append_element(T, V);
 joined(A, L) -> from_list(tuple_to_list(A) ++ L).
 
 %% whether no slot is a hole
 is_whole({?VEC_TAG, Size, S, N, HotIx, Hot}) ->
     {S1, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
     is_whole(N1, S1, Size);
-is_whole(T) -> is_set(T, tuple_size(T)).
+is_whole(T) when is_tuple(T) -> is_set(T, tuple_size(T)).
 
 %% the first Size slots under a node
 is_whole(_, _, Size) when Size =< 0 -> true;
@@ -564,7 +564,7 @@ drop_first(Off, {?VEC_TAG, Size, _, _, _, _} = A, Count)
   when Size - Off - Count > ?FLAT_MAX, Off + Count =< Size - Off - Count ->
     {Off + Count, clear(Off, Off + Count, A)};
 drop_first(Off, {?VEC_TAG, _, _, _, _, _} = A, Count) -> moved(Off + Count, A);
-drop_first(0, T, 1) when tuple_size(T) > 0 -> {0, erlang:delete_element(1, T)};
+drop_first(0, T, 1) when is_tuple(T), tuple_size(T) > 0 -> {0, erlang:delete_element(1, T)};
 drop_first(Off, T, Count) -> {0, list_to_tuple(drop(Off + Count, tuple_to_list(T)))}.
 
 %% to begin at slot 0
@@ -595,7 +595,7 @@ drop(0, L) -> L;
 drop(N, [_ | L]) -> drop(N - 1, L).
 
 %% a bare tuple with V before the slot I
-inserted(I, V, T) when tuple_size(T) < ?FLAT_MAX -> erlang:insert_element(I + 1, T, V);
+inserted(I, V, T) when is_tuple(T), tuple_size(T) < ?FLAT_MAX -> erlang:insert_element(I + 1, T, V);
 inserted(I, V, T) ->
     {_, A} = splice(0, T, I, 0, [V]),
     A.

@@ -6,29 +6,29 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/resting_code
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type AsyncGenRequest, type Callees, type Cell, type GeneratorBody,
-  type Handle, type HeldForJob, type IcEntry, type Job, type JobQueue,
-  type JsElements, type JsVal, type Kept, type ObjKind, type PromiseReaction,
-  type PromiseState, type Property, type ReactionHandler, type Resume,
-  type StoreMeta, AfterwardsReaction, Agent, ArgumentsObj, ArrayBufferObj,
-  ArrayIterator, ArrayObj, AsyncFromSyncIterator, AsyncGenRequest,
-  AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits, BooleanObj,
-  BoundFn, BytecodeFn, CatchReaction, CleanupJob, CompiledFn, DataViewObj,
-  DateObj, Dense, DisposableStackObj, ErrorObj, FinalizationRegistryObj,
-  FinallyReaction, GatherReaction, GatherReason, GatherValue, GeneratorObj,
-  Handler, HeldForJob, HostObj, IcCall, IcGlobal, IcInit, IcLiteral, IcOff,
-  IcRead, IdentityPassThrough, IntlObj, IteratorHelperObj, KHandle, Kept,
-  LoopReaction, LoopRequest, LoopValueReaction, MapIterator, MapObj,
-  ModuleNamespace, NativeFn, NoElements, NothingHeld, NumberObj, Ordinary,
-  PassReaction, PromiseFulfilled, PromiseObj, PromisePending, PromiseReaction,
-  PromiseRejected, ProxyObj, RawJsonObj, RegExpObj, RegExpStringIterator,
-  Registration, ResumeCompiled, SArguments, SArray, SAsyncContext, SAsyncGen,
-  SBox, SClosure, SDisposeCapability, SGather, SGenerator, SObject, SPromise,
-  SShapedObject, SetIterator, SetObj, Sparse, Store, StringIterator, StringObj,
-  SuspendedFrame, SymbolObj, TemporalObj, ThenReaction, ThrowerPassThrough,
-  TypedArrayObj, WeakMapObj, WeakRefObj, WeakSetObj, WrapForValidIteratorObj,
-  classify, handle_id, job_queue_aged, job_queue_fresh, job_queue_push,
-  job_queue_to_list,
+  type Agent, type AsyncGenRequest, type Callees, type Cell, type DraftRun,
+  type GeneratorBody, type Handle, type HeldForJob, type IcEntry, type Job,
+  type JobQueue, type JsElements, type JsVal, type Kept, type ObjKind,
+  type PromiseReaction, type PromiseState, type Property, type ReactionHandler,
+  type Resume, type StoreMeta, AfterwardsReaction, Agent, ArgumentsObj,
+  ArrayBufferObj, ArrayIterator, ArrayObj, AsyncFromSyncIterator,
+  AsyncGenRequest, AsyncGeneratorObj, BigIntObj, BodyEnded, BodyRuns, BodyWaits,
+  BooleanObj, BoundFn, BytecodeFn, CatchReaction, CleanupJob, CompiledFn,
+  DataViewObj, DateObj, Dense, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, FinallyReaction, GatherReaction, GatherReason,
+  GatherValue, GeneratorObj, Handler, HeldForJob, HostObj, IcCall, IcGlobal,
+  IcInit, IcLiteral, IcOff, IcRead, IdentityPassThrough, IntlObj,
+  IteratorHelperObj, KHandle, Kept, LoopReaction, LoopRequest, LoopValueReaction,
+  MapIterator, MapObj, ModuleNamespace, NativeFn, NoElements, NothingHeld,
+  NumberObj, Ordinary, PassReaction, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseReaction, PromiseRejected, ProxyObj, RawJsonObj,
+  RegExpObj, RegExpStringIterator, Registration, ResumeCompiled, SArguments,
+  SArray, SAsyncContext, SAsyncGen, SBox, SClosure, SDisposeCapability, SGather,
+  SGenerator, SObject, SPromise, SShapedObject, SetIterator, SetObj, Sparse,
+  Store, StringIterator, StringObj, SuspendedFrame, SymbolObj, TemporalObj,
+  ThenReaction, ThrowerPassThrough, TypedArrayObj, WeakMapObj, WeakRefObj,
+  WeakSetObj, WrapForValidIteratorObj, classify, handle_id, job_queue_aged,
+  job_queue_fresh, job_queue_push, job_queue_to_list,
 }
 import gleam/bit_array
 import gleam/bool
@@ -598,7 +598,7 @@ pub fn collect_in_run(
   case began < 0 {
     True -> collect_some(st, extra_roots)
     False ->
-      case is_run_major_due(st.store.meta, began) {
+      case is_run_major_wanted(st.store.meta, began) {
         True -> collect_run(st, extra_roots, began)
         False -> collect_run_minor(st, extra_roots, began)
       }
@@ -615,6 +615,11 @@ fn is_run_major_due(meta: StoreMeta, began: Int) -> Bool {
     is_major_due(meta, live, minors)
     || passed_over >= int.max(2 * meta.gc_threshold, live / 2)
   }
+}
+
+fn is_run_major_wanted(meta: StoreMeta, began: Int) -> Bool {
+  let piled_up = rt_store.binaries_piled_up()
+  piled_up && began < meta.young_start || is_run_major_due(meta, began)
 }
 
 fn collect_run_minor(
@@ -687,7 +692,7 @@ fn collect_between(
   count: Int,
 ) -> #(Watch, Agent) {
   let Watch(began:, seen:, ..) = watch
-  let after = case is_run_major_due(st.store.meta, began) {
+  let after = case is_run_major_wanted(st.store.meta, began) {
     True -> collect_run(st, handles(held), began)
     False ->
       collect_run_minor(st, handles(list.take(held, count - seen)), began)
@@ -706,7 +711,9 @@ pub const minors_per_major: Int = 32
 
 pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
   let meta = st.store.meta
-  let due = is_major_due(meta, meta.major_live, meta.minors_since_major)
+  let due =
+    rt_store.binaries_piled_up()
+    || is_major_due(meta, meta.major_live, meta.minors_since_major)
   case meta.young_start > 0 && !due {
     True -> collect_minor(st, extra_roots, meta.young_start)
     False -> collect(st, extra_roots)
@@ -1010,16 +1017,21 @@ fn ran(meta: types.StoreMeta) -> Dict(Int, Int) {
 /// nothing asked for it in
 const gcs_unused = resting_code.gcs_unused
 
+/// what is built already of the functions that still run as drafts
+@external(erlang, "arc_interp_thread_ffi", "waiting_code")
+fn waiting_code(draft_runs: Dict(Int, DraftRun)) -> Dict(Int, FuncTemplate)
+
 /// the code that a full gc leaves for the next one to look at, and what it says
 /// of the code it drops
 fn still_kept(
   meta: types.StoreMeta,
 ) -> #(Dict(Int, FuncTemplate), Dict(Int, Int)) {
+  let threaded = dict.merge(meta.threaded, waiting_code(meta.draft_runs))
   use #(kept, before) as acc, id, code <- dict.fold(meta.threaded_before, #(
-    meta.threaded,
+    threaded,
     ran(meta),
   ))
-  case dict.has_key(meta.threaded, id), dict.get(before, id) {
+  case dict.has_key(threaded, id), dict.get(before, id) {
     True, Ok(left) if left > 0 && left < gcs_unused -> #(
       kept,
       dict.insert(before, id, gcs_unused),
@@ -1115,7 +1127,6 @@ fn collect_above(
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
-  let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
     list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h, ..a] })

@@ -498,6 +498,9 @@ pub type IrOp {
   )
 }
 
+// The next four are for what builds a function's code. registers.add_uses and
+// assemble know the same of each op
+
 // local slots an op touches, paired with whether it writes them
 pub fn slot_uses(op: Op) -> List(#(Int, Bool)) {
   case op {
@@ -571,6 +574,31 @@ pub fn pinned_slots(op: Op) -> List(Int) {
   }
 }
 
+// backward edges only, enough to find loops
+pub fn jump_target(op: Op) -> Option(Int) {
+  case op {
+    Jump(t)
+    | JumpIfFalse(t)
+    | JumpIfTrue(t)
+    | JumpIfNullish(t)
+    | JumpIfNotNullish(t)
+    | JumpIfFalseOrPop(t)
+    | JumpIfTrueOrPop(t)
+    | JumpIfNotNullishOrPop(t)
+    | JumpUndefinedIfNullish(t)
+    | IncLocalJump(_, t) -> Some(t)
+    // one of the two is the next op, so the lower is the only backward one
+    JumpIfLocal(_, a, b)
+    | IncLocalCmpConstJump(_, _, _, _, a, b)
+    | IncLocalCmpLocalJump(_, _, _, _, a, b)
+    | CmpLocalLocalJump(_, _, _, a, b)
+    | CmpLocalConstJump(_, _, _, a, b)
+    | CmpJump(_, a, b)
+    | CmpConstJump(_, _, a, b) -> Some(int.min(a, b))
+    _ -> None
+  }
+}
+
 /// Turns every slot the op names into its position in the tuple that holds
 /// it, counted from 1, which is what a finished template's ops carry. The first
 /// `nested` slots, which are all captures, sit in a tuple of their own
@@ -636,30 +664,5 @@ pub fn to_positions(op: Op, nested: Int, position: fn(Int) -> Int) -> Op {
     BinOpLocalLocalPut(k, a, b, d) ->
       BinOpLocalLocalPut(k, position(a), position(b), position(d))
     other -> other
-  }
-}
-
-// backward edges only, enough to find loops
-pub fn jump_target(op: Op) -> Option(Int) {
-  case op {
-    Jump(t)
-    | JumpIfFalse(t)
-    | JumpIfTrue(t)
-    | JumpIfNullish(t)
-    | JumpIfNotNullish(t)
-    | JumpIfFalseOrPop(t)
-    | JumpIfTrueOrPop(t)
-    | JumpIfNotNullishOrPop(t)
-    | JumpUndefinedIfNullish(t)
-    | IncLocalJump(_, t) -> Some(t)
-    // one of the two is the next op, so the lower is the only backward one
-    JumpIfLocal(_, a, b)
-    | IncLocalCmpConstJump(_, _, _, _, a, b)
-    | IncLocalCmpLocalJump(_, _, _, _, a, b)
-    | CmpLocalLocalJump(_, _, _, a, b)
-    | CmpLocalConstJump(_, _, _, a, b)
-    | CmpJump(_, a, b)
-    | CmpConstJump(_, _, a, b) -> Some(int.min(a, b))
-    _ -> None
   }
 }

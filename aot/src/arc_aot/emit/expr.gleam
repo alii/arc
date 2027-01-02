@@ -2,6 +2,7 @@ import arc/bytecode/key
 import arc/bytecode/lexical
 import arc/bytecode/opcode
 import arc/compiler/ast_util
+import arc/compiler/const_fold
 import arc/compiler/scope
 import arc/parser/ast
 import arc/parser/regex
@@ -226,6 +227,7 @@ pub fn emit(ex: ast.Expression, named: Option(String)) -> Build(ir.Value) {
 
     ast.ObjectExpression(_, properties) -> emit_object(properties)
     ast.ArrayExpression(_, elements) -> emit_array(elements)
+    ast.ConstantArray(_, values) -> emit_array(const_fold.literals(values))
 
     ast.FunctionExpression(_, self_name, params, body, is_generator, is_async) -> {
       let self = ast.binding_name(self_name)
@@ -933,6 +935,7 @@ fn ex_assigned(acc: GlobalWrites, ex: ast.Expression) -> GlobalWrites {
     | ast.StringLiteral(..)
     | ast.BooleanLiteral(..)
     | ast.NullLiteral(..)
+    | ast.ConstantArray(..)
     | ast.UndefinedExpression(..)
     | ast.ThisExpression(..)
     | ast.SuperExpression(..)
@@ -2848,6 +2851,8 @@ fn const_element(el: Option(ast.Expression)) -> Option(ConstElem) {
         True -> None
         False -> option.map(const_elements(els), ConstNest)
       }
+    Some(ast.ConstantArray(_, values)) ->
+      option.map(const_elements(const_fold.literals(values)), ConstNest)
     Some(ex) -> {
       use #(term, floats) <- option.map(const_leaf(ex))
       ConstLeaf(ex:, term:, floats:)
