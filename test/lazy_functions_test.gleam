@@ -2,17 +2,19 @@ import arc/bytecode/lazy.{type LazyFunction}
 import arc/bytecode/opcode
 import arc/bytecode/packed_ops
 import arc/compiler
+import arc/compiler/name_id
 import arc/compiler/scope
+import arc/compiler/scope_builder
 import arc/host_hooks
 import arc/internal/tuple_array
 import arc/interp/entry
 import arc/parser
 import arc/parser/ast
+import arc/parser/packed_syntax
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/call.{NormalCompletion, ThrowCompletion}
 import arc/rt/types.{type JsValKind, JFloat, KNum, KStr}
-import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
@@ -232,6 +234,27 @@ pub fn an_arrow_in_a_method_reaches_super_test() {
     == Ok(KStr("base+derived"))
 }
 
+pub fn an_arrow_in_a_waiting_arrow_takes_this_from_around_both_test() {
+  // the short arrows are no functions of their own to leave for later
+  assert run(
+      "(function () {
+         var base = { name() { return 'base'; } };
+         var derived = { __proto__: base, n: 2, method(a) {
+           /* long enough to be left for its first call, like the arrow in it */
+           var inner = (list) => list.map(v => { /* this one */ return v * this.n + arguments.length; }).join('') + [0].map(_ => super.name());
+           return inner([1, 2, 3]);
+         } };
+         function Made() {
+           /* long enough to be left for its first call, like the arrow in it */
+           var made = (list) => list.map(v => /* the one it is called on */ new.target === Made).join('');
+           this.made = made([1, 2]);
+         }
+         return [derived.method(0), new Made().made].join(',');
+       })()",
+    )
+    == Ok(KStr("357base,truetrue"))
+}
+
 pub fn a_waiting_function_s_insides_are_forgotten_at_once_test() {
   let source =
     "var outer = 1;
@@ -247,15 +270,25 @@ pub fn a_waiting_function_s_insides_are_forgotten_at_once_test() {
   // its body is gone from the tree
   let assert [_, ast.StmtWithLine(statement: waits, ..), ..] = body
   let assert ast.FunctionDeclaration(body: [], ..) = waits
-  // and so is every scope inside it, leaving only the script and the two functions
-  assert dict.size(scopes.scopes) == 3
-  // what's kept is what it does to the names around it. The other read is
-  // tiny's read of its own a, and they're listed newest first
-  assert list.map(scopes.raw_refs, fn(ref) { ref.name }) == ["a", "outer"]
-  // its write of outer is filed on the function itself, after the script's own.
-  // The script writes the name of each function it declares
-  assert list.map(scopes.assign_refs, fn(ref) { #(ref.name, ref.scope) })
-    == [#("tiny", 0), #("waits", 0), #("outer", 1), #("outer", 0)]
+  // and so is every scope inside it. What's kept is what it does to the names
+  // around it
+  let assert scope_builder.Node(
+    scope: root,
+    reads: [],
+    writes:,
+    children: [waits, tiny],
+    ..,
+  ) = scope_builder.finished(scopes)
+  let names = list.map(_, name_id.text)
+  assert list.reverse(names(root.declared)) == ["outer", "waits", "tiny"]
+  let assert scope_builder.Left(id: 1, free:, writes: [inside], ..) = waits
+  assert names(free) == ["outer"]
+  assert name_id.text(inside.name) == "outer"
+  let assert scope_builder.Node(reads:, children: [], ..) = tiny
+  assert names(reads) == ["a"]
+  // the script writes the name of each function it declares
+  assert list.map(writes, fn(write) { name_id.text(write.name) })
+    == ["tiny", "waits", "outer"]
 }
 
 pub fn what_a_waiting_function_does_outside_itself_still_counts_test() {
@@ -293,22 +326,28 @@ pub fn methods_and_class_members_wait_too_test() {
        member(a) { /* long enough to be worth leaving for later */ return a; }
        static made() { /* long enough to be worth leaving for later */ return new C(); }
      }"
-  let script = compile(source)
-  let forms =
-    list.map(lazy_functions(script), fn(function) { function.source.form })
-  assert forms
-    == [
-      scope.FnMethod(scope.AnyParams, False, False),
-      scope.FnMethod(scope.GetterParams, False, False),
-      scope.FnMethod(scope.AnyParams, True, False),
-      scope.FnMethod(scope.AnyParams, False, False),
-      scope.FnMethod(scope.AnyParams, False, False),
-    ]
-  // the two written in the class say so
-  assert list.map(lazy_functions(script), fn(function) {
-      function.source.in_class
+  let assert Ok(#(
+    _,
+    scope_builder.ScopeBuilder(
+      unit: scope_builder.Unit(packed: Some(packed), ..),
+      ..,
+    ),
+  )) = parser.parse_script_lazily(source, compile_now: set.new())
+  let waiting =
+    list.map(lazy_functions(compile(source)), fn(function) {
+      let packed_syntax.Unpacked(form:, strict:, function:, ..) =
+        packed_syntax.unpack(packed, function.at)
+      #(form, function.is_generator, strict)
     })
-    == [False, False, False, True, True]
+  // the two written in the class are strict
+  assert waiting
+    == [
+      #(scope.FnMethod, False, False),
+      #(scope.FnMethod, False, False),
+      #(scope.FnMethod, True, False),
+      #(scope.FnMethod, False, True),
+      #(scope.FnMethod, False, True),
+    ]
 }
 
 pub fn a_waiting_method_keeps_its_class_test() {
@@ -373,4 +412,45 @@ pub fn a_function_first_called_late_costs_the_same_after_that_test() {
   let compiled = each(["function late", "odd(n) {"])
   let waiting = each([])
   assert waiting < compiled + compiled / 10
+}
+
+// what a function of many statements reads back as, with the line of each
+pub fn a_function_of_hundreds_of_statements_waits_too_test() {
+  let statements =
+    string.join(
+      {
+        use n <- list.map(
+          list.repeat(Nil, 300) |> list.index_map(fn(_, n) { n }),
+        )
+        let n = int.to_string(n)
+        "if (at === "
+        <> n
+        <> ") throw new Error(["
+        <> n
+        <> ", total, list.length]);
+total += list["
+        <> n
+        <> "];"
+      },
+      "\n",
+    )
+  let list = string.repeat("1, 2, 3,", 100)
+  let source =
+    "(function () { function big(at) { let total = 0; const list = ["
+    <> list
+    <> "];
+"
+    <> statements
+    <> "
+         }
+         return [0, 31, 32, 64, 255, 299].map((at) => {
+           try { big(at) } catch (e) {
+             return e.message + ':' + e.stack.match(/big \\(script:(\\d+)/)[1];
+           }
+         }).join(' ');
+       })()"
+  assert run(source)
+    == Ok(KStr(
+      "0,0,300:2 31,61,300:64 32,63,300:66 64,127,300:130 255,510,300:512 299,597,300:600",
+    ))
 }

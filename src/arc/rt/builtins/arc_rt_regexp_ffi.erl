@@ -1,17 +1,20 @@
 %% what regexp.gleam does once or more for every match
 -module(arc_rt_regexp_ffi).
--export([test/3, exec/3, string_method/5, plain/3, run/6, find_plain/5, find/4, offset/2,
-         exec_answer/4, next_match/3]).
+-export([test/3, exec/3, string_method/5, replaced_by/5, plain/3, run/6, find_plain/5, find/4,
+         offset/2, exec_answer/4, next_match/3, all_matches/3]).
 -export([exec_result/5, captures/2, captures/3, by_name/2]).
 -export([replace_spans/4, fill_spans/4, spliced/5]).
+-export([needs_escape/2]).
 -compile({inline, [spliced/5, replacer/1, plain_cell/3, first/3, statics/3, offset/2, text/1,
-                   index_at/2, slice/3]}).
+                   index_at/2, slice/3, go_on/4, ahead/4, advanced/8]}).
 
 -include("../arc_rt_layout.hrl").
 -include("../arc_rt_arena.hrl").
 
 -define(REGEXP, 'arc@rt@builtins@regexp').
 -define(REGEXP_SYMBOL, 'arc@rt@builtins@regexp_symbol').
+%% how many matches a loop over them looks ahead
+-define(AHEAD, 8).
 %% of a split
 -define(NO_LIMIT, 16#FFFFFFFF).
 %% under limits.max_string_bytes
@@ -73,6 +76,20 @@ string_method(string_prototype_match_all, St, S, Regexp,
     end;
 string_method(_, _, _, _, _, _, _) -> not_plain.
 
+%% replace or replaceAll with the function Fn, for a caller that is prepared for code to run
+replaced_by(Method, St, S, Regexp, Fn) ->
+    case plain_cell(itself_and_symbols, St, arena_get(Regexp, element(?AGENT_CELLS, St))) of
+        {plain, ?COMPILED_REGEXP(_, _, _, Global, _, _) = Compiled, LastIndex}
+          when Global; Method =:= string_prototype_replace ->
+            case 'arc@rt@call':try_prepare_call(St, Fn, undefined) of
+                {?SOME, Call} ->
+                    ?REGEXP_SYMBOL:replace_plain(St, Regexp, Compiled, LastIndex, S,
+                                                 {function, Call});
+                ?NONE -> not_plain
+            end;
+        _ -> not_plain
+    end.
+
 %% whether what a method of a plain regexp has work on a copy is a plain one too
 makes_regexps(St) ->
     arc_rt_species_ffi:species_intact(St, element(?REALM_REGEXP, element(?AGENT_REALM, St))).
@@ -121,7 +138,7 @@ plain_cell(Read, St, Cell) ->
 untouched(Read, St, {?SOME, Proto}) ->
     Cells = element(?AGENT_CELLS, St),
     case element(?REALM_REGEXP, element(?AGENT_REALM, St)) of
-        {?BUILTINPAIR_TAG, Proto, Constructor} ->
+        {?BUILTINPAIR_TAG, Proto, Constructor, _} ->
             case arena_get(Constructor, Cells) of
                 {?SOBJECT_TAG, ?REGEXP_CONSTRUCTOR(Seen, Symbols), _, _, _, _} ->
                     case arena_get(Proto, Cells) of
@@ -156,36 +173,95 @@ run(Want, St, Regexp, ?COMPILED_REGEXP(_, _, _, Global, Sticky, _) = Compiled, L
 
 %% a step of the iterator that matchAll gave, which Cell is, as iter_step gives it.
 %% iter_miss if it could run somebody's code
-next_match(St, _, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, _, ?MATCHES_DONE}, _, _, _, _}) ->
-    {advanced, true, undefined, St};
-next_match(St, Id, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, S, ?MATCH_FROM(Offset, Matcher)},
-                    _, _, _, _} = Cell) ->
+next_match(St, Id, Cell) -> go_on(one, St, Id, Cell).
+
+%% {matches, arrays, agent} for all that are still to come of it, or iter_miss
+all_matches(St, Id, Cell) -> go_on(all, St, Id, Cell).
+
+go_on(Want, St, _, {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, _, ?MATCHES_DONE}, _, _, _, _}) ->
+    case Want of
+        one -> {advanced, true, undefined, St};
+        all -> {matches, [], St}
+    end;
+go_on(Want, St, Id,
+      {?SOBJECT_TAG, {?REGEXPSTRINGITERATOR_TAG, S, ?MATCH_FROM(Offset, Matcher, Ahead)},
+       _, _, _, _} = Cell) ->
     {?SOBJECT_TAG, {?REGEXPOBJ_TAG, _, _, Compiled}, Proto, _, _, _} = Matcher,
     case Compiled =/= ?NOT_COMPILED andalso untouched(itself_and_prototype, St, Proto) of
-        true -> next_match(St, Id, Cell, S, Offset, Matcher, Compiled);
+        true when Want =:= one -> step(St, Id, Cell, S, Offset, Matcher, Ahead, Compiled);
+        true -> rest(St, Id, Cell, S, Offset, Compiled);
         unknown ->
             case ?REGEXP:proto_pristine(St) of
-                {true, St1} -> next_match(St1, Id, Cell, S, Offset, Matcher, Compiled);
+                {true, St1} when Want =:= one ->
+                    step(St1, Id, Cell, S, Offset, Matcher, Ahead, Compiled);
+                {true, St1} -> rest(St1, Id, Cell, S, Offset, Compiled);
                 {false, _} -> iter_miss
             end;
         false -> iter_miss
     end;
-next_match(_, _, _) -> iter_miss.
+go_on(_, _, _, _) -> iter_miss.
 
-next_match(St, Id, Cell, S, Offset, Matcher, Compiled) ->
-    case find(St, Compiled, S, Offset) of
-        {no_match, St1} ->
-            Cells = stepped(St1, Id, Cell, S, ?MATCHES_DONE),
-            {advanced, true, undefined, setelement(?AGENT_CELLS, St1, Cells)};
-        {{match, {Start, Size}, _} = Match, St1} ->
-            Next = case Size of
-                0 -> arc_bytes_ffi:next_char_boundary(text(S), Start);
-                _ -> Start + Size
-            end,
-            Cells = stepped(St1, Id, Cell, S, ?MATCH_FROM(Next, Matcher)),
-            {Array, St2} = exec_answer(St1, Cells, Compiled, S, Match),
-            {advanced, false, Array, St2}
+step(St, Id, Cell, S, _, Matcher, [Match | Ahead], Compiled) ->
+    advanced(St, Id, Cell, S, Matcher, Match, Ahead, Compiled);
+step(St, Id, Cell, S, Offset, Matcher, [], Compiled) ->
+    case ahead(St, Compiled, S, Offset) of
+        [] -> ended(St, Id, Cell, S);
+        {no_match, St1} -> ended(St1, Id, Cell, S);
+        [Match | Ahead] -> advanced(St, Id, Cell, S, Matcher, Match, Ahead, Compiled);
+        {Match, St1} -> advanced(St1, Id, Cell, S, Matcher, Match, [], Compiled)
     end.
+
+ended(St, Id, Cell, S) ->
+    Cells = stepped(St, Id, Cell, S, ?MATCHES_DONE),
+    {advanced, true, undefined, setelement(?AGENT_CELLS, St, Cells)}.
+
+advanced(St, Id, Cell, S, Matcher, {match, {Start, Size}, _} = Match, Ahead, Compiled) ->
+    Next = case Size of
+        0 -> arc_bytes_ffi:next_char_boundary(text(S), Start);
+        _ -> Start + Size
+    end,
+    Cells = stepped(St, Id, Cell, S, ?MATCH_FROM(Next, Matcher, Ahead)),
+    {Array, St1} = exec_answer(St, Cells, Compiled, S, Match),
+    {advanced, false, Array, St1}.
+
+%% what find/4 gives, or a list of the next match and a few that are close to it. Not
+%% for the first, which may be all that is wanted
+ahead(St, ?COMPILED_REGEXP({_, Short, _} = Program, Groups, _, _, false, _) = Compiled, S, Offset)
+  when Short =/= none, Offset > 0 ->
+    Text = text(S),
+    case Offset =< byte_size(Text)
+         andalso arc_regexp_ffi:find_few(Program, Groups, Text, Offset, ?AHEAD) of
+        false -> [];
+        give_up -> find(St, Compiled, S, Offset);
+        {stopped, _, _, _, []} -> ?REGEXP:find_long(St, Compiled, S, Offset);
+        {stopped, _, _, _, Found} -> lists:reverse(Found);
+        {done, Found} -> lists:reverse(Found)
+    end;
+ahead(St, Compiled, S, Offset) -> find(St, Compiled, S, Offset).
+
+rest(St, Id, Cell, S, Offset, Compiled) ->
+    {Found, St1} = ?REGEXP:find_rest(St, Compiled, S, Offset),
+    Cells = stepped(St1, Id, Cell, S, ?MATCHES_DONE),
+    St2 = setelement(?AGENT_CELLS, St1, Cells),
+    case {Found, Compiled} of
+        {[], _} -> {matches, [], St2};
+        {[Last | _], ?COMPILED_REGEXP(_, _, ?NO_GROUP_NAMES, _, _, false)} ->
+            First = element(?AGENT_NEXT_ID, St2),
+            St3 = arc_rt_store_ffi:cells_new(St2, results(St2, S, Found, [])),
+            {matches, lists:seq(First, element(?AGENT_NEXT_ID, St3) - 1),
+             setelement(?AGENT_REGEXP_STATICS, St3, statics(St3, S, Last))};
+        _ ->
+            Answer = fun(Match, A) -> exec_answer(A, Compiled, S, Match) end,
+            {Arrays, St3} = lists:mapfoldl(Answer, St2, lists:reverse(Found)),
+            {matches, Arrays, St3}
+    end.
+
+%% Found has the last first
+results(_, _, [], Results) -> Results;
+results(St, S, [{match, {Start, Size}, Groups} | Found], Results) ->
+    Values = [slice(S, Start, Size) | captures(S, Groups, [])],
+    Result = exec_result(St, Values, index_at(S, Start), S, undefined),
+    results(St, S, Found, [Result | Results]).
 
 stepped(St, Id, Cell, S, Step) ->
     Kind = {?REGEXPSTRINGITERATOR_TAG, S, Step},
@@ -248,7 +324,7 @@ matched(St, Cells, S, Match) when tuple_size(St) =:= ?AGENT_SIZE ->
 
 statics(St, S, Match) ->
     Regexp = element(?REALM_REGEXP, element(?AGENT_REALM, St)),
-    {?BUILTINPAIR_TAG, _, Constructor} = Regexp,
+    {?BUILTINPAIR_TAG, _, Constructor, _} = Regexp,
     Text = text(S),
     case element(?AGENT_REGEXP_STATICS, St) of
         ?LEGACY_STATICS(Constructor, _, _, _, Others) ->
@@ -373,3 +449,19 @@ fill([Segment | Left], Text, {Start, Length} = Whole, Groups, Spans, Segments, M
     end;
 fill([], Text, {Start, Length}, _, Spans, Segments, Most, Acc) ->
     fill_spans(Text, Spans, Segments, Most, Start + Length, Acc).
+
+%% for regexp.gleam, which says what needs it
+-define(AS_IS(C), (C > $] andalso C < 16#E2 orelse
+                   C < $[ andalso C =/= $/ andalso C =/= $\n andalso C =/= $\r)).
+needs_escape(<<A, B, C, D, Rest/binary>>, InClass)
+  when ?AS_IS(A), ?AS_IS(B), ?AS_IS(C), ?AS_IS(D) -> needs_escape(Rest, InClass);
+needs_escape(<<C, Rest/binary>>, InClass) when ?AS_IS(C) -> needs_escape(Rest, InClass);
+needs_escape(<<$\\, C, Rest/binary>>, InClass) when C =:= $\\; C =:= $/; C =:= $[; C =:= $] ->
+    needs_escape(Rest, InClass);
+needs_escape(<<C, _/binary>>, _) when C =:= $\n; C =:= $\r -> true;
+needs_escape(<<C/utf8, _/binary>>, _) when C =:= 16#2028; C =:= 16#2029 -> true;
+needs_escape(<<$/, _/binary>>, false) -> true;
+needs_escape(<<$[, Rest/binary>>, _) -> needs_escape(Rest, true);
+needs_escape(<<$], Rest/binary>>, _) -> needs_escape(Rest, false);
+needs_escape(<<_, Rest/binary>>, InClass) -> needs_escape(Rest, InClass);
+needs_escape(<<>>, _) -> false.

@@ -11,6 +11,7 @@ import arc/rt/call as rt_call
 import arc/rt/elements
 import arc/rt/integrity
 import arc/rt/js_string
+import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -250,14 +251,11 @@ fn construct_regexp(
         False -> #(pattern, flags, st)
       }
   }
-  let #(proto, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-      r.regexp.prototype
-    })
+  let #(proto, st) = rt_call.instance_proto(st, new_target, fn(r) { r.regexp })
   let #(source, flags, st) = pattern_and_flags_from_strings(st, p, f)
   let #(cell, st) = regexp_cell(st, source, flags)
   let assert SObject(..) as cell = cell
-  rt_store.cell_new(st, SObject(..cell, proto: Some(proto)))
+  rt_store.cell_new(st, SObject(..cell, proto:))
 }
 
 pub fn create(st: Agent, p: JsVal, f: JsVal) -> #(JsVal, Agent) {
@@ -519,35 +517,18 @@ fn get_source(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn source_string(pattern: String) -> String {
   case pattern {
     "" -> "(?:)"
-    p -> {
-      let bytes = bit_array.from_string(p)
-      case needs_escape(bytes, False) {
-        True -> escape_pattern(bytes, False, "")
+    p ->
+      case needs_escape(p, False) {
+        True -> escape_pattern(bit_array.from_string(p), False, "")
         False -> p
       }
-    }
   }
 }
 
 // whether a literal couldn't hold the pattern as it is, for a line terminator or for
 // a slash that has no backslash and is in no class
-fn needs_escape(chars: BitArray, in_class: Bool) -> Bool {
-  case chars {
-    <<"\\\\":utf8, rest:bits>>
-    | <<"\\/":utf8, rest:bits>>
-    | <<"\\[":utf8, rest:bits>>
-    | <<"\\]":utf8, rest:bits>> -> needs_escape(rest, in_class)
-    <<"/":utf8, _:bits>> if !in_class -> True
-    <<"\n":utf8, _:bits>>
-    | <<"\r":utf8, _:bits>>
-    | <<"\u{2028}":utf8, _:bits>>
-    | <<"\u{2029}":utf8, _:bits>> -> True
-    <<"[":utf8, rest:bits>> -> needs_escape(rest, True)
-    <<"]":utf8, rest:bits>> -> needs_escape(rest, False)
-    <<_, rest:bits>> -> needs_escape(rest, in_class)
-    _ -> False
-  }
-}
+@external(erlang, "arc_rt_regexp_ffi", "needs_escape")
+fn needs_escape(pattern: String, in_class: Bool) -> Bool
 
 fn escape_pattern(chars: BitArray, in_class: Bool, acc: String) -> String {
   case chars {
@@ -751,7 +732,7 @@ pub fn create_literal(
 ) -> #(JsVal, Agent) {
   let #(cell, st) = case dict.get(memo(st).made, #(source, flags)) {
     Ok(cell) -> #(cell, st)
-    Error(Nil) -> new_regexp(st, source, flags, NotCompiled)
+    Error(Nil) -> #(new_regexp(st, source, flags, NotCompiled), st)
   }
   let #(h, st) = rt_store.cell_new(st, cell)
   #(mk_object(h), st)
@@ -773,7 +754,7 @@ fn regexp_cell(st: Agent, source: String, flags: String) -> #(Cell, Agent) {
           let Nil =
             regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
             |> or_syntax_error(st, _)
-          new_regexp(st, source, flags, NotCompiled)
+          #(new_regexp(st, source, flags, NotCompiled), st)
         }
       }
     }
@@ -785,23 +766,27 @@ fn new_regexp(
   source: String,
   flags: String,
   compiled: CompiledRegExp,
-) -> #(Cell, Agent) {
+) -> Cell {
+  plain_object(
+    RegExpObj(source:, flags:, compiled:),
+    st.realm.regexp.as_proto,
+    st.realm.shared.regexp_props,
+  )
+}
+
+/// what every regexp begins with. They share it, as `lastIndex` comes before anything
+/// that is added to one
+pub fn instance_properties(st: Agent) -> #(PropMap(Property), Agent) {
   let #(seq, st) = rt_store.next_prop_seq(st)
   let last_index =
-    DataProperty(
+    types.DataProperty(
       value: mk_int(0),
       writable: True,
       enumerable: False,
       configurable: False,
       seq:,
     )
-  let cell =
-    plain_object(
-      RegExpObj(source:, flags:, compiled:),
-      Some(st.realm.regexp.prototype),
-      prop_map.from_list([#(names.last_index, last_index)]),
-    )
-  #(cell, st)
+  #(prop_map.from_list([#(names.last_index, last_index)]), st)
 }
 
 /// what `new RegExp(it, it.flags)` gives for a regexp with the usual prototype,
@@ -886,6 +871,7 @@ fn run_all(
   program: types.RegExpProgram,
   group_count: Int,
   s: String,
+  from: Int,
   sticky: Bool,
   well_formed: Bool,
   at_most: Int,
@@ -979,11 +965,12 @@ pub fn find_long(
   }
 }
 
-/// the first `at_most` matches, or the first from the start on that follow on from
-/// each other if sticky. The last comes first
+/// the first `at_most` matches from a byte offset on, or those that follow on from
+/// each other right there if sticky. The last comes first
 pub fn find_all(
   compiled: CompiledRegExp,
   subject: Subject,
+  from from: Int,
   sticky sticky: Bool,
   at_most at_most: Int,
 ) -> List(Match) {
@@ -993,12 +980,27 @@ pub fn find_all(
         program,
         group_count,
         subject.text,
+        from,
         sticky,
         subject.well_formed,
         at_most,
       )
     NotCompiled -> []
   }
+}
+
+// called by name from arc_rt_regexp_ffi
+/// every match from a byte offset on, the last first
+pub fn find_rest(
+  st: Agent,
+  compiled: CompiledRegExp,
+  s: JsVal,
+  from: Int,
+) -> #(List(Match), Agent) {
+  let #(subject, st) = subject(st, s)
+  let sticky = is_sticky(compiled)
+  let at_most = limits.max_string_bytes
+  #(find_all(compiled, subject, from:, sticky:, at_most:), st)
 }
 
 pub fn set_last_index(st: Agent, h: Handle, v: JsVal) -> Agent {
@@ -1154,7 +1156,7 @@ fn made(st: Agent, source: String, flags: String) -> #(Cell, Agent) {
           sticky: has_flag(flags, "y"),
           has_indices: has_flag(flags, "d"),
         )
-      let #(cell, st) = new_regexp(st, source, flags, compiled)
+      let cell = new_regexp(st, source, flags, compiled)
       let memo = memo(st)
       let made = case dict.size(memo.made) < 256 {
         True -> memo.made

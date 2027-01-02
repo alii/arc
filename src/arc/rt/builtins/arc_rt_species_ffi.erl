@@ -7,7 +7,7 @@
 %% the prototype's constructor is the class
 makes(St, Pair) -> makes_in(element(?AGENT_CELLS, St), Pair).
 
-makes_in(Cells, {?BUILTINPAIR_TAG, P, C}) when ?IS_HANDLE(C), ?IS_HANDLE(P) ->
+makes_in(Cells, {?BUILTINPAIR_TAG, P, C, _}) when ?IS_HANDLE(C), ?IS_HANDLE(P) ->
     case arc_rt_arena_ffi:get(P, Cells) of
         {?SOBJECT_TAG, _, _, #{?KEY_ID(?CONSTRUCTOR_KEY) := {_, C, _}}, _, _} when ?IS_HANDLE(C) ->
             true;
@@ -15,13 +15,13 @@ makes_in(Cells, {?BUILTINPAIR_TAG, P, C}) when ?IS_HANDLE(C), ?IS_HANDLE(P) ->
     end.
 
 %% and the species of the class is itself, without running the program's code
-species_intact(St, {?BUILTINPAIR_TAG, _, C} = Pair) when ?IS_HANDLE(C) ->
+species_intact(St, {?BUILTINPAIR_TAG, _, C, _} = Pair) when ?IS_HANDLE(C) ->
     Cells = element(?AGENT_CELLS, St),
     makes_in(Cells, Pair)
         andalso species_of(Cells, C) =:= itself.
 
 %% the same for a class that has its species from the one it extends
-species_inherited(St, {?BUILTINPAIR_TAG, _, C} = Pair) ->
+species_inherited(St, {?BUILTINPAIR_TAG, _, C, _} = Pair) ->
     Cells = element(?AGENT_CELLS, St),
     makes_in(Cells, Pair)
         andalso species_of(Cells, C) =:= none
@@ -31,7 +31,7 @@ species_inherited(St, {?BUILTINPAIR_TAG, _, C} = Pair) ->
         end.
 
 %% an object is one of the class and has no constructor of its own
-own_class(Cells, Id, {?BUILTINPAIR_TAG, Proto, _}) ->
+own_class(Cells, Id, {?BUILTINPAIR_TAG, Proto, _, _}) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, _, {?SOME, Proto}, Props, _, _} ->
             not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props);

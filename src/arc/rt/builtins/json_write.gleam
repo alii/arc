@@ -72,6 +72,18 @@ pub fn stringify(st: Agent, args: List(JsVal), caller: Int) -> #(JsVal, Agent) {
     Function(_) -> write_root(state, writer, line, val)
     All | Only(_) -> root(state, writer, line, val)
   }
+  written(st, text)
+}
+
+/// the text of a value with no replacer and no gap, for a call from the running realm
+pub fn stringify_alone(st: Agent, val: JsVal) -> #(JsVal, Agent) {
+  let writer = Writer(replacer: All, gap: "", caller: st.realm.id)
+  let state = State(st:, plans: no_plans(), round: 0)
+  let #(text, State(st:, ..)) = root(state, writer, "", val)
+  written(st, text)
+}
+
+fn written(st: Agent, text: String) -> #(JsVal, Agent) {
   case string.byte_size(text) {
     0 -> #(mk_undefined(), st)
     size if size > limits.max_string_bytes -> throw_too_long(st)
@@ -95,8 +107,7 @@ pub fn write_root(
   let #(val, state) = case writer.replacer {
     Function(callback) -> {
       let st = state.st
-      let #(holder, st) =
-        common.alloc_plain_object(st, st.realm.object.prototype, [#("", val)])
+      let #(holder, st) = common.alloc_plain_object(st, [#("", val)])
       let call = replacing(callback, st, holder)
       changed(val, State(..state, st:), writer, name, call)
     }

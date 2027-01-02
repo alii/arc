@@ -18,6 +18,10 @@ import gleam/option.{type Option, None, Some}
 /// how many full gcs in a row a function may sit out and keep its code
 const most_rests = 2
 
+/// how many full gcs in a row it takes to drop code that was built twice, when
+/// nothing asks for it
+pub const gcs_unused = 9
+
 type Codes =
   Dict(#(Int, Int), LazyCode)
 
@@ -32,13 +36,30 @@ pub fn let_go(st: Agent) -> Agent {
     case code {
       LetGo | ForAll(..) -> acc
       RanBy(template:, ..) ->
-        visit(acc, key, code, dict.has_key(meta.threaded_before, template.id))
+        visit(acc, key, code, asked_for(meta, template.id))
     }
   }
   let callees = unfilled(bare, st.store.callees)
+  let meta = StoreMeta(..st.store.meta, lazy_code:)
+  Agent(..st, store: Store(..st.store, callees:, meta:))
+}
+
+// whether anything ran the function between the last two full gcs
+fn asked_for(meta: StoreMeta, id: Int) -> Bool {
+  dict.has_key(meta.threaded_before, id)
+  && case dict.get(meta.ran_before, id) {
+    // none for what was dropped after its first run
+    Ok(left) -> left == 0 || left == gcs_unused
+    Error(Nil) -> True
+  }
+}
+
+fn forget_built(st: Agent, id: Int) -> Agent {
+  let meta = st.store.meta
+  let threaded_before = dict.delete(meta.threaded_before, id)
   Agent(
     ..st,
-    store: Store(..st.store, callees:, meta: StoreMeta(..meta, lazy_code:)),
+    store: Store(..st.store, meta: StoreMeta(..meta, threaded_before:)),
   )
 }
 
@@ -63,7 +84,8 @@ fn visit(
         _,
         template.nested_captures,
         record,
-      )),
+      ))
+        |> forget_built(template.id),
       dict.insert(codes, key, LetGo),
       [function, ..bare],
     )

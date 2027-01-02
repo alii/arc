@@ -2,7 +2,7 @@ import arc/interp/state.{type State, State}
 import arc/rt/async as rt_async
 import arc/rt/gc as rt_gc
 import arc/rt/resting_code
-import arc/rt/types.{type Agent, type JsVal}
+import arc/rt/types.{type Agent}
 
 // the frames go back to where the run began, and what waits for it holds only
 // older cells
@@ -25,12 +25,8 @@ pub fn maybe_collect_at_return(state: State) -> State {
   }
 }
 
-// held stays rooted while drain collects between jobs
-pub fn finish_turn(
-  agent: Agent,
-  held: List(JsVal),
-  drain: rt_async.Drain,
-) -> Agent {
+// every object in held stays rooted while drain collects between jobs
+pub fn finish_turn(agent: Agent, held: a, drain: rt_async.Drain) -> Agent {
   let #(ids, agent) = rt_gc.hold_roots(agent, held)
   let agent = rt_gc.maybe_collect(agent)
   let agent = drain(agent)

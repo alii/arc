@@ -32,7 +32,7 @@ ops([Bytes | Literals], Seen) ->
     {[Bytes | list_to_tuple(Literals1)], Seen1};
 ops(compile_self, Seen) -> {compile_self, Seen}.
 
-literal({keep_unit_text, _, _} = Op, Seen) -> {Op, Seen};
+literal({keep_syntax, _} = Op, Seen) -> {Op, Seen};
 literal(X, Seen) -> term(X, Seen).
 
 terms([X | Xs], Seen) ->
@@ -59,7 +59,7 @@ term(X, Seen) when is_tuple(X) ->
             X1 = list_to_tuple(Parts),
             {X1, Seen1#{X1 => X1}}
     end;
-term(X, Seen) when ?IS_LONG(X) -> {detached(X), Seen};
+term(X, Seen) when ?IS_LONG(X) -> {arc_bytes_ffi:kept(X), Seen};
 term(X, Seen) when is_binary(X) ->
     case Seen of
         #{X := Known} -> {Known, Seen};
@@ -67,12 +67,3 @@ term(X, Seen) when is_binary(X) ->
     end;
 term(X, Seen) when is_list(X) -> terms(X, Seen);
 term(X, Seen) -> {X, Seen}.
-
-%% a piece of the source keeps all of it, and the vm takes each such piece for
-%% one more source to free: with a few of a big one it goes through the whole
-%% heap in every collection
-detached(Text) ->
-    case binary:referenced_byte_size(Text) > 2 * byte_size(Text) of
-        true -> binary:copy(Text);
-        false -> Text
-    end.

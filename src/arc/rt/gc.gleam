@@ -1,6 +1,7 @@
 import arc/internal/ordered_entries
 import arc/internal/tree_array
 import arc/rt/arena.{type Arena}
+import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/resting_code
 import arc/rt/store as rt_store
@@ -96,7 +97,7 @@ fn roots_with(
       names_met: _,
       hooks: _,
       next_template_id: _,
-      unit_texts: _,
+      unit_syntax: _,
       units_kept: _,
       unit_origins: _,
       kept: _,
@@ -211,15 +212,13 @@ fn push_resume_refs(resume: Resume, acc: List(Handle)) -> List(Handle) {
       locals:,
       stack:,
       try_stack: _,
-      eval_env:,
       parked: _,
       call_args:,
       unit: _,
     ) -> {
       let acc = push_refs(locals, acc)
       let acc = list.fold(stack, acc, fn(a, v) { push_refs(v, a) })
-      let acc = list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
-      push_refs(eval_env, acc)
+      list.fold(call_args, acc, fn(a, v) { push_refs(v, a) })
     }
   }
 }
@@ -293,7 +292,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
     WeakMapObj(entries:) ->
       dict.fold(entries, acc, fn(a, _, v) { push_refs(v, a) })
     WeakSetObj(entries: _) -> acc
-    DateObj(ms: _) -> acc
+    DateObj(time: _) -> acc
     RegExpObj(source: _, flags: _, compiled: _) -> acc
     ArrayBufferObj(storage: _) -> acc
     TypedArrayObj(buffer:, elem_kind: _, byte_offset: _, length: _) -> [
@@ -428,9 +427,7 @@ pub fn maybe_collect(st: Agent) -> Agent {
     NothingHeld -> st
     HeldForJob(..) -> end_job(st)
   }
-  // one in a run leaves what was made before the run
-  let was_asked = st.store.meta.minors_since_major >= always_major
-  case is_due(st) || was_asked {
+  case is_wanted(st) {
     True -> {
       let st =
         collect_some(st, []) |> resting_code.let_go |> forget_dead_units([])
@@ -476,6 +473,12 @@ pub fn is_due(st: Agent) -> Bool {
   st.next_id >= st.gc_at
 }
 
+/// whether enough was made for a gc, or one was asked for. One in a run leaves
+/// what was made before the run, so what was asked for is still to come
+pub fn is_wanted(st: Agent) -> Bool {
+  is_due(st) || st.store.meta.minors_since_major >= always_major
+}
+
 /// a gc at the next point where one can run, and a full one before the next turn
 pub fn collect_soon(st: Agent) -> Agent {
   let store = st.store
@@ -495,12 +498,14 @@ pub fn set_threshold(st: Agent, gc_threshold: Int) -> Agent {
   )
 }
 
-pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Handle), Agent) {
-  let store = st.store
+/// keeps every object in `held`, which can be any term. Gives those that nothing
+/// else pins, for `release_roots`
+pub fn hold_roots(st: Agent, held: a) -> #(List(Handle), Agent) {
+  let pinned = st.store.roots.pinned
   let ids =
-    list.fold(held, [], fn(acc, v) { push_refs(v, acc) })
-    |> list.filter(fn(id) { !set.contains(store.roots.pinned, id) })
-    |> list.unique
+    push_refs(held, [])
+    |> list.filter(fn(id) { !set.contains(pinned, id) })
+  // one that is there twice is pinned and let go twice, which is as good as once
   #(ids, rt_store.pin_ids(st, ids))
 }
 
@@ -572,7 +577,7 @@ pub fn collect_in_run(
   case began < 0 {
     True -> collect_some(st, extra_roots)
     False ->
-      case is_run_major_due(st.store.meta, began) {
+      case is_run_major_wanted(st.store.meta, began) {
         True -> collect_run(st, extra_roots, began)
         False -> collect_run_minor(st, extra_roots, began)
       }
@@ -589,6 +594,11 @@ fn is_run_major_due(meta: StoreMeta, began: Int) -> Bool {
     is_major_due(meta, live, minors)
     || passed_over >= int.max(2 * meta.gc_threshold, live / 2)
   }
+}
+
+fn is_run_major_wanted(meta: StoreMeta, began: Int) -> Bool {
+  let piled_up = rt_store.binaries_piled_up()
+  piled_up && began < meta.young_start || is_run_major_due(meta, began)
 }
 
 fn collect_run_minor(
@@ -661,7 +671,7 @@ fn collect_between(
   count: Int,
 ) -> #(Watch, Agent) {
   let Watch(began:, seen:, ..) = watch
-  let after = case is_run_major_due(st.store.meta, began) {
+  let after = case is_run_major_wanted(st.store.meta, began) {
     True -> collect_run(st, handles(held), began)
     False ->
       collect_run_minor(st, handles(list.take(held, count - seen)), began)
@@ -680,7 +690,9 @@ pub const minors_per_major: Int = 32
 
 pub fn collect_some(st: Agent, extra_roots: List(Handle)) -> Agent {
   let meta = st.store.meta
-  let due = is_major_due(meta, meta.major_live, meta.minors_since_major)
+  let due =
+    rt_store.binaries_piled_up()
+    || is_major_due(meta, meta.major_live, meta.minors_since_major)
   case meta.young_start > 0 && !due {
     True -> collect_minor(st, extra_roots, meta.young_start)
     False -> collect(st, extra_roots)
@@ -755,6 +767,7 @@ fn collect_above_kept(
     )
   let live_count = count + survivors
   let #(shapes, shapes_rested) = rest_shapes(store, cells, kept, live_count)
+  let #(threaded_before, ran_before) = still_kept(meta)
   Agent(
     ..st,
     cells:,
@@ -785,9 +798,9 @@ fn collect_above_kept(
         times_put_off: 0,
         plain_index_protos: dict.new(),
         threaded: dict.new(),
-        threaded_before: meta.threaded,
+        threaded_before:,
         ran_once: dict.new(),
-        ran_before: ran(meta),
+        ran_before:,
         thread_keys: dict.new(),
         draft_runs: dict.new(),
         names_met: dict.new(),
@@ -834,13 +847,13 @@ const least_new_units = 1_000_000
 
 const origin_bytes = 72
 
-/// Lets go of the text and the origin of each unit that nothing can run a
+/// Lets go of the syntax and the origin of each unit that nothing can run a
 /// function of any more, and of what was compiled from it. `running` names the
 /// units of the frames that run now. Does nothing unless a full gc just ended and
 /// there is much that is new.
 pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
   let meta = st.store.meta
-  let size = units_size(meta.unit_texts, meta.unit_origins)
+  let size = units_size(meta.unit_syntax, meta.unit_origins)
   use <- bool.guard(
     meta.minors_since_major > 0 || size < 2 * meta.units_kept + least_new_units,
     st,
@@ -866,10 +879,10 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
       _ -> live
     }
   }
-  let unit_texts =
-    dict.filter(meta.unit_texts, fn(unit, _) { set.contains(live, unit) })
+  let unit_syntax =
+    dict.filter(meta.unit_syntax, fn(unit, _) { set.contains(live, unit) })
   let lazy_code =
-    dict.filter(meta.lazy_code, fn(key, _) { dict.has_key(unit_texts, key.0) })
+    dict.filter(meta.lazy_code, fn(key, _) { dict.has_key(unit_syntax, key.0) })
   // a host may hold a module that it has yet to run, which no cell shows
   let unit_origins =
     dict.filter(meta.unit_origins, fn(unit, origin) {
@@ -879,10 +892,10 @@ pub fn forget_dead_units(st: Agent, running: List(Int)) -> Agent {
     st,
     types.StoreMeta(
       ..meta,
-      unit_texts:,
+      unit_syntax:,
       unit_origins:,
       lazy_code:,
-      units_kept: units_size(unit_texts, unit_origins),
+      units_kept: units_size(unit_syntax, unit_origins),
     ),
   )
 }
@@ -892,11 +905,11 @@ fn fold_cells(cells: Arena(Cell), initial: a, f: fn(a, Int, Cell) -> a) -> a {
 }
 
 fn units_size(
-  texts: Dict(Int, types.UnitText),
+  syntax: Dict(Int, BitArray),
   origins: Dict(Int, types.UnitOrigin),
 ) -> Int {
-  use size, _, text <- dict.fold(texts, origin_bytes * dict.size(origins))
-  size + bit_array.byte_size(text.bytes)
+  use size, _, packed <- dict.fold(syntax, origin_bytes * dict.size(origins))
+  size + bit_array.byte_size(packed)
 }
 
 @external(erlang, "arc_rt_callees_ffi", "keep")
@@ -968,13 +981,42 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
 /// function that ran once counts as new again
 const most_ran_before = 4096
 
-fn ran(meta: types.StoreMeta) -> Dict(Int, Nil) {
+fn ran(meta: types.StoreMeta) -> Dict(Int, Int) {
   let before = case dict.size(meta.ran_before) > most_ran_before {
     True -> dict.new()
     False -> meta.ran_before
   }
   use ids, id, _ <- dict.fold(meta.ran_once, before)
-  dict.insert(ids, id, Nil)
+  dict.insert(ids, id, 0)
+}
+
+/// code that had to be built again may have to be once more, as when each call of
+/// a function makes the same many closures anew and runs every one a few times.
+/// So from then on it only goes at the last of this many full gcs in a row that
+/// nothing asked for it in
+const gcs_unused = resting_code.gcs_unused
+
+/// the code that a full gc leaves for the next one to look at, and what it says
+/// of the code it drops
+fn still_kept(
+  meta: types.StoreMeta,
+) -> #(Dict(Int, FuncTemplate), Dict(Int, Int)) {
+  use #(kept, before) as acc, id, code <- dict.fold(meta.threaded_before, #(
+    meta.threaded,
+    ran(meta),
+  ))
+  case dict.has_key(meta.threaded, id), dict.get(before, id) {
+    True, Ok(left) if left > 0 && left < gcs_unused -> #(
+      kept,
+      dict.insert(before, id, gcs_unused),
+    )
+    True, _ -> acc
+    False, Ok(left) if left > 1 -> #(
+      dict.insert(kept, id, code),
+      dict.insert(before, id, left - 1),
+    )
+    False, _ -> #(kept, dict.insert(before, id, gcs_unused))
+  }
 }
 
 // A major gc of what a run has made since next_id was `began`. Any older cell may
@@ -1059,7 +1101,6 @@ fn collect_above(
   // where ids are handed out from next, given one past the highest survivor
   restart: fn(Int) -> Option(Int),
 ) -> Above {
-  let Nil = rt_store.room_for_binaries()
   let cells = st.cells
   let roots =
     list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h, ..a] })

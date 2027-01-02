@@ -5,10 +5,8 @@
 
 -include("../arc_rt_layout.hrl").
 
--compile({inline, [held/1]}).
+-compile({inline, [held/1, entry/1]}).
 
--define(HAS(K, Table), is_map_key(K, element(?ORDERED_ENTRIES, Table))).
--define(SIZE(Table), map_size(element(?ORDERED_ENTRIES, Table))).
 %% a change to less than one in this many of them is made to the table as it is
 -define(FEW_OF, 4).
 
@@ -16,7 +14,7 @@
 %% of another map has the same table, which a change to either leaves alone
 of_entries(St, Iterable) ->
     case arc_rt_iteration_ffi:entries_or_table(St, Iterable) of
-        {plain, Entries, St1} -> made([{arc_rt_val_ffi:map_key(K), V} || {K, V} <- Entries], St1);
+        {plain, Entries, St1} -> made([entry(E) || E <- Entries], St1);
         {table, Table, St1} -> {?SOME, {Table, St1}};
         observable -> ?NONE
     end.
@@ -30,14 +28,19 @@ of_values(St, Iterable) ->
         observable -> ?NONE
     end.
 
+held(V) when is_integer(V) -> {V, V};
 %% -0 goes in as 0
 held(V) when V == 0 -> {0, 0};
 held(V) -> {arc_rt_val_ffi:map_key(V), V}.
 
+entry({K, _} = Entry) when is_integer(K) -> Entry;
+entry({K, V}) -> {arc_rt_val_ffi:map_key(K), V}.
+
 made(Entries, St) -> {?SOME, {arc_ordered_entries_ffi:from_list(Entries), St}}.
 
 %% calls Call with each entry of the map or set Id, the ones added on the way too
-each(St, Id, Call, This, Watch) -> each(St, Id, 0, Call, This, Watch).
+each(St, Id, Call, This, Watch) ->
+    element(2, ?COUNTED(St, St1, {undefined, each(St1, Id, 0, Call, This, Watch)})).
 
 %% the same from the cursor From on
 each(St, Id, From, Call, This, Watch) ->
@@ -56,40 +59,59 @@ each(St, Id, From, Call, This, Watch) ->
             each(St2, Id, Next, Call, This, Watch1)
     end.
 
-union(A, B) when ?SIZE(A) =:= 0 -> B;
-union(A, B) -> with_more(A, left_out(B, A)).
+union(A, B) ->
+    case ?TABLE_SIZE(A) of
+        0 -> B;
+        _ -> with_more(A, left_out(B, A))
+    end.
 
 %% in the order of the smaller one, or of A
-intersection(A, B) when ?SIZE(A) > ?SIZE(B) -> intersection(B, A);
-intersection(A, B) -> only([E || {K, _} = E <- listed(A), ?HAS(K, B)], A).
+intersection(A, B) ->
+    {Less, More} = case ?TABLE_SIZE(A) =< ?TABLE_SIZE(B) of
+        true -> {A, B};
+        false -> {B, A}
+    end,
+    only([E || {K, _} = E <- listed(Less), ?TABLE_HAS(K, More)], Less).
 
-difference(A, B) when ?SIZE(B) * ?FEW_OF < ?SIZE(A) ->
-    lists:foldl(fun({K, _}, Left) -> element(2, arc_ordered_entries_ffi:delete(Left, K)) end,
-                A, listed(B));
-difference(A, B) -> only(left_out(A, B), A).
+difference(A, B) ->
+    case ?TABLE_SIZE(B) * ?FEW_OF < ?TABLE_SIZE(A) of
+        true ->
+            lists:foldl(fun({K, _}, Left) ->
+                            element(2, arc_ordered_entries_ffi:delete(Left, K))
+                        end, A, listed(B));
+        false -> only(left_out(A, B), A)
+    end.
 
 symmetric_difference(A, B) -> with_more(difference(A, B), left_out(B, A)).
 
 %% whether all that A has is in B
-is_within(A, B) -> ?SIZE(A) =< ?SIZE(B) andalso each_is(true, A, 0, B).
+is_within(A, B) -> ?TABLE_SIZE(A) =< ?TABLE_SIZE(B) andalso each_is(true, A, 0, B).
 
-is_apart(A, B) when ?SIZE(A) =< ?SIZE(B) -> each_is(false, A, 0, B);
-is_apart(A, B) -> each_is(false, B, 0, A).
+is_apart(A, B) ->
+    case ?TABLE_SIZE(A) =< ?TABLE_SIZE(B) of
+        true -> each_is(false, A, 0, B);
+        false -> each_is(false, B, 0, A)
+    end.
 
 each_is(In, A, From, B) ->
     case arc_ordered_entries_ffi:next_key(A, From) of
-        {Next, K} when ?HAS(K, B) =:= In -> each_is(In, A, Next, B);
         none -> true;
-        _ -> false
+        {Next, K} -> (?TABLE_HAS(K, B)) =:= In andalso each_is(In, A, Next, B)
     end.
 
 listed(Table) -> arc_ordered_entries_ffi:to_list(Table, 0).
 
-left_out(A, B) -> [E || {K, _} = E <- listed(A), not ?HAS(K, B)].
+left_out(A, B) -> [E || {K, _} = E <- listed(A), not (?TABLE_HAS(K, B))].
 
-only(Some, Table) when length(Some) =:= ?SIZE(Table) -> Table;
-only(Some, _) -> arc_ordered_entries_ffi:from_list(Some).
+only(Some, Table) ->
+    case length(Some) =:= ?TABLE_SIZE(Table) of
+        true -> Table;
+        false -> arc_ordered_entries_ffi:from_list(Some)
+    end.
 
-with_more(Table, More) when length(More) * ?FEW_OF < ?SIZE(Table) ->
-    lists:foldl(fun({K, V}, T) -> arc_ordered_entries_ffi:insert(T, K, V) end, Table, More);
-with_more(Table, More) -> arc_ordered_entries_ffi:from_list(listed(Table) ++ More).
+with_more(Table, More) ->
+    case length(More) * ?FEW_OF < ?TABLE_SIZE(Table) of
+        true ->
+            lists:foldl(fun({K, V}, T) -> arc_ordered_entries_ffi:insert(T, K, V) end, Table, More);
+        false -> arc_ordered_entries_ffi:from_list(listed(Table) ++ More)
+    end.

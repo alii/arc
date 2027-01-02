@@ -10,8 +10,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type ErrorStack, type Handle, type JsVal,
   type NativeToken, type ObjKind, type Property, AccessorProperty, ArrayObj,
-  BuiltinPair, DataProperty, Dense, ErrorObj, NativeFn, NoElements, Ordinary,
-  SObject, mk_int, mk_object, mk_string, plain_object,
+  DataProperty, Dense, ErrorObj, NativeFn, NoElements, Ordinary, SObject, mk_int,
+  mk_object, mk_string, plain_object,
 }
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -95,19 +95,12 @@ pub fn alloc_proto(
   #(h, rt_store.pin_root(st, h))
 }
 
+/// an object of the running realm. Of a name that is there twice the last counts
+@external(erlang, "arc_rt_copying_ffi", "of_names")
 pub fn alloc_plain_object(
   st: Agent,
-  object_proto: Handle,
   props: List(#(String, JsVal)),
-) -> #(Handle, Agent) {
-  use seq <- rt_store.cell_new_with(st, list.length(props))
-  let entries =
-    list.index_map(props, fn(entry, i) {
-      let #(name, value) = entry
-      #(named(name), types.plain_property(value, seq + i))
-    })
-  plain_object(Ordinary, Some(object_proto), prop_map.from_list(entries))
-}
+) -> #(Handle, Agent)
 
 pub fn alloc_rooted_native_fn(
   st: Agent,
@@ -334,7 +327,7 @@ pub fn init_type_on(
       }
       SObject(..cell, props: merged)
     })
-  #(BuiltinPair(prototype: proto_h, constructor: ctor_h), st)
+  #(types.builtin_pair(prototype: proto_h, constructor: ctor_h), st)
 }
 
 pub fn add_named_properties(

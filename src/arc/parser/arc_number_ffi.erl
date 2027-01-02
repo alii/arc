@@ -1,6 +1,8 @@
 -module(arc_number_ffi).
 -export([parse_float/1]).
 
+-define(MOST, 1.7976931348623157e308).
+
 parse_float(S) ->
     Norm = normalize(S),
     case try_binary_to_float(Norm) of
@@ -14,8 +16,10 @@ parse_float(S) ->
     end.
 
 try_binary_to_float(S) ->
-    try
-        {ok, erlang:binary_to_float(S)}
+    try erlang:binary_to_float(S) of
+        %% an infinite one, which the browser playground's vm gives in place of badarg
+        F when F > ?MOST; F < -?MOST -> error;
+        F -> {ok, F}
     catch
         error:badarg -> error
     end.

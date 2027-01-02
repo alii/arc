@@ -18,10 +18,19 @@ object(Which, St, [Of | More] = Args) when ?IS_HANDLE(Of) ->
         object_keys -> made(arc_rt_copying_ffi:keys(St, Of));
         object_values -> made(arc_rt_copying_ffi:values(St, Of));
         object_entries -> made(arc_rt_copying_ffi:entries(St, Of));
+        object_get_own_property_names -> made(arc_rt_own_keys_ffi:own(St, Of, names));
+        object_get_own_property_symbols -> made(arc_rt_own_keys_ffi:own(St, Of, symbols));
         object_from_entries -> made(arc_rt_copying_ffi:from_entries(St, Of));
         object_assign -> assigned(St, Of, More);
         object_define_property -> arc_rt_descriptor_ffi:define_named(St, Args);
         object_get_own_property_descriptor -> arc_rt_descriptor_ffi:describe_named(St, Args);
+        object_define_properties when More =/= [] ->
+            arc_rt_descriptor_ffi:define_all(St, Of, hd(More));
+        object_get_own_property_descriptors ->
+            case asks_nobody(St, Of) of
+                true -> arc_rt_descriptor_ffi:describe_all(St, Of);
+                false -> miss
+            end;
         _ when Which =:= object_freeze; Which =:= object_seal;
                Which =:= object_prevent_extensions; Which =:= object_is_frozen;
                Which =:= object_is_sealed; Which =:= object_is_extensible;
@@ -65,11 +74,13 @@ reflect(Which, St, [Of | More]) when ?IS_HANDLE(Of), Which =/= reflect_construct
 reflect(_, _, _) -> miss.
 
 reflect_itself(reflect_own_keys, St, Of, _, _) ->
-    {Keys, St1} = ?OBJ:own_keys(St, Of),
-    Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St1)),
-    Items = arc_tree_array_ffi:from_list([?OBJ:object_key_value(K) || K <- Keys]),
-    {Id, St2} = arc_rt_store_ffi:cell_new(St1, {?SARRAY_TAG, Items, Proto}),
-    {done, Id, St2};
+    case arc_rt_own_keys_ffi:own(St, Of, both) of
+        not_plain ->
+            {Keys, St1} = ?OBJ:own_keys(St, Of),
+            Items = arc_tree_array_ffi:from_list([?OBJ:object_key_value(K) || K <- Keys]),
+            made(arc_rt_copying_ffi:array_of(St1, Items));
+        Made -> made(Made)
+    end;
 reflect_itself(reflect_delete_property, St, Of, _, [Name | _]) ->
     case arc_rt_val_ffi:property_key_of(Name) of
         miss -> miss;
@@ -149,7 +160,11 @@ created(St, Proto, More) when More =:= []; hd(More) =:= undefined ->
         _ when ?IS_HANDLE(Proto) -> new(St, {?SOME, Proto});
         _ -> miss
     end;
-created(_, _, _) -> miss.
+created(St, Proto, [Given | _]) ->
+    case created(St, Proto, []) of
+        {done, Id, St1} -> arc_rt_descriptor_ffi:define_all(St1, Id, Given);
+        miss -> miss
+    end.
 
 new(St, Proto) ->
     {Id, St1} = ?OBJ:new_object(St, Proto),

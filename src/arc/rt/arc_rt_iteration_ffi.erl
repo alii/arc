@@ -10,11 +10,11 @@
 -module(arc_rt_iteration_ffi).
 -export([start/2, start_rows/2, over_array/2, returns_as_made/2, start_view/3, of_array/2,
          learn/2, spread/2, values/2, held/2, entries/2, entries_or_table/2, values_or_table/3,
-         set_record/2, engine_method/4]).
+         set_record/2, engine_method/4, known_from_the_start/1]).
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [there/2, method/1]}).
+-compile({inline, [key/1, there/2, method/1]}).
 
 %% the ways to iterate, by their places in that tuple
 -define(ARRAY, 3).
@@ -81,7 +81,7 @@ start(St, V) when ?IS_HANDLE(V) ->
     end;
 start(St, S) when ?IS_STR(S) ->
     Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
-    Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)},
+    Proto = element(?BUILTINPAIR_AS_PROTO, Pair),
     record(by_itself(St, ?STRING, Proto), S, ?VIEW_VALUES);
 %% from start_view
 start(_, {?ARC_ITER, _, _, _, _} = Record) -> Record;
@@ -158,7 +158,7 @@ start_rows(St, V) ->
         miss -> miss;
         Rows ->
             Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
-            Proto = {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)},
+            Proto = element(?BUILTINPAIR_AS_PROTO, Pair),
             record(by_itself(St, ?ARRAY, Proto), Rows, ?VIEW_ENTRIES)
     end.
 
@@ -237,13 +237,11 @@ spread(St, {?ARC_ITER, V, From, _, View}) when ?IS_HANDLE(V) ->
                 All -> lists:nthtail(min(From, Len), All)
             end;
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _} when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
-            Entries = live(Table, From),
             case View of
-                ?VIEW_VALUES -> [X || {_, X} <- Entries];
-                ?VIEW_KEYS -> [arc_rt_val_ffi:map_key_value(K) || {K, _} <- Entries];
-                ?VIEW_ENTRIES when Tag =:= ?SETOBJ_TAG ->
-                    changed(pairs([{X, X} || {_, X} <- Entries], St));
-                ?VIEW_ENTRIES -> changed(pairs(Entries, St))
+                ?VIEW_VALUES -> arc_ordered_entries_ffi:values(Table, From);
+                ?VIEW_KEYS -> keys(Table, From);
+                ?VIEW_ENTRIES when Tag =:= ?SETOBJ_TAG -> changed(twice(Table, From, St));
+                ?VIEW_ENTRIES -> changed(pairs(live(Table, From), St))
             end;
         _ -> observable
     end;
@@ -252,6 +250,12 @@ spread(_, {?ARC_ITER, S, From, _, _}) when ?IS_STR(S) ->
     arc_rt_js_string_ffi:chars(Left);
 spread(St, {?ARC_ITER, Rows, _, _, _}) when is_list(Rows) -> changed(pairs(Rows, St));
 spread(_, {?ARC_ITER, _, _, _, _}) -> observable;
+%% so that a long text's characters are never all in a list
+spread(St, S) when ?IS_STR(S) ->
+    case string_known(St) of
+        miss -> observable;
+        St1 -> {changed, {spread, arc_rt_js_string_ffi:char_array(S)}, St1}
+    end;
 spread(St, V) -> changed(values(St, V)).
 
 changed({plain, Values, St}) -> {changed, Values, St};
@@ -303,7 +307,7 @@ values(St, Id) when ?IS_HANDLE(Id) ->
                 {?SETOBJ_TAG, Table} when ?ITERATES_AS_CLASS(Props) ->
                     case known(St, ?SET, Proto) of
                         miss -> observable;
-                        St1 -> {plain, [V || {_, V} <- live(Table, 0)], St1}
+                        St1 -> {plain, arc_ordered_entries_ffi:values(Table, 0), St1}
                     end;
                 {?MAPOBJ_TAG, Table} when ?ITERATES_AS_CLASS(Props) ->
                     case known(St, ?MAP, Proto) of
@@ -337,12 +341,15 @@ values(St, {?ARC_ITER, _, _, _, _} = Record) ->
         Values -> {plain, listed(Values), St}
     end;
 values(St, S) when ?IS_STR(S) ->
-    Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
-    case known(St, ?STRING, {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}) of
+    case string_known(St) of
         miss -> observable;
         St1 -> {plain, arc_rt_js_string_ffi:chars(S), St1}
     end;
 values(_, _) -> observable.
+
+string_known(St) ->
+    Pair = element(?REALM_STRING, element(?AGENT_REALM, St)),
+    known(St, ?STRING, element(?BUILTINPAIR_AS_PROTO, Pair)).
 
 arguments_values(St, #{?KEY_ID(?LENGTH_KEY) := [Len | _], ?KEY_ID(?CALLEE_KEY) := _,
                        ?KEY_ID(?SYMBOL_ITERATOR) := {_, Method, _}}, Els, Proto)
@@ -498,22 +505,21 @@ rest(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Cell) when 
     end,
     Realm = element(?AGENT_REALM, St),
     case Proto =:= {?SOME, element(IterProto, Realm)}
-         andalso known(St, Way, {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(Class, Realm))}) of
+         andalso known(St, Way, element(?BUILTINPAIR_AS_PROTO, element(Class, Realm))) of
         St1 when is_tuple(St1) ->
-            Entries = case arc_rt_arena_ffi:get(Of, element(?AGENT_CELLS, St)) of
-                {?SOBJECT_TAG, {_, Table}, _, _, _, _} when From >= 0 -> live(Table, From);
-                _ -> []
+            {Table, Cursor} = case arc_rt_arena_ffi:get(Of, element(?AGENT_CELLS, St)) of
+                {?SOBJECT_TAG, {_, T}, _, _, _, _} when From >= 0 -> {T, From};
+                _ -> {arc_ordered_entries_ffi:new(), 0}
             end,
             St2 = arc_rt_store_ffi:cell_set(
                 St1, Id,
                 setelement(?SOBJECT_KIND, Cell, {Tag, Of, -1, Kind})),
             case Kind of
-                ?MAPITER_KEYS ->
-                    {plain, [arc_rt_val_ffi:map_key_value(K) || {K, _} <- Entries], St2};
+                ?MAPITER_KEYS -> {plain, keys(Table, Cursor), St2};
                 _ when Kind =:= ?MAPITER_VALUES; Kind =:= ?SETITER_VALUES ->
-                    {plain, [V || {_, V} <- Entries], St2};
-                _ when Tag =:= ?SETITERATOR_TAG -> pairs([{V, V} || {_, V} <- Entries], St2);
-                _ -> pairs(Entries, St2)
+                    {plain, arc_ordered_entries_ffi:values(Table, Cursor), St2};
+                _ when Tag =:= ?SETITERATOR_TAG -> twice(Table, Cursor, St2);
+                _ -> pairs(live(Table, Cursor), St2)
             end;
         _ -> observable
     end.
@@ -528,23 +534,16 @@ of_matches(St, Proto) ->
         false -> miss
     end.
 
-%% once one could be found with nobody's code, so can the rest
 matches(St, Id, Cell) ->
-    case arc_rt_regexp_ffi:next_match(St, Id, Cell) of
-        {advanced, Done, V, St1} -> matches(St1, Id, Done, V, []);
+    case arc_rt_regexp_ffi:all_matches(St, Id, Cell) of
+        {matches, Arrays, St1} -> {plain, Arrays, St1};
         iter_miss -> observable
     end.
-
-matches(St, _, true, _, Found) -> {plain, lists:reverse(Found), St};
-matches(St, Id, false, V, Found) ->
-    Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
-    {advanced, Done, Next, St1} = arc_rt_regexp_ffi:next_match(St, Id, Cell),
-    matches(St1, Id, Done, Next, [V | Found]).
 
 %% the same for an iterator of an array
 rest_of_array(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Cell) ->
     Realm = element(?AGENT_REALM, St),
-    Arrays = {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(?REALM_ARRAY, Realm))},
+    Arrays = element(?BUILTINPAIR_AS_PROTO, element(?REALM_ARRAY, Realm)),
     Way = ?ARRAY_ENTRIES,
     case Proto =:= {?SOME, element(?REALM_ARRAY_ITER_PROTO, Realm)} andalso known(St, Way, Arrays) of
         St1 when is_tuple(St1), From < 0 -> {plain, [], St1};
@@ -562,6 +561,14 @@ rest_of_array(St, Id, {?SOBJECT_TAG, {Tag, Of, From, Kind}, Proto, _, _, _} = Ce
             end;
         _ -> observable
     end.
+
+keys(Table, From) -> [key(K) || K <- arc_ordered_entries_ffi:keys(Table, From)].
+
+key(K) when is_integer(K), K >= 0 -> K;
+key(K) -> arc_rt_val_ffi:map_key_value(K).
+
+twice(Table, From, St) ->
+    pairs([{V, V} || V <- arc_ordered_entries_ffi:values(Table, From)], St).
 
 pairs(Entries, St) ->
     {Arrays, St1} =
@@ -631,13 +638,21 @@ made_for(Cells, Token, Fn) ->
         _ -> ?NONE
     end.
 
-%% the object's own Key, if that is still the function that the engine made for Token
+%% what the object has or inherits as Key, if that is still the function that the engine
+%% made for Token and finding it runs no code
 engine_method(St, Id, Key, Token) when ?IS_HANDLE(Id) ->
-    Cells = element(?AGENT_CELLS, St),
-    Slot = ?KEY_ID(Key),
+    engine_method_in(element(?AGENT_CELLS, St), {?SOME, Id}, ?KEY_ID(Key), Token).
+
+engine_method_in(_, ?NONE, _, _) -> ?NONE;
+engine_method_in(Cells, {?SOME, Id}, Slot, Token) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, _, _, #{Slot := {_, Fn, _}}, _, _} -> made_for(Cells, Token, Fn);
         {?SOBJECT_TAG, _, _, #{Slot := [Fn | _]}, _, _} -> made_for(Cells, Token, Fn);
+        {?SOBJECT_TAG, Kind, Above, Props, _, _}
+          when ?IS_PLAIN_KIND(Kind), not is_map_key(Slot, Props) ->
+            engine_method_in(Cells, Above, Slot, Token);
+        Cell when ?IS_SHAPED(Cell), not is_map_key(Slot, ?OFFSETS(Cell)) ->
+            engine_method_in(Cells, ?SHAPED_PROTO(Cell), Slot, Token);
         _ -> ?NONE
     end.
 
@@ -670,13 +685,31 @@ by_itself(St, Way, {?SOME, P}) ->
                 {P, There, Next} ->
                     case there(Way, arc_rt_arena_ffi:get(P, Cells)) of
                         There -> Next;
-                        _ -> prove(Cells, Realm, Way, P)
+                        _ -> by_class(St, Cells, Realm, Way, P)
                     end;
-                _ -> prove(Cells, Realm, Way, P)
+                _ -> by_class(St, Cells, Realm, Way, P)
             end;
-        true -> prove(Cells, Realm, Way, P)
+        true -> by_class(St, Cells, Realm, Way, P)
     end;
 by_itself(_, _, ?NONE) -> miss.
+
+by_class(St, Cells, Realm, Way, P) ->
+    case prove(Cells, Realm, Way, P) of
+        miss when Way =/= ?GENERATOR -> by_subclass(St, Cells, Way, P);
+        Proved -> Proved
+    end.
+
+%% a class that extends the one of Way, without a method of its own for that
+by_subclass(St, Cells, Way, P) ->
+    Key = ?KEY_ID(method(Way)),
+    case arc_rt_arena_ffi:get(P, Cells) of
+        Cell when ?IS_SHAPED(Cell), not is_map_key(Key, ?OFFSETS(Cell)) ->
+            by_itself(St, Way, ?SHAPED_PROTO(Cell));
+        {?SOBJECT_TAG, Kind, Above, Props, _, _}
+          when ?IS_PLAIN_KIND(Kind), not is_map_key(Key, Props) ->
+            by_itself(St, Way, Above);
+        _ -> miss
+    end.
 
 %% the method that is called to get the iterator
 there(?MATCHES, _) -> none;
@@ -730,7 +763,9 @@ class_proto(?TYPED_ARRAY, Cells, Realm) ->
         {?SOME, P} -> P;
         ?NONE -> none
     end;
-class_proto(Way, _, Realm) -> element(?BUILTINPAIR_PROTOTYPE, element(element(1, made_as(Way)), Realm)).
+class_proto(?GENERATOR, _, Realm) -> iterator_proto(?GENERATOR, Realm);
+class_proto(Way, _, Realm) ->
+    element(?BUILTINPAIR_PROTOTYPE, element(element(1, made_as(Way)), Realm)).
 
 %% a view is an iterator, whose own @@iterator for-of calls
 iterates_itself(Cells, Realm, Above, Props) ->
@@ -795,6 +830,9 @@ learn(St, {lesson, Way, Entry}) ->
     Known = case element(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St)) of
         Times when is_integer(Times), Times < ?MAX_TIMES -> ?NOTHING_KNOWN(Times, RealmId);
         K when is_tuple(K), element(2, K) =:= RealmId -> K;
+        %% another realm's, for a program that runs in this one now
+        K when is_tuple(K), element(1, K) < ?MAX_TIMES ->
+            ?NOTHING_KNOWN(element(1, K) + 1, RealmId);
         _ -> full
     end,
     case Known of
@@ -806,6 +844,16 @@ learn(St, {lesson, Way, Entry}) ->
                                  setelement(Way, Known, Entry)),
             ?SET_STORED(?STORE_CALLEES, St1, arc_rt_callees_ffi:iterating(Protos, Callees))
     end.
+
+%% the agent of a realm just made, where all of it holds
+known_from_the_start(St) ->
+    Cells = element(?AGENT_CELLS, St),
+    Realm = element(?AGENT_REALM, St),
+    lists:foldl(
+        fun(Way, St1) ->
+            {lesson, _, _} = Lesson = prove(Cells, Realm, Way, class_proto(Way, Cells, Realm)),
+            learn(St1, Lesson)
+        end, St, lists:seq(?ARRAY, ?MATCHES)).
 
 iterator_proto(?GENERATOR, Realm) ->
     element(?BUILTINPAIR_PROTOTYPE, element(?REALM_GENERATOR, Realm));

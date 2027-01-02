@@ -137,6 +137,14 @@ pub fn host_unit(op: String, args: List(ir.Value)) -> Build(Nil) {
   then(host(op, args), fn(_) { pure(Nil) })
 }
 
+/// §9.1.1.1.6 throws when v is the value of a binding that isn't set up yet
+pub fn tdz_check(v: ir.Value, name: String) -> Build(Nil) {
+  use is_tdz <- then(let_(ir.NumTerm(ir.NEq, v, ir.ConstAtom("js_tdz"))))
+  let name = ir.ConstBinary(bit_array.from_string(name))
+  use _ <- then(let_if(is_tdz, host("tdz_check", [v, name]), pure(v)))
+  pure(Nil)
+}
+
 pub fn cons_list(vs: List(ir.Value)) -> Build(ir.Value) {
   list.fold_right(vs, let_(ir.TermOp(ir.MakeNil, [])), fn(tail_b, head) {
     then(tail_b, fn(tail) { let_(ir.TermOp(ir.MakeCons, [head, tail])) })

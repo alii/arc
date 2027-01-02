@@ -106,6 +106,7 @@
 -define(BUILTINPAIR_TAG, builtin_pair).
 -define(BUILTINPAIR_PROTOTYPE, 2).
 -define(BUILTINPAIR_CONSTRUCTOR, 3).
+-define(BUILTINPAIR_AS_PROTO, 4).
 %% UnitSite, a TemplateSite
 -define(UNIT_SITE(Unit, Site), {unit_site, Unit, Site}).
 
@@ -140,10 +141,13 @@
 -define(UNINDEXED_LEN, 32).
 -define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?UNINDEXED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
-%% looks like a long string being built up; a sized segment is a plain copy
+%% looks like a long string being built up; a sized segment is a plain copy. A huge B
+%% gets that room too: more often comes after it, and room not used is never touched
+-define(HUGE_TEXT, 1048576).
 -define(JOINED(A, B),
         (case byte_size(A) of
-             JoinedSize when JoinedSize + byte_size(B) =< 64; JoinedSize < byte_size(B) ->
+             JoinedSize when JoinedSize + byte_size(B) =< 64;
+                             JoinedSize < byte_size(B), byte_size(B) < ?HUGE_TEXT ->
                  <<A:JoinedSize/binary, B/binary>>;
              _ -> <<A/binary, B/binary>>
          end)).
@@ -178,6 +182,8 @@
         (case Size of
              1 -> ?ASCII_CHAR(binary:at(B, From));
              0 -> <<>>;
+             %% the vm copies a shorter one by itself, and this may too
+             Long when Long > 64 -> arc_bytes_ffi:part(B, From, Long);
              _ -> binary_part(B, From, Size)
          end)).
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
@@ -447,12 +453,16 @@
 -define(ARRAYITERATOR_SIZE, 4).
 -define(ARRAYITER_KEYS, array_iter_keys).
 -define(ARRAYITER_VALUES, array_iter_values).
+-define(ARRAYITER_ENTRIES, array_iter_entries).
 
 -define(MAPITERATOR_TAG, map_iterator).
 -define(MAPITER_KEYS, map_iter_keys).
 -define(MAPITER_VALUES, map_iter_values).
+-define(MAPITER_ENTRIES, map_iter_entries).
 -define(SETITERATOR_TAG, set_iterator).
+-define(STRINGITERATOR_TAG, string_iterator).
 -define(SETITER_VALUES, set_iter_values).
+-define(SETITER_ENTRIES, set_iter_entries).
 
 -define(PROMISEOBJ_TAG, promise_obj).
 -define(PROMISEPENDING_TAG, promise_pending).
@@ -506,11 +516,44 @@
 -define(MAPOBJ_TAG, map_obj).
 -define(SETOBJ_TAG, set_obj).
 %% the two forms of an OrderedEntries, and where it has its entries by key
+%% {few_entries, Base bsl 3 bor Holes, K1, V1, K2, V2, ...}, see arc_ordered_entries_ffi
+-define(FEW_TAG, few_entries).
+-define(IS_FEW(Table), (element(1, Table) =:= ?FEW_TAG)).
+-define(FEW_BASE(Table), (element(2, Table) bsr 3)).
+-define(FEW_SLOT_COUNT(Table), (tuple_size(Table) bsr 1 - 1)).
+-define(FEW_KEY(Slot, Table), element(3 + 2 * (Slot), Table)).
+-define(FEW_VALUE(Slot, Table), element(4 + 2 * (Slot), Table)).
+%% where K is, or 0. A guard that asks for a slot past the last one is false
+-define(PLACE_IN_FEW(K, Table),
+        if
+            element(3, Table) =:= K -> 3;
+            element(5, Table) =:= K -> 5;
+            tuple_size(Table) =< 6 -> 0;
+            element(7, Table) =:= K -> 7;
+            element(9, Table) =:= K -> 9;
+            tuple_size(Table) =< 10 -> 0;
+            element(11, Table) =:= K -> 11;
+            element(13, Table) =:= K -> 13;
+            element(15, Table) =:= K -> 15;
+            element(17, Table) =:= K -> 17;
+            true -> 0
+        end).
 -define(ORDERED_TAG, ordered_entries).
 -define(APPENDED_TAG, appended_entries).
 -define(ORDERED_ENTRIES, 2).
 %% and how many it has ever been given
 -define(ORDERED_NEXT_SEQ, 4).
+%% of any form
+-define(TABLE_HAS(K, Table),
+        case ?IS_FEW(Table) of
+            true -> ?PLACE_IN_FEW(K, Table) > 0;
+            false -> is_map_key(K, element(?ORDERED_ENTRIES, Table))
+        end).
+-define(TABLE_SIZE(Table),
+        case ?IS_FEW(Table) of
+            true -> ?FEW_SLOT_COUNT(Table) - (element(2, Table) band 7);
+            false -> map_size(element(?ORDERED_ENTRIES, Table))
+        end).
 -define(DATEOBJ_TAG, date_obj).
 -define(PROXYOBJ_TAG, proxy_obj).
 -define(REGEXPOBJ_TAG, reg_exp_obj).
@@ -519,7 +562,7 @@
         {compiled_reg_exp, Program, Groups, Names, Global, Sticky, HasIndices}).
 -define(NO_GROUP_NAMES, no_group_names).
 -define(REGEXPSTRINGITERATOR_TAG, reg_exp_string_iterator).
--define(MATCH_FROM(Offset, Matcher), {match_from, Offset, Matcher}).
+-define(MATCH_FROM(Offset, Matcher, Ahead), {match_from, Offset, Matcher, Ahead}).
 -define(MATCHES_DONE, matches_done).
 %% the kind of RegExp itself, once its prototype has been found to be untouched
 -define(REGEXP_CONSTRUCTOR(Seen, Symbols),
@@ -563,6 +606,8 @@
 -define(TOKEN_DATE_TO_PRIMITIVE, {date_n, date_prototype_symbol_to_primitive}).
 -define(TOKEN_ERROR_TO_STRING, {error_n, error_prototype_to_string}).
 -define(TOKEN_GENERATOR_RETURN, {generator_n, generator_return}).
+-define(TOKEN_ARRAY_TO_STRING, {array_n, array_prototype_to_string}).
+-define(TOKEN_ARRAY_JOIN, {array_n, array_prototype_join}).
 -define(TOKEN_ARRAY_KEYS, {array_n, array_prototype_keys}).
 -define(TOKEN_ARRAY_VALUES, {array_n, array_prototype_values}).
 -define(TOKEN_ARRAY_ENTRIES, {array_n, array_prototype_entries}).
@@ -664,6 +709,7 @@
 -define(TO_STRING_KEY, {?KEY_NAMED, 3179597896773278, <<"toString">>}).
 -define(VALUE_OF_KEY, {?KEY_NAMED, 421515038974885274, <<"valueOf">>}).
 -define(MESSAGE_KEY, {?KEY_NAMED, 411399652123188630, <<"message">>}).
+-define(JOIN_KEY, {?KEY_NAMED, 24322614714, <<"join">>}).
 -define(DONE_KEY, {?KEY_NAMED, 23919966614, <<"done">>}).
 -define(VALUE_KEY, {?KEY_NAMED, 6431809066390, <<"value">>}).
 -define(WRITABLE_KEY, {?KEY_NAMED, 3233293559966870, <<"writable">>}).
@@ -698,6 +744,7 @@
 -define(SYMBOL_IS_CONCAT_SPREADABLE, ?WELL_KNOWN(4, sym_is_concat_spreadable)).
 -define(SYMBOL_TO_PRIMITIVE, ?WELL_KNOWN(5, sym_to_primitive)).
 -define(SYMBOL_SPECIES, ?WELL_KNOWN(6, sym_species)).
+-define(SYMBOL_UNSCOPABLES, ?WELL_KNOWN(13, sym_unscopables)).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).
@@ -711,6 +758,40 @@
 %% a step down its trie, as arc_tree_array_ffi lays it out
 -define(IN_NODE(I, Shift, Node), element((((I) bsr (Shift)) band 15) + 1, Node)).
 
+%% a literal position in a tuple of known size is a copy, not a bif call
+-define(AT1(Tuple, V), 1 -> setelement(1, Tuple, V)).
+-define(AT2(Tuple, V), ?AT1(Tuple, V); 2 -> setelement(2, Tuple, V)).
+-define(AT3(Tuple, V), ?AT2(Tuple, V); 3 -> setelement(3, Tuple, V)).
+-define(AT4(Tuple, V), ?AT3(Tuple, V); 4 -> setelement(4, Tuple, V)).
+-define(AT5(Tuple, V), ?AT4(Tuple, V); 5 -> setelement(5, Tuple, V)).
+-define(AT6(Tuple, V), ?AT5(Tuple, V); 6 -> setelement(6, Tuple, V)).
+-define(AT7(Tuple, V), ?AT6(Tuple, V); 7 -> setelement(7, Tuple, V)).
+-define(AT8(Tuple, V), ?AT7(Tuple, V); 8 -> setelement(8, Tuple, V)).
+-define(AT9(Tuple, V), ?AT8(Tuple, V); 9 -> setelement(9, Tuple, V)).
+-define(AT10(Tuple, V), ?AT9(Tuple, V); 10 -> setelement(10, Tuple, V)).
+-define(AT11(Tuple, V), ?AT10(Tuple, V); 11 -> setelement(11, Tuple, V)).
+-define(AT12(Tuple, V), ?AT11(Tuple, V); 12 -> setelement(12, Tuple, V)).
+-define(AT13(Tuple, V), ?AT12(Tuple, V); 13 -> setelement(13, Tuple, V)).
+-define(AT14(Tuple, V), ?AT13(Tuple, V); 14 -> setelement(14, Tuple, V)).
+-define(AT15(Tuple, V), ?AT14(Tuple, V); 15 -> setelement(15, Tuple, V)).
+-define(AT16(Tuple, V), ?AT15(Tuple, V); 16 -> setelement(16, Tuple, V)).
+-define(OF1, _).
+-define(OF2, ?OF1, _).
+-define(OF3, ?OF2, _).
+-define(OF4, ?OF3, _).
+-define(OF5, ?OF4, _).
+-define(OF6, ?OF5, _).
+-define(OF7, ?OF6, _).
+-define(OF8, ?OF7, _).
+-define(OF9, ?OF8, _).
+-define(OF10, ?OF9, _).
+-define(OF11, ?OF10, _).
+-define(OF12, ?OF11, _).
+-define(OF13, ?OF12, _).
+-define(OF14, ?OF13, _).
+-define(OF15, ?OF14, _).
+-define(OF16, ?OF15, _).
+
 %% Completion, coroutine steps, iterator records
 -define(COMPLETION_NORMAL, normal_completion).
 -define(COMPLETION_THROW, throw_completion).
@@ -722,7 +803,7 @@
 -define(RESUMECOMPILED_TAG, resume_compiled).
 -define(SUSPENDEDFRAME_TAG, suspended_frame).
 -define(SUSPENDEDFRAME_TEMPLATE, 2).
--define(SUSPENDEDFRAME_UNIT, 10).
+-define(SUSPENDEDFRAME_UNIT, 9).
 -define(ITERATORRECORD_TAG, iterator_record).
 -define(ARC_ITER, arc_iter).
 %% IterView
@@ -733,12 +814,30 @@
 %% shapes shared with emitted code
 %% the js exception as it is raised and caught, fixed by carder rt_exn
 -define(JS_THROW(St, E), {wasm_exn, 0, [St, E]}).
+%% what Call gives, where its agent is the variable Deeper, and it counts towards the depth
+%% of calls, so that one without an end is a RangeError. Only once in a function
+-define(COUNTED(St, Deeper, Call),
+        case element(?AGENT_CALL_DEPTH, St) of
+            Depth when Depth < ?MAX_CALL_DEPTH, tuple_size(St) =:= ?AGENT_SIZE ->
+                Deeper = setelement(?AGENT_CALL_DEPTH, St, Depth + 1),
+                try Call of
+                    {Given, After} when tuple_size(After) =:= ?AGENT_SIZE ->
+                        {Given, setelement(?AGENT_CALL_DEPTH, After, Depth)};
+                    miss -> miss
+                catch
+                    error:?JS_THROW(After, Thrown) ->
+                        arc_rt_store_ffi:throw(setelement(?AGENT_CALL_DEPTH, After, Depth),
+                                               Thrown)
+                end;
+            _ -> 'arc@rt@store':stack_overflow(St)
+        end).
 %% call frame handed to compiled code
 -define(FRAME(This, Fn, Home, NewTarget), {This, Fn, Home, NewTarget}).
 
 %% constants
 %% bytecode key.max_array_index, 2^32 - 2
 -define(MAX_ARRAY_INDEX, 4294967294).
+%% limits.max_string_bytes
 -define(MAX_STRING_BYTES, 268435456).
 %% limits.max_safe_integer, 2^53 - 1
 -define(MAX_SAFE_INT, 9007199254740991).
@@ -784,6 +883,12 @@
 -else.
 -define(ROOM_OF(V), binary:referenced_byte_size(V)).
 -endif.
+%% asking for the room takes more than an append does, so appends ask for one text in
+%% this many, and count it for the others. Which one goes by how many objects there are
+%% and by the length of V: a loop that keeps such texts has made one or the other since
+-define(WEIGHED_ONE_IN, 16).
+-define(UNWEIGHED(A, V),
+        ((A#agent.next_id bsr 3) + byte_size(V)) band (?WEIGHED_ONE_IN - 1) =/= 0).
 
 %% the agent after an array grew, which brings the next collection nearer
 -define(GROWN(St, Was, Len),
@@ -794,7 +899,10 @@
 
 %% the same after a map or set went from one OrderedEntries to another
 -define(TABLE_GROWN(St, Was, Table),
-        (case (element(?ORDERED_NEXT_SEQ, Table) bsr 6) - (element(?ORDERED_NEXT_SEQ, Was) bsr 6) of
+        (case ?IS_FEW(Table) orelse ?IS_FEW(Was) orelse
+              (element(?ORDERED_NEXT_SEQ, Table) bsr 6)
+                  - (element(?ORDERED_NEXT_SEQ, Was) bsr 6) of
+             true -> St;
              0 -> St;
              Sixtyfours -> arc_rt_store_ffi:weighed(St, Sixtyfours bsl 8)
          end)).

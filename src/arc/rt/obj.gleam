@@ -15,8 +15,8 @@ import arc/rt/types.{
   type Agent, type Cell, type Handle, type JsElements, type JsVal, type ObjKind,
   type ParsedDesc, type Property, type ShapeSlots, type TypedArrayKind,
   AccessorProperty, Agent, ArgumentsObj, ArrayObj, BirthPending, BirthSettled,
-  BoundFn, BytecodeFn, CompiledFn, DataProperty, Dense, KHandle, KNull, KTdz,
-  KUndef, ModuleNamespace, NativeFn, NoElements, Ordinary, ParsedDesc, ProxyObj,
+  BoundFn, BytecodeFn, CompiledFn, DataProperty, KHandle, KNull, KTdz, KUndef,
+  ModuleNamespace, NativeFn, NoElements, Ordinary, ParsedDesc, ProxyObj,
   SArguments, SArray, SAsyncContext, SAsyncGen, SBox, SClosure,
   SDisposeCapability, SGather, SGenerator, SObject, SShapedObject, ShapeDesc,
   Store, StringObj, TypedArrayObj, WatchedObj, mk_undefined,
@@ -4246,13 +4246,17 @@ pub fn set_prop_strict(
   }
 }
 
+/// delete_prop, but quicker where a shape already tells what one without the name is
+@external(erlang, "arc_rt_obj_ffi", "delete_named")
+fn delete_known(st: Agent, obj: Handle, key: PropertyKey) -> #(Bool, Agent)
+
 // §13.5.1.2 strict delete throws on non-configurable
 pub fn delete_prop_strict(
   st: Agent,
   obj: Handle,
   key: PropertyKey,
 ) -> #(Bool, Agent) {
-  let #(deleted, st) = delete_prop(st, obj, key)
+  let #(deleted, st) = delete_known(st, obj, key)
   case deleted {
     True -> #(True, st)
     False ->
@@ -4336,18 +4340,5 @@ pub fn new_arguments(
 
 // holes arrive as mk_hole() and stay; called by name from arc_rt_obj_ffi
 pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent) {
-  let len = list.length(elems)
-  let elements = tree_array.from_list(elems)
-  let #(h, st) =
-    rt_store.cell_new(
-      st,
-      SObject(
-        kind: ArrayObj(length: len),
-        proto: st.realm.shared.array_proto,
-        props: prop_map.new(),
-        elements: Dense(elements),
-        extensible: integrity.True,
-      ),
-    )
-  #(types.mk_object(h), st)
+  rt_store.new_array(st, elems)
 }

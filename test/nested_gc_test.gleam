@@ -163,6 +163,8 @@ pub fn a_long_run_of_short_callbacks_keeps_what_it_gave_test() {
            right: list.reduceRight((all, i) => junk([all, i]), null)[0][0][1] === 2,
            find: list.map(i => ({ i })).find(o => junk(o).i === 2900).i === 2900,
            flat: list.flatMap(i => junk([{ i }, { i }])).every((o, i) => o.i === i >> 1),
+           flatter: list.slice(0, 900).flatMap(i => junk(few.concat(few, few, few, few).map((_, j) => ({ i: i * 35 + j })))).every((o, i) => junk(o).i === i),
+           like: Array.from({ length: 3000 }, (_, i) => junk({ v: { i } })).every((o, i) => junk(o).v.i === i),
            from: Array.from(list, i => junk({ v: { i } })).every((o, i) => junk(o).v.i === i),
            walked: Array.from(list.values(), i => junk({ v: { i } })).every((o, i) => o.v.i === i),
            groups: Map.groupBy(list, i => junk(few[i % 7])).get(few[3])[2] === 17,
@@ -264,4 +266,44 @@ pub fn async_functions_that_call_each_other_dont_each_collect_test() {
   let few = cost(1000)
   let many = cost(4000)
   assert many < 30 * few
+}
+
+// loops in which nothing but a step of the iterator, or an error that's caught, makes
+// anything
+pub fn a_loop_with_no_expression_that_makes_anything_frees_its_garbage_test() {
+  use body <- list.each([
+    "for (const m of 'a'.repeat(n).matchAll(/a/g));",
+    "for (const m of 'ab'.repeat(n).matchAll(/(a)(b)/g)) m[1];",
+    "for (const e of new Array(n).fill(1).entries());",
+    "for (const e of new Uint8Array(n).entries());", "for (const e of numbers);",
+    "for (const e of numbers.entries());",
+    "for (const e of new Set(numbers.keys()).entries());",
+    "for (const e of numbers.entries().filter(x => x));",
+    "for (const e of numbers.entries().drop(1));",
+    "for (let i = 0; i < n; i++) try { null.x } catch {}",
+    "for (let i = 0; i < n; i++) try { null.x } catch (e) { e.message }",
+    "for (let i = 0; i < n; i++) try { missing } catch {}",
+    "for (let i = 0; i < n; i++) try { n() } catch {}",
+    "for (let i = 0; i < n; i++) try { try { null.x } finally { i } } catch {}",
+    "for (let i = 0; i < n; i++) { try { null.x } catch { continue } }",
+    "for (const x of numbers.keys()) try { null.x } catch {}",
+  ])
+  let source = "function run(n) {
+      const numbers = new Map();
+      for (let i = 0; i < n; i++) numbers.set(i, 1);
+      " <> body <> "; return 1; }"
+  assert #(body, grown(source) < bound) == #(body, True)
+}
+
+// the second time it ends within the last merge
+pub fn a_long_merge_of_a_sort_frees_what_the_calls_make_test() {
+  use compare <- list.each(["compare", "compare.bind(null)"])
+  assert grown("let calls = 0, last = 0;
+       const compare = (a, b) => { if (++calls === last) throw 1; return [a][0] - [b][0]; };
+       function run(n) {
+         const numbers = Array.from({ length: n / 4 }, (_, i) => (i * 7919) % n);
+         numbers.toSorted(" <> compare <> ");
+         last = calls - 9; calls = 0;
+         try { numbers.toSorted(" <> compare <> "); } catch (e) { return e; }
+       }") < bound
 }

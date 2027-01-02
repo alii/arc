@@ -187,3 +187,16 @@ pub fn source_escapes_what_a_literal_cannot_hold_test() {
     )
     == "'a\\\\/b a\\\\/b [/]\\\\/ \\\\[\\\\/ [\\\\]/]\\\\/ \\\\n \\\\n [\\\\r] \\\\u2028\\\\u2029é \\\\\\\\\\\\/'"
 }
+
+// a pattern that can match only at the start is looked for just there
+pub fn all_matches_at_the_start_test() {
+  assert_for_all_kinds(
+    "var long = '\\n\\nabc '.repeat(99), out = []
+     out.push(long.replace(kind(/^\\n+/g), '').length, long.match(kind(/^\\n/g)).length,
+       long.match(kind(/^a/g)), 'aaé'.replace(kind(/^a|^é/g), '-'),
+       'éa'.replace(kind(/^[^a]|^(?=x)/g), '-'), long.match(kind(/^\\n/gm)).length,
+       [...'aab'.matchAll(kind(/^(a)?/g))].length, 'aab'.replace(kind(/^(?:)/g), '-'))
+     out.join()",
+    "'592,1,,-aé,-a,100,1,-aab'",
+  )
+}

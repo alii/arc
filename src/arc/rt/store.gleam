@@ -8,6 +8,7 @@ import arc/rt/types.{
   type Property, type Store, type StoreMeta, type Unit, type UnitOrigin, Agent,
   DataProperty, JsOps, Roots, SBox, Store, StoreMeta, Unit, handle_at, handle_id,
 }
+import gleam/bool
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None}
@@ -40,6 +41,10 @@ fn iter_result_shape() -> types.HeldShape
 @external(erlang, "arc_rt_store_ffi", "new_iter_result")
 pub fn new_iter_result(st: Agent, value: JsVal, done: JsVal) -> #(Handle, Agent)
 
+// §7.3.18 createarrayfromlist
+@external(erlang, "arc_rt_store_ffi", "new_array")
+pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent)
+
 /// gives the process a heap worth running code in, for as long as `run` takes
 @external(erlang, "arc_rt_store_ffi", "with_room")
 pub fn with_room(run: fn() -> a) -> a
@@ -48,10 +53,11 @@ pub fn with_room(run: fn() -> a) -> a
 @external(erlang, "arc_rt_store_ffi", "collected")
 pub fn collected() -> Nil
 
-/// For a run that goes on for long: has the process's own collections stay cheap
-/// while it keeps long strings and buffers
-@external(erlang, "arc_rt_store_ffi", "room_for_binaries")
-pub fn room_for_binaries() -> Nil
+/// For before each collection in such a run: has the process's own collections stay cheap
+/// while it keeps long strings and buffers. Also says whether so much more of them
+/// gathered since the last look that only a major gc may free it
+@external(erlang, "arc_rt_store_ffi", "binaries_piled_up")
+pub fn binaries_piled_up() -> Bool
 
 /// what literals make is filed after this shape, apart from what follows a shape key
 /// by key, of which there may only be so many
@@ -119,7 +125,7 @@ pub fn new(hooks: HostHooks) -> Store {
       names_met: dict.new(),
       hooks:,
       next_template_id: 1,
-      unit_texts: dict.new(),
+      unit_syntax: dict.new(),
       units_kept: 0,
       unit_origins: dict.new(),
       kept: types.Kept(
@@ -256,6 +262,7 @@ pub fn pin_root(st: Agent, h: Handle) -> Agent {
 }
 
 pub fn pin_ids(st: Agent, ids: List(Handle)) -> Agent {
+  use <- bool.guard(ids == [], st)
   let store = st.store
   let Roots(pinned:, fresh:, ..) = store.roots
   let pinned = list.fold(ids, pinned, set.insert)
@@ -269,6 +276,7 @@ pub fn pin_ids(st: Agent, ids: List(Handle)) -> Agent {
 }
 
 pub fn unpin_ids(st: Agent, ids: List(Handle)) -> Agent {
+  use <- bool.guard(ids == [], st)
   let store = st.store
   let Roots(pinned:, fresh:, ..) = store.roots
   let pinned = list.fold(ids, pinned, set.delete)

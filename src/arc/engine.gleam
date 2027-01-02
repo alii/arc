@@ -8,6 +8,7 @@ import arc/interp/safepoint
 import arc/module
 import arc/module/loader
 import arc/parser
+import arc/parser/packed_syntax
 import arc/rt/async.{type Drain} as rt_async
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
@@ -218,7 +219,7 @@ pub fn with_context(
   engine: Engine(host),
   body: fn(host.Context(host)) -> #(a, host.Context(host)),
 ) -> #(a, Engine(host)) {
-  with_context_with(engine, body, rt_async.drain)
+  in_turn(engine, body, None)
 }
 
 pub fn with_context_with(
@@ -226,12 +227,34 @@ pub fn with_context_with(
   body: fn(host.Context(host)) -> #(a, host.Context(host)),
   drain: Drain,
 ) -> #(a, Engine(host)) {
+  in_turn(engine, body, Some(drain))
+}
+
+fn in_turn(
+  engine: Engine(host),
+  body: fn(host.Context(host)) -> #(a, host.Context(host)),
+  drain: Option(Drain),
+) -> #(a, Engine(host)) {
   let #(result, ctx) = body(host_context(engine))
-  let held =
-    rt_gc.push_refs(result, [])
-    |> list.map(mk_object)
-  let st = safepoint.finish_turn(ctx.agent, held, drain)
-  #(result, Engine(..engine, agent: st))
+  #(result, end_turn(engine, ctx.agent, result, drain))
+}
+
+// with no drain of the host's own, a turn that left nothing to do is over
+fn end_turn(
+  engine: Engine(host),
+  st: Agent,
+  result: a,
+  drain: Option(Drain),
+) -> Engine(host) {
+  let st = case drain {
+    Some(drain) -> safepoint.finish_turn(st, result, drain)
+    None ->
+      case rt_async.is_at_rest(st) {
+        True -> st
+        False -> safepoint.finish_turn(st, result, rt_async.drain)
+      }
+  }
+  Engine(..engine, agent: st)
 }
 
 pub fn register_host_module(
@@ -261,14 +284,13 @@ fn settle(
   engine: Engine(host),
   completion: Completion(JsVal),
   st: Agent,
-  drain: Drain,
+  drain: Option(Drain),
 ) -> #(Outcome, Engine(host)) {
-  let #(outcome, held) = case completion {
-    NormalCompletion(v) -> #(Returned(v), v)
-    ThrowCompletion(e) -> #(Threw(e), e)
+  let outcome = case completion {
+    NormalCompletion(v) -> Returned(v)
+    ThrowCompletion(e) -> Threw(e)
   }
-  let st = safepoint.finish_turn(st, [held], drain)
-  #(outcome, Engine(..engine, agent: st))
+  #(outcome, end_turn(engine, st, outcome, drain))
 }
 
 /// A script from this many bytes up is most often a bundle, of which a program
@@ -284,7 +306,7 @@ pub fn eval(
   engine: Engine(host),
   source: String,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  eval_with(engine, source, rt_async.drain)
+  run_script(engine, source, None, functions_to_compile_now(source), None)
 }
 
 /// `drain` must run the microtasks and any embedder loop
@@ -293,11 +315,16 @@ pub fn eval_with(
   source: String,
   drain: Drain,
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  let compile_now = case string.byte_size(source) >= lazy_from_bytes {
+  let compile_now = functions_to_compile_now(source)
+  run_script(engine, source, None, compile_now, Some(drain))
+}
+
+// none of a big script's, or None for all
+fn functions_to_compile_now(source: String) -> Option(Set(Int)) {
+  case string.byte_size(source) >= lazy_from_bytes {
     True -> Some(set.new())
     False -> None
   }
-  run_script(engine, source, None, compile_now, drain)
 }
 
 /// like eval_with, but you choose what stack traces call the script and when
@@ -320,7 +347,7 @@ pub fn eval_script(
     source,
     Some(UnitOrigin(name:, first_line: 1, referrer: name)),
     compile_now,
-    drain,
+    Some(drain),
   ))
   let compiled_at_load = option.unwrap(compile_now, set.new())
   #(outcome, Script(unit_id:, fingerprint:, compiled_at_load:), engine)
@@ -333,7 +360,7 @@ fn run_script(
   // where the functions start that don't wait for their first calls, or None
   // if none waits
   compile_now: Option(Set(Int)),
-  drain: Drain,
+  drain: Option(Drain),
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
   use <- rt_store.with_room
   let parse = case compile_now {
@@ -365,14 +392,14 @@ fn run_script(
 /// An engine made from the one that evaluated the script, such as a
 /// deserialized copy, reports what it has compiled itself.
 pub fn learned_hints(engine: Engine(host), script: Script) -> Hints {
-  let compiled =
-    dict.keys(engine.agent.store.meta.lazy_code)
-    |> list.filter_map(fn(key) {
-      case key.0 == script.unit_id {
-        True -> Ok(key.1)
-        False -> Error(Nil)
-      }
-    })
+  let meta = engine.agent.store.meta
+  let compiled = case dict.get(meta.unit_syntax, script.unit_id) {
+    Error(Nil) -> []
+    Ok(packed) ->
+      dict.keys(meta.lazy_code)
+      |> list.filter(fn(key) { key.0 == script.unit_id })
+      |> list.map(fn(key) { packed_syntax.text_start(packed, key.1) })
+  }
   hints.learned(
     script.fingerprint,
     set.union(script.compiled_at_load, set.from_list(compiled)),
@@ -464,7 +491,7 @@ pub fn repl_eval(
   )
   let engine = repl.engine
   let #(completion, st) = entry.run_script(engine.agent, template)
-  let #(outcome, engine) = settle(engine, completion, st, rt_async.drain)
+  let #(outcome, engine) = settle(engine, completion, st, None)
   #(outcome, Repl(engine:))
 }
 
@@ -474,7 +501,9 @@ pub fn call(
   this: JsVal,
   args: List(JsVal),
 ) -> #(Outcome, Engine(host)) {
-  call_with(engine, callee, this, args, rt_async.drain)
+  use <- rt_store.with_room
+  let #(completion, st) = rt_call.try_call(engine.agent, callee, this, args)
+  settle(engine, completion, st, None)
 }
 
 pub fn call_with(
@@ -488,7 +517,7 @@ pub fn call_with(
     use <- rt_store.with_room
     rt_call.try_call(engine.agent, callee, this, args)
   }
-  settle(engine, completion, st, drain)
+  settle(engine, completion, st, Some(drain))
 }
 
 /// leaves out host fns, hooks and host modules. Only the very same build of arc

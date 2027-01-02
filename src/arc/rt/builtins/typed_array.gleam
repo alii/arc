@@ -21,10 +21,10 @@ import arc/rt/typed_elements.{Joined, TooLong}
 import arc/rt/types.{
   type Agent, type ArrayIterKind, type BufferStorage, type BuiltinPair,
   type Handle, type JsVal, type Realm, type TypedArrayKind,
-  type TypedArrayNative, type TypedArrays, ArrayBufferObj, ArrayIterEntries,
-  ArrayIterKeys, ArrayIterValues, ArrayIterator, ArrayObj, BigKind, Bytes,
-  JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KUndef, NativeFn,
-  NumKind, SObject, TypedArrayConstructor, TypedArrayFrom, TypedArrayGetBuffer,
+  type TypedArrayNative, type TypedArrays, ArrayIterEntries, ArrayIterKeys,
+  ArrayIterValues, ArrayIterator, ArrayObj, BigKind, Bytes, JFloat, JInt, JNan,
+  JNegInf, JPosInf, KHandle, KNull, KUndef, NativeFn, NumKind, SObject,
+  TypedArrayConstructor, TypedArrayFrom, TypedArrayGetBuffer,
   TypedArrayGetByteLength, TypedArrayGetByteOffset, TypedArrayGetLength,
   TypedArrayGetToStringTag, TypedArrayIntrinsicConstructor, TypedArrayN,
   TypedArrayObj, TypedArrayOf, TypedArrayPrototypeAt,
@@ -239,10 +239,10 @@ pub fn dispatch(
         st,
         "Constructor " <> typed_array_name(kind) <> " requires 'new'",
       )
-    TypedArrayGetBuffer -> get_buffer(st, this)
-    TypedArrayGetByteLength -> get_byte_length(st, this)
-    TypedArrayGetByteOffset -> get_byte_offset(st, this)
-    TypedArrayGetLength -> get_length(st, this)
+    TypedArrayGetBuffer
+    | TypedArrayGetByteLength
+    | TypedArrayGetByteOffset
+    | TypedArrayGetLength -> getter(st, native, this)
     TypedArrayGetToStringTag -> get_to_string_tag(st, this)
     TypedArrayPrototypeAt -> proto_at(st, this, args)
     TypedArrayPrototypeFill -> proto_fill(st, this, args)
@@ -378,14 +378,126 @@ fn from(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use <- bool.lazy_guard(rt_val.is_nullish(source), fn() {
     rt_val.throw_type_error(st, "Cannot convert undefined or null to object")
   })
-  let whole = case mapping, intrinsic_kind(st, this) {
+  case mapping, intrinsic_kind(st, this) {
     None, Some(kind) ->
-      from_whole(st, kind, default_proto_for(st, kind), source)
-    _, _ -> None
+      case from_whole(st, kind, default_proto_for(st, kind), source) {
+        Some(#(fresh, st)) -> #(fresh.value, st)
+        None -> from_each(st, this, source, None)
+      }
+    Some(call), Some(kind) -> from_mapped(st, kind, source, call)
+    _, None -> from_each(st, this, source, mapping)
   }
-  case whole {
-    Some(#(fresh, st)) -> #(fresh.value, st)
-    None -> from_each(st, this, source, mapping)
+}
+
+/// for a constructor of this realm. Nobody sees the new array before it is done, so what
+/// the callback gives is only converted each time and written at the end
+fn from_mapped(
+  st: Agent,
+  kind: TypedArrayKind,
+  source: JsVal,
+  call: elements.Callback,
+) -> #(JsVal, Agent) {
+  let call = fn(st, args) {
+    let #(mapped, st) = call(st, args)
+    converted_value(st, kind, mapped)
+  }
+  let #(iter_fn, st) = iterator_method(st, source)
+  let #(bytes, st) = case iter_fn {
+    Some(iter_fn) -> {
+      let #(values, st) = iterated(st, source, iter_fn)
+      mapped_values(st, kind, values, call, 0, [], <<>>, rt_gc.watch(st))
+    }
+    None -> {
+      let #(len, st) = rt_abstract_ops.length_of_array_like(st, source)
+      use <- within_buffer_limit(st, len * typed_array_bytes.elem_size(kind))
+      mapped_indices(st, kind, source, len, call, 0, <<>>, rt_gc.watch(st))
+    }
+  }
+  same_type_holding(st, kind, bytes)
+}
+
+fn mapped_values(
+  st: Agent,
+  kind: TypedArrayKind,
+  values: List(JsVal),
+  call: elements.Callback,
+  idx: Int,
+  acc: List(JsVal),
+  bytes: BitArray,
+  watch: rt_gc.Watch,
+) -> #(BitArray, Agent) {
+  case values {
+    [] -> #(typed_elements.append_all(kind, bytes, list.reverse(acc)), st)
+    [v, ..rest] -> {
+      let #(mapped, st) = call(st, [v, mk_int(idx)])
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+      let idx = idx + 1
+      let acc = [mapped, ..acc]
+      let #(acc, bytes) = case idx % batch {
+        0 -> #([], typed_elements.append_all(kind, bytes, list.reverse(acc)))
+        _ -> #(acc, bytes)
+      }
+      mapped_values(st, kind, rest, call, idx, acc, bytes, watch)
+    }
+  }
+}
+
+fn mapped_indices(
+  st: Agent,
+  kind: TypedArrayKind,
+  source: JsVal,
+  len: Int,
+  call: elements.Callback,
+  idx: Int,
+  bytes: BitArray,
+  watch: rt_gc.Watch,
+) -> #(BitArray, Agent) {
+  use <- bool.guard(idx >= len, #(bytes, st))
+  let end = int.min(idx + batch, len)
+  let #(idx, acc, st) = elements.from_like(st, source, idx, end, call, [])
+  // it stops at what takes code to read
+  let #(idx, acc, st) = case idx == end {
+    True -> #(idx, acc, st)
+    False -> {
+      let #(v, st) = rt_abstract_ops.get_index(st, source, idx)
+      let #(mapped, st) = call(st, [v, mk_int(idx)])
+      #(idx + 1, [mapped, ..acc], st)
+    }
+  }
+  let bytes = typed_elements.append_all(kind, bytes, list.reverse(acc))
+  let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+  mapped_indices(st, kind, source, len, call, idx, bytes, watch)
+}
+
+/// what an array of `kind` makes of a value, before it is cut to size
+fn converted_value(
+  st: Agent,
+  kind: TypedArrayKind,
+  v: JsVal,
+) -> #(JsVal, Agent) {
+  case kind {
+    NumKind(_) -> {
+      let #(n, st) = rt_val.to_number(st, v)
+      #(types.mk_number(n), st)
+    }
+    BigKind(_) -> {
+      let #(n, st) = rt_val.to_bigint(st, v)
+      #(types.mk_bigint(n), st)
+    }
+  }
+}
+
+/// §7.3.10 getmethod of what iterates a value
+fn iterator_method(st: Agent, source: JsVal) -> #(Option(JsVal), Agent) {
+  let #(method, st) = rt_obj.get_prop(st, source, names.symbol_iterator)
+  use <- bool.guard(rt_val.is_nullish(method), #(None, st))
+  case rt_val.is_callable(st, method) {
+    True -> #(Some(method), st)
+    False ->
+      rt_val.throw_type_error(
+        st,
+        rt_val.type_of(st, source) <> " is not iterable",
+      )
   }
 }
 
@@ -395,9 +507,9 @@ fn from_each(
   source: JsVal,
   mapping: Option(elements.Callback),
 ) -> #(JsVal, Agent) {
-  let #(iter_fn, st) = rt_obj.get_prop(st, source, names.symbol_iterator)
-  case rt_val.is_callable(st, iter_fn) {
-    True -> {
+  let #(iter_fn, st) = iterator_method(st, source)
+  case iter_fn {
+    Some(iter_fn) -> {
       let #(values, st) = iterated(st, source, iter_fn)
       let #(target, target_h, st) = create(st, this, list.length(values))
       let bulk = case mapping {
@@ -412,7 +524,7 @@ fn from_each(
         }
       }
     }
-    False -> {
+    None -> {
       let #(len, st) = rt_abstract_ops.length_of_array_like(st, source)
       let #(target, target_h, st) = create(st, this, len)
       let bulk = case mapping, classify(source) {
@@ -465,7 +577,7 @@ fn as_handle(v: JsVal) -> Option(Handle) {
 fn from_whole(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   source: JsVal,
 ) -> Option(#(FreshTypedArray, Agent)) {
   use #(held, st) <- option.then(iteration.held(st, source))
@@ -634,17 +746,21 @@ fn fresh_handle(r: #(FreshTypedArray, Agent)) -> #(Handle, Agent) {
 }
 
 // §23.2.5.1.1 allocatetypedarray
-fn alloc_with_length(
-  st: Agent,
-  kind: TypedArrayKind,
-  proto: Handle,
-  len: Int,
-) -> #(FreshTypedArray, Agent) {
-  let size = typed_array_bytes.elem_size(kind)
-  let byte_len = len * size
+fn within_buffer_limit(st: Agent, byte_len: Int, then: fn() -> a) -> a {
   use <- bool.lazy_guard(byte_len > limits.max_buffer_byte_length, fn() {
     rt_val.throw_range_error(st, "Invalid typed array length")
   })
+  then()
+}
+
+fn alloc_with_length(
+  st: Agent,
+  kind: TypedArrayKind,
+  proto: Option(Handle),
+  len: Int,
+) -> #(FreshTypedArray, Agent) {
+  let byte_len = len * typed_array_bytes.elem_size(kind)
+  use <- within_buffer_limit(st, byte_len)
   alloc_fresh_typed_array(
     st,
     kind,
@@ -658,13 +774,11 @@ fn alloc_with_length(
 fn alloc_holding(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   bytes: BitArray,
 ) -> #(FreshTypedArray, Agent) {
   let byte_len = bit_array.byte_size(bytes)
-  use <- bool.lazy_guard(byte_len > limits.max_buffer_byte_length, fn() {
-    rt_val.throw_range_error(st, "Invalid typed array length")
-  })
+  use <- within_buffer_limit(st, byte_len)
   let storage = Bytes(bytes: buffer.kept(bytes), max_byte_length: None)
   let len = byte_len / typed_array_bytes.elem_size(kind)
   alloc_fresh_typed_array(st, kind, proto, storage, len)
@@ -673,18 +787,13 @@ fn alloc_holding(
 fn alloc_fresh_typed_array(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   storage: BufferStorage,
   len: Int,
 ) -> #(FreshTypedArray, Agent) {
-  let #(buf, st) =
-    realm_ops.alloc_object(
-      st,
-      ArrayBufferObj(storage:),
-      st.realm.array_buffer.prototype,
-    )
+  let #(buf, st) = realm_ops.alloc_array_buffer(st, storage)
   let #(ta, st) =
-    realm_ops.alloc_object(
+    realm_ops.alloc_instance(
       st,
       TypedArrayObj(
         buffer: buf,
@@ -701,7 +810,7 @@ fn alloc_fresh_typed_array(
 fn from_buffer(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   buf_h: Handle,
   rest: List(JsVal),
 ) -> #(Handle, Agent) {
@@ -780,12 +889,12 @@ fn from_buffer(
 fn alloc_view(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   buf_h: Handle,
   byte_offset: Int,
   len: Option(Int),
 ) -> #(Handle, Agent) {
-  realm_ops.alloc_object(
+  realm_ops.alloc_instance(
     st,
     TypedArrayObj(buffer: buf_h, elem_kind: kind, byte_offset:, length: len),
     proto,
@@ -796,7 +905,7 @@ fn alloc_view(
 fn from_typed_array(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   src_buf: Handle,
   src_kind: TypedArrayKind,
   src_off: Int,
@@ -848,7 +957,7 @@ fn from_typed_array(
 fn from_object(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   obj_val: JsVal,
   obj_h: Handle,
 ) -> #(Handle, Agent) {
@@ -861,13 +970,13 @@ fn from_object(
 fn from_object_each(
   st: Agent,
   kind: TypedArrayKind,
-  proto: Handle,
+  proto: Option(Handle),
   obj_val: JsVal,
   obj_h: Handle,
 ) -> #(Handle, Agent) {
-  let #(iter_fn, st) = rt_obj.get_prop(st, obj_val, names.symbol_iterator)
-  case rt_val.is_callable(st, iter_fn) {
-    True -> {
+  let #(iter_fn, st) = iterator_method(st, obj_val)
+  case iter_fn {
+    Some(iter_fn) -> {
       let #(values, st) = iterated(st, obj_val, iter_fn)
       let #(fresh, st) = alloc_with_length(st, kind, proto, list.length(values))
       case try_bulk_store(st, fresh.ta, 0, values) {
@@ -875,7 +984,7 @@ fn from_object_each(
         None -> #(fresh.ta, store_list(st, fresh, values, 0))
       }
     }
-    False -> {
+    None -> {
       let #(len, st) = rt_abstract_ops.length_of_array_like(st, obj_val)
       let #(fresh, st) = alloc_with_length(st, kind, proto, len)
       case store_plain(st, fresh.ta, 0, obj_h, len) {
@@ -1052,11 +1161,7 @@ fn require_typed_array(st: Agent, this: JsVal) -> TypedArrayWitness {
           length,
         ),
       )
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Method %TypedArray%.prototype called on incompatible receiver",
-      )
+    None -> throw_incompatible(st)
   }
 }
 
@@ -1089,65 +1194,39 @@ fn require_mutable(st: Agent, buf: Handle) -> Nil {
   }
 }
 
-fn get_buffer(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  #(mk_object(view.buffer), st)
-}
-
-fn witness_in_bounds(st: Agent, witness: TypedArrayWitness) -> Bool {
-  let TypedArrayWitness(buffer: buf, kind:, byte_offset:, length:, ..) = witness
-  let view =
-    buffer.View(
-      buffer: buf,
-      elem_kind: kind,
-      byte_offset:,
-      length: Some(length),
-    )
-  buffer.live_view(st, view)
-  |> option.map(buffer.view_in_bounds)
-  |> option.unwrap(False)
-}
-
-fn get_byte_length(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  let n = case witness_in_bounds(st, view) {
-    True -> view.length * typed_array_bytes.elem_size(view.kind)
-    False -> 0
+fn getter(st: Agent, getter: TypedArrayNative, this: JsVal) -> #(JsVal, Agent) {
+  case plain_getter(st, getter, this) {
+    Some(value) -> #(value, st)
+    None -> throw_incompatible(st)
   }
-  #(mk_int(n), st)
 }
 
-fn get_byte_offset(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  let n = case witness_in_bounds(st, view) {
-    True -> view.byte_offset
-    False -> 0
-  }
-  #(mk_int(n), st)
-}
-
-fn get_length(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  let n = case witness_in_bounds(st, view) {
-    True -> view.length
-    False -> 0
-  }
-  #(mk_int(n), st)
-}
-
-/// the length getter on a real typed array, which cannot throw
-pub fn plain_length(st: Agent, this: JsVal) -> Option(JsVal) {
+/// what these getters give on a real typed array, where they can't throw
+pub fn plain_getter(
+  st: Agent,
+  getter: TypedArrayNative,
+  this: JsVal,
+) -> Option(JsVal) {
   use TypedArrayView(buffer: buf, kind:, byte_offset:, length:, ..) <- option.map(
     view_of_value(st, this),
   )
-  let view = buffer.View(buffer: buf, elem_kind: kind, byte_offset:, length:)
-  case buffer.live_view(st, view) {
-    Some(bounds) ->
-      case buffer.view_in_bounds(bounds) {
-        True -> mk_int(buffer.view_len(bounds))
-        False -> mk_int(0)
-      }
-    None -> mk_int(0)
+  case getter {
+    TypedArrayGetBuffer -> mk_object(buf)
+    _ -> {
+      let view =
+        buffer.View(buffer: buf, elem_kind: kind, byte_offset:, length:)
+      buffer.live_view(st, view)
+      |> option.map(fn(bounds) {
+        case buffer.view_in_bounds(bounds), getter {
+          False, _ -> mk_int(0)
+          True, TypedArrayGetByteOffset -> mk_int(byte_offset)
+          True, TypedArrayGetByteLength ->
+            mk_int(buffer.view_len(bounds) * typed_array_bytes.elem_size(kind))
+          True, _ -> mk_int(buffer.view_len(bounds))
+        }
+      })
+      |> option.unwrap(mk_int(0))
+    }
   }
 }
 
@@ -1196,14 +1275,14 @@ fn plain_subarray(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-) -> Option(#(types.ObjKind, Handle))
+) -> Option(#(types.ObjKind, Option(Handle)))
 
 @external(erlang, "arc_rt_typed_regions_ffi", "slice")
 fn plain_slice(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-) -> Option(#(TypedArrayKind, Handle, BitArray))
+) -> Option(#(TypedArrayKind, Option(Handle), BitArray))
 
 // §23.2.3.8 fill
 fn proto_fill(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
@@ -1458,17 +1537,20 @@ fn proto_subarray(
 ) -> #(JsVal, Agent) {
   use <- option.lazy_unwrap({
     use #(view, proto) <- option.map(plain_subarray(st, this, args))
-    let #(h, st) = realm_ops.alloc_object(st, view, proto)
+    let #(h, st) = realm_ops.alloc_instance(st, view, proto)
     #(mk_object(h), st)
   })
   case view_of_value(st, this) {
     Some(view) -> subarray_of_view(st, this, args, view)
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Method %TypedArray%.prototype called on incompatible receiver",
-      )
+    None -> throw_incompatible(st)
   }
+}
+
+fn throw_incompatible(st: Agent) -> a {
+  rt_val.throw_type_error(
+    st,
+    "Method %TypedArray%.prototype called on incompatible receiver",
+  )
 }
 
 fn subarray_of_view(
@@ -2568,8 +2650,8 @@ fn pair_in(realm: Realm, kind: TypedArrayKind) -> BuiltinPair {
   bt
 }
 
-fn default_proto_for(st: Agent, kind: TypedArrayKind) -> Handle {
-  typed_array_pair(st, kind).prototype
+fn default_proto_for(st: Agent, kind: TypedArrayKind) -> Option(Handle) {
+  typed_array_pair(st, kind).as_proto
 }
 
 // §23.2.5.1.1 step 1 getprototypefromconstructor
@@ -2577,8 +2659,6 @@ fn proto_from_new_target(
   st: Agent,
   new_target: JsVal,
   kind: TypedArrayKind,
-) -> #(Handle, Agent) {
-  rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-    pair_in(r, kind).prototype
-  })
+) -> #(Option(Handle), Agent) {
+  rt_call.instance_proto(st, new_target, pair_in(_, kind))
 }

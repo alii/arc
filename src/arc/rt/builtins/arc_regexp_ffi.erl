@@ -1,8 +1,8 @@
 -module(arc_regexp_ffi).
--export([compile/2, find_short/5, find_all/6, run/6, is_well_formed/1]).
+-export([compile/2, find_short/5, find_few/5, find_all/7, run/6, is_well_formed/1]).
 -export([pair_trail/1, has_flag/2, take_hex/1]).
 
-%% for find_all/6
+%% for find_all/7
 -define(PATIENCE, 8).
 -define(NEAR, 48).
 
@@ -500,13 +500,18 @@ find_short({_, none, _}, _, _, _, _) -> give_up;
 find_short({_, Short, _}, GroupCount, String, Offset, Sticky) ->
     arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount).
 
-%% every match, the last first, up to AtMost of them
-find_all(never, _, _, _, _, _) -> [];
-find_all({_, Short, _} = Program, GroupCount, String, Sticky, Checked, AtMost) ->
+%% as arc_regexp_short_ffi:all gives them, or give_up
+find_few({_, Short, _}, GroupCount, String, From, AtMost) ->
+    arc_regexp_short_ffi:all(Short, String, From, GroupCount, AtMost).
+
+%% every match from a byte offset on, the last first, up to AtMost of them
+find_all(never, _, _, _, _, _, _) -> [];
+find_all(_, _, String, From, _, _, _) when From > byte_size(String) -> [];
+find_all({_, Short, _} = Program, GroupCount, String, From, Sticky, Checked, AtMost) ->
     Task = {Program, GroupCount, String, Sticky, Checked},
-    if Sticky -> one_by_one(Task, 0, AtMost, []);
-       Short =:= none -> far(Task, 0, AtMost, [], 0);
-       true -> near(Task, 0, AtMost, [], ?PATIENCE)
+    if Sticky -> one_by_one(Task, From, AtMost, []);
+       Short =:= none -> far(Task, From, AtMost, [], 0);
+       true -> near(Task, From, AtMost, [], ?PATIENCE)
     end.
 
 one_by_one({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found) ->

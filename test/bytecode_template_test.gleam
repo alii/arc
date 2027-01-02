@@ -26,6 +26,7 @@ fn constant_kinds(t: FuncTemplate) -> List(JsValKind) {
     | opcode.CmpLocalConstJump(value:, ..)
     | opcode.CmpConstJump(value:, ..)
     | opcode.PutLocalConstField(value:, ..)
+    | opcode.DefineLocalConstField(value:, ..)
     | opcode.BinOpConst(value:, ..)
     | opcode.BinOpLocalConst(value:, ..)
     | opcode.BinOpConstPut(value:, ..) -> Ok(classify(value))

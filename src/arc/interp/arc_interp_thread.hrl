@@ -29,13 +29,13 @@
                      major_live, minors_since_major, plain_index_protos,
                      async_context_mapping, lazy_code, threaded, threaded_before,
                      ran_once, ran_before, thread_keys, draft_runs, names_met, hooks,
-                     next_template_id, unit_texts, units_kept, unit_origins, kept,
+                     next_template_id, unit_syntax, units_kept, unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      formatters, checked_subject, json_keys, run_major_live,
                      run_major_minors, run_major_began, times_put_off, boxes_known,
                      held_for_job, shapes_rested}).
 -record(state, {agent, pc, stack, locals, frame}).
--record(frame, {func, unit, return_to, began, depth, try_stack, call_args, eval_env}).
+-record(frame, {func, unit, return_to, began, depth, try_stack, call_args}).
 -record(unit, {id, realm, shared}).
 %% what a frame that was called ends with goes to one of these. expects is any_value,
 %% {instance, this} or {step_of, generator, wants, site}, see state.Expects
@@ -53,12 +53,12 @@
 -record(func_template, {name, arity, length, local_count, bytecode, lines, functions,
                         env_descriptors, is_strict, is_arrow, is_derived_constructor,
                         is_generator, is_async, is_constructor, is_class_constructor,
-                        local_names, lexical, code_kind, regs, nested_captures, code,
+                        has_direct_eval, lexical, code_kind, regs, nested_captures, code,
                         id}).
 -record(bytecode_fn, {template, env, home_object, fields_init, unit, birth}).
 %% also what a call is given of any function of the interpreter's
 -record(s_closure, {template, env, home_object, unit}).
--record(suspended_frame, {template, pc, locals, stack, try_stack, eval_env, parked, call_args,
+-record(suspended_frame, {template, pc, locals, stack, try_stack, parked, call_args,
                           unit}).
 -record(frame_info, {name, unit_id, line}).
 
@@ -301,6 +301,9 @@
             _ -> ?PUSHING(S, begin X = element(I, L), Body end)
         end).
 
+%% the locals with V as the Ith of the group at G, see arc/compiler/grouped_locals
+-define(WITH_GROUPED(G, I, V), setelement(G, L, setelement(I, element(G, L), V))).
+
 %% what a builder checks of what it hands to its closures needs no check in them:
 %% an N to call, a local operand, a call site
 -define(IS_OP(N), is_function(N, 18)).
@@ -308,40 +311,6 @@
 -define(IS_SITE(Site),
         tuple_size(Site) =:= 4, is_integer(element(4, Site)), element(4, Site) >= 0,
         element(4, Site) =< ?KEEP_NOTHING + ?KEEP_ALL_REGS).
-
-%% a literal position in a tuple of known size is a copy, not a bif call
--define(AT1(Tuple, V), 1 -> setelement(1, Tuple, V)).
--define(AT2(Tuple, V), ?AT1(Tuple, V); 2 -> setelement(2, Tuple, V)).
--define(AT3(Tuple, V), ?AT2(Tuple, V); 3 -> setelement(3, Tuple, V)).
--define(AT4(Tuple, V), ?AT3(Tuple, V); 4 -> setelement(4, Tuple, V)).
--define(AT5(Tuple, V), ?AT4(Tuple, V); 5 -> setelement(5, Tuple, V)).
--define(AT6(Tuple, V), ?AT5(Tuple, V); 6 -> setelement(6, Tuple, V)).
--define(AT7(Tuple, V), ?AT6(Tuple, V); 7 -> setelement(7, Tuple, V)).
--define(AT8(Tuple, V), ?AT7(Tuple, V); 8 -> setelement(8, Tuple, V)).
--define(AT9(Tuple, V), ?AT8(Tuple, V); 9 -> setelement(9, Tuple, V)).
--define(AT10(Tuple, V), ?AT9(Tuple, V); 10 -> setelement(10, Tuple, V)).
--define(AT11(Tuple, V), ?AT10(Tuple, V); 11 -> setelement(11, Tuple, V)).
--define(AT12(Tuple, V), ?AT11(Tuple, V); 12 -> setelement(12, Tuple, V)).
--define(AT13(Tuple, V), ?AT12(Tuple, V); 13 -> setelement(13, Tuple, V)).
--define(AT14(Tuple, V), ?AT13(Tuple, V); 14 -> setelement(14, Tuple, V)).
--define(AT15(Tuple, V), ?AT14(Tuple, V); 15 -> setelement(15, Tuple, V)).
--define(AT16(Tuple, V), ?AT15(Tuple, V); 16 -> setelement(16, Tuple, V)).
--define(OF1, _).
--define(OF2, ?OF1, _).
--define(OF3, ?OF2, _).
--define(OF4, ?OF3, _).
--define(OF5, ?OF4, _).
--define(OF6, ?OF5, _).
--define(OF7, ?OF6, _).
--define(OF8, ?OF7, _).
--define(OF9, ?OF8, _).
--define(OF10, ?OF9, _).
--define(OF11, ?OF10, _).
--define(OF12, ?OF11, _).
--define(OF13, ?OF12, _).
--define(OF14, ?OF13, _).
--define(OF15, ?OF14, _).
--define(OF16, ?OF15, _).
 
 -define(META(A), ((A#agent.store)#store.meta)).
 -define(CELLS(A), A#agent.cells).
@@ -375,7 +344,7 @@
 %% the Entry of a function that reads its arguments puts them there
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,
-               depth = Depth, try_stack = [], call_args = [], eval_env = ?NONE}).
+               depth = Depth, try_stack = [], call_args = []}).
 -define(SAVED_PLAIN(Expects, Next, Pc1),
         #saved_thread{caller = F, pc = Pc1, stack = St, locals = L,
                       expects = Expects, next = Next, code = C}).
@@ -410,8 +379,7 @@
 %% Method, or _ where nothing else can be there. Classes can't be called
 -define(CALL_METHOD(Fn, IsAt, Place, Id, Fast, Slow),
         (case element(Place, ?CALLEES(A)) of
-             {Id, Fn, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table}
-               when IsAt, Takes =/= constructor ->
+             {Id, Fn, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
                      #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                        when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,

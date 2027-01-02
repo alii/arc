@@ -10,11 +10,11 @@ import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type CompiledCode, type DirectEntry, type Handle, type JsVal,
-  type NativeToken, type ObjKind, type Property, type Realm, Agent, ArrayObj,
-  BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn, DataProperty,
-  Dense, JInt, JPosInf, KHandle, KNull, KNum, KStr, KTdz, KUndef, NativeFn,
-  NoElements, ProxyObj, SClosure, SObject, classify, mk_int, mk_number,
+  type Agent, type BuiltinPair, type CompiledCode, type DirectEntry, type Handle,
+  type JsVal, type NativeToken, type ObjKind, type Property, type Realm, Agent,
+  ArrayObj, BirthPending, BirthSettled, BoundFn, BytecodeFn, CompiledFn,
+  DataProperty, Dense, JInt, JPosInf, KHandle, KNull, KNum, KStr, KTdz, KUndef,
+  NativeFn, NoElements, ProxyObj, SClosure, SObject, classify, mk_int, mk_number,
   mk_object, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -264,6 +264,12 @@ pub fn call(
           st.store.ops.call_bytecode(st, h, closure, this, args)
         SObject(kind: NativeFn(token:, ..), ..) ->
           call_native(st, token, this, args)
+        SObject(kind: CompiledFn(code:, home_object:, flags:, ..), ..)
+          if !flags.is_class_constructor
+        -> {
+          let #(this, st) = callee_this(st, flags, this)
+          call_compiled(st, h, code, home_object, this, args)
+        }
         cell -> rethrown(call_cell(st, callee, h, cell, this, args))
       }
     _ -> rethrown(bracketed(st, fn(st) { not_a_function(st, callee) }))
@@ -277,18 +283,21 @@ pub fn prepare_call(st: Agent, callee: JsVal, this: JsVal) -> Callback {
   fn(st, args) { call(st, callee, this, args) }
 }
 
+/// the same for a loop that counts as one call itself
+pub fn prepare_element_call(st: Agent, callee: JsVal, this: JsVal) -> Callback {
+  use <- option.lazy_unwrap(try_prepare_element_call(st, callee, this))
+  fn(st, args) { call(st, callee, this, args) }
+}
+
+@external(erlang, "arc_rt_call_ffi", "call_compiled")
 fn call_compiled(
   st: Agent,
   h: Handle,
   code: CompiledCode,
   home_object: Option(Handle),
-  flags: FnFlags,
   this: JsVal,
   args: List(JsVal),
-) -> #(JsVal, Agent) {
-  use st <- rethrown_bracket(st)
-  try_call_compiled(st, h, code, home_object, flags, this, args)
-}
+) -> #(JsVal, Agent)
 
 @external(erlang, "arc_rt_call_ffi", "call_native")
 fn call_native(
@@ -297,13 +306,6 @@ fn call_native(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent)
-
-fn rethrown_bracket(
-  st: Agent,
-  body: fn(Agent) -> #(Completion(JsVal), Agent),
-) -> #(JsVal, Agent) {
-  rethrown(bracketed(st, body))
-}
 
 /// gets a function ready for many calls, and says what it can tell about them
 pub fn settle(st: Agent, callee: JsVal) -> #(CallView, Agent) {
@@ -376,8 +378,10 @@ fn try_prepare(
             False -> prepare_compiled_call(st, callee, kind, this)
           }
           use <- option.lazy_or(uncounted)
+          use <- bool.guard(flags.is_class_constructor, Some(generic))
           Some(fn(st, args) {
-            call_compiled(st, h, code, home_object, flags, this, args)
+            let #(this, st) = callee_this(st, flags, this)
+            call_compiled(st, h, code, home_object, this, args)
           })
         }
         SObject(kind: BoundFn(..), ..) -> Some(generic)
@@ -542,8 +546,9 @@ fn base_return_override(
   }
 }
 
-// emit rewrites undefined returns to this_local
-fn derived_return_override(st: Agent, result: JsVal) -> #(Handle, Agent) {
+/// emit rewrites undefined returns to this_local. Called by name from
+/// arc_rt_construct_ffi too
+pub fn derived_return_override(st: Agent, result: JsVal) -> #(Handle, Agent) {
   case classify(result) {
     KHandle(h) -> #(h, st)
     KTdz ->
@@ -580,6 +585,26 @@ pub fn get_prototype_from_constructor(
         }
       }
     _ -> #(intrinsic(st.realm), st)
+  }
+}
+
+/// the same for a built-in class with a prototype property that nobody can change, as
+/// the cells of its instances have it
+pub fn instance_proto(
+  st: Agent,
+  new_target: JsVal,
+  class: fn(Realm) -> BuiltinPair,
+) -> #(Option(Handle), Agent) {
+  let own = class(st.realm)
+  case new_target == mk_object(own.constructor) {
+    True -> #(own.as_proto, st)
+    False -> {
+      let #(proto, st) =
+        get_prototype_from_constructor(st, new_target, fn(realm) {
+          class(realm).prototype
+        })
+      #(Some(proto), st)
+    }
   }
 }
 
@@ -890,7 +915,7 @@ pub fn new_closure(
         True -> realm.async_gen.prototype
         False -> realm.generator.prototype
       }
-      let #(own_proto, st) = rt_obj.new_object(st, Some(gen_proto))
+      let #(own_proto, st) = rt_obj.new_receiver(st, gen_proto)
       let #(_, st) =
         rt_obj.define_own_data(
           st,

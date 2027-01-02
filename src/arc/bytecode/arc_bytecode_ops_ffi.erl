@@ -29,19 +29,20 @@
         create_rest_array, post_inc_local, typeof_global, put_local_check_init,
         call_method_spread, delete_field, gosub, post_dec_local, call_spread,
         call_constructor_spread, dec_local, create_arguments, call_constructor, object_rest_copy,
-        put_boxed_check_init, get_env_boxed_once, get_boxed_once).
+        put_boxed_check_init, get_env_boxed_once, get_boxed_once, array_of_constants).
 -define(OPS_2,
         get_local_field, get_local_field_keep, bin_op_const, get_field_call1,
         get_local_field_call, make_lazy_closure, new_object_shaped, bin_op_local,
         get_elem_locals, push_try, bin_op_put, spread, unpack_array, get_elem_post_inc,
-        apply_arguments, iterate_view, new_object_with, inc_local_jump).
+        apply_arguments, iterate_view, new_object_with, inc_local_jump, get_grouped, put_grouped,
+        box_grouped, get_grouped_boxed, put_grouped_boxed).
 -define(OPS_MORE,
         {cmp_const_jump, 4}, {jump_if_local, 3}, {cmp_local_const_jump, 5},
         {bin_op_local_const, 3}, {bin_op_local_field, 3}, {cmp_jump, 3},
         {put_local_const_field, 3}, {put_local_local_field, 3}, {cmp_local_local_jump, 5},
         {bin_op_const_put, 3}, {bin_op_local_local, 3}, {bin_op_local_put, 3},
         {inc_local_cmp_local_jump, 6}, {inc_local_cmp_const_jump, 6},
-        {bin_op_local_local_put, 4}, {define_accessor, 3}).
+        {bin_op_local_local_put, 4}, {define_accessor, 3}, {define_local_const_field, 3}).
 -define(NO_OPERAND, 0).
 -define(ONE_OPERAND, 64).
 -define(TWO_OPERANDS, 128).
@@ -130,13 +131,15 @@ number(delete_field) -> 104; number(gosub) -> 105; number(post_dec_local) -> 106
 number(call_spread) -> 107; number(call_constructor_spread) -> 108; number(dec_local) -> 109;
 number(create_arguments) -> 110; number(call_constructor) -> 111; number(object_rest_copy) -> 112;
 number(put_boxed_check_init) -> 113; number(get_env_boxed_once) -> 114;
-number(get_boxed_once) -> 115; number(get_local_field) -> 128;
+number(get_boxed_once) -> 115; number(array_of_constants) -> 116; number(get_local_field) -> 128;
 number(get_local_field_keep) -> 129; number(bin_op_const) -> 130; number(get_field_call1) -> 131;
 number(get_local_field_call) -> 132; number(make_lazy_closure) -> 133;
 number(new_object_shaped) -> 134; number(bin_op_local) -> 135; number(get_elem_locals) -> 136;
 number(push_try) -> 137; number(bin_op_put) -> 138; number(spread) -> 139;
 number(unpack_array) -> 140; number(get_elem_post_inc) -> 141; number(apply_arguments) -> 142;
 number(iterate_view) -> 143; number(new_object_with) -> 144; number(inc_local_jump) -> 145;
+number(get_grouped) -> 146; number(put_grouped) -> 147; number(box_grouped) -> 148;
+number(get_grouped_boxed) -> 149; number(put_grouped_boxed) -> 150;
 number(cmp_const_jump) -> 192; number(jump_if_local) -> 193; number(cmp_local_const_jump) -> 194;
 number(bin_op_local_const) -> 195; number(bin_op_local_field) -> 196; number(cmp_jump) -> 197;
 number(put_local_const_field) -> 198; number(put_local_local_field) -> 199;
@@ -144,6 +147,7 @@ number(cmp_local_local_jump) -> 200; number(bin_op_const_put) -> 201;
 number(bin_op_local_local) -> 202; number(bin_op_local_put) -> 203;
 number(inc_local_cmp_local_jump) -> 204; number(inc_local_cmp_const_jump) -> 205;
 number(bin_op_local_local_put) -> 206; number(define_accessor) -> 207;
+number(define_local_const_field) -> 208;
 number(_) -> ?ANY_OP.
 
 %% those of Op that come after the Kth element
@@ -201,7 +205,8 @@ to_list([<<Wide, Count:24, _/binary>> = Bytes | Literals]) ->
 
 to_tuple(Ops) -> list_to_tuple(to_list(Ops)).
 
-%% the op at Pc, counted from 1
+%% the op at Pc, counted from 1. While a function's code is built they are in a tuple
+at(Pc, Ops) when is_tuple(Ops) -> element(Pc, Ops);
 at(1, compile_self) -> compile_self;
 at(2, compile_self) -> return;
 at(Pc, [<<Wide, Count:24, _/binary>> = Bytes | Literals]) when Pc > 0, Pc =< Count ->

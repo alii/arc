@@ -3,10 +3,11 @@
 -export([plain_iter_record/2, array_iter_start/2, is_started/1, array_iter_next/2,
          is_array_iter/1, array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
-         stack_record/1, iter_step/2, plain_result/2, for_of_next/2, unpack_array/3,
+         stack_record/1, iter_step/2, iter_step_with/6, plain_result/2, for_of_next/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
+-include("arc_rt_arena.hrl").
 
 
 plain_iter_record(St, {?ITERATORRECORD_TAG, Iter, Next} = R) ->
@@ -89,6 +90,7 @@ iter_step_ids(St, Cells, IterId, NextId) ->
         _ -> iter_miss
     end.
 
+%% the same for the iterator IterId, whose cell is IterCell and next the builtin Token
 iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, _}, _, _, IterId, _) ->
     {resume_generator, IterId};
 iter_step_with(?TOKEN_ARRAY_ITER_NEXT, {?ARRAYITERATOR_TAG, _, Index, _}, St, _, _, _)
@@ -186,6 +188,21 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
     end;
 iter_step_with(?TOKEN_MATCHES_NEXT, {?REGEXPSTRINGITERATOR_TAG, _, _}, St, _, IterId, IterCell) ->
     arc_rt_regexp_ffi:next_match(St, IterId, IterCell);
+iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, _, Offset}, St, _, _, _)
+  when Offset < 0 ->
+    {advanced, true, undefined, St};
+iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, Text, Offset},
+               St, Cells, IterId, IterCell) ->
+    {Done, V, Next} = case arc_rt_utf8_ffi:char_at_offset(Text, Offset) of
+        {?SOME, {Char, After}} -> {false, arc_rt_js_string_ffi:from_text(Char), After};
+        ?NONE -> {true, undefined, -1}
+    end,
+    Moved = setelement(?SOBJECT_KIND, IterCell, {?STRINGITERATOR_TAG, Text, Next}),
+    {advanced, Done, V,
+     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(IterId, Moved, Cells))};
+iter_step_with({?ITERATORN_TAG, iterator_helper_next}, {?ITERATORHELPEROBJ_TAG, _, _},
+               _, _, IterId, _) ->
+    {step_helper, IterId};
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
 plain_result(St, Result) when ?IS_HANDLE(Result) ->
@@ -234,7 +251,7 @@ is_array_iter(_) -> false.
 
 %% holes and index props go the long way
 array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
-    case arc_rt_arena_ffi:get(T, element(?AGENT_CELLS, St)) of
+    case arena_get(T, element(?AGENT_CELLS, St)) of
         {?SARGUMENTS_TAG, Items, _, _} when View =:= ?VIEW_VALUES ->
             case I < ?ITEM_COUNT(Items) of
                 true ->
@@ -316,32 +333,78 @@ typed_step(St, Array, R, I) ->
         miss -> iter_miss
     end.
 
-for_of_next(St, {?ARC_ITER, _, _, _, _} = R) ->
-    case array_iter_next(St, R) of
-        {iter_step, Done, V, R2} -> {{Done, V, R2}, St};
-        {iter_pair, K, V, R2} ->
-            {Pair, St2} = 'arc@rt@obj':new_array(St, [K, V]),
-            {{false, Pair, R2}, St2};
-        iter_miss -> 'arc@rt@lang':array_iter_next_general(St, R)
+for_of_next(St, {?ARC_ITER, T, I, _, ?VIEW_VALUES} = R) when ?IS_HANDLE(T) ->
+    case arena_get(T, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, Items, _} ->
+            case arc_tree_array_ffi:get_or_hole(I, Items) of
+                ?ELEMS_HOLE -> for_of_further(St, R);
+                V -> {{false, V, setelement(3, R, I + 1)}, St}
+            end;
+        _ -> for_of_further(St, R)
     end;
+for_of_next(St, {?ARC_ITER, _, _, _, _} = R) -> for_of_further(St, R);
 for_of_next(St, undefined) -> {{true, undefined, undefined}, St};
 for_of_next(St, R) ->
     case iter_step(St, R) of
         {advanced, false, V, St1} -> {{false, V, R}, St1};
         {advanced, true, V, St1} -> {{true, V, undefined}, St1};
         {pair_advanced, K, V, St1} ->
-            {Pair, St2} = 'arc@rt@obj':new_array(St1, [K, V]),
+            {Pair, St2} = arc_rt_store_ffi:new_array(St1, [K, V]),
             {{false, Pair, R}, St2};
+        %% nothing else has such a record, so a throw has nobody to tell
+        {resume_generator, Generator} when element(1, R) =:= ?ITERATORRECORD_TAG ->
+            case arc_rt_generators_ffi:step(St, Generator, undefined) of
+                {{yields, V}, St2} -> {{false, V, R}, St2};
+                {{ends, _}, St2} -> {{true, undefined, undefined}, St2};
+                {{hands_on, Result}, St2} ->
+                    case 'arc@rt@builtins@iter_protocol':value_in(St2, Result) of
+                        {{?SOME, V}, St3} -> {{false, V, R}, St3};
+                        {?NONE, St3} -> {{true, undefined, undefined}, St3}
+                    end
+            end;
         {resume_generator, Generator} ->
             case 'arc@rt@lang':generator_step(St, R, Generator) of
                 {{?SOME, V}, St2} -> {{false, V, R}, St2};
                 {?NONE, St2} -> {{true, undefined, undefined}, St2}
             end;
+        {step_helper, Helper} ->
+            case arc_rt_helper_steps_ffi:step(St, Helper) of
+                {{?SOME, V}, St2} -> {{false, V, R}, St2};
+                {?NONE, St2} -> {{true, undefined, undefined}, St2}
+            end;
         iter_miss ->
-            case 'arc@rt@lang':iter_next(St, R) of
-                {{true, V}, St2} -> {{true, V, undefined}, St2};
-                {{false, V}, St2} -> {{false, V, R}, St2}
+            case compiled_step(St, R) of
+                {{?SOME, V}, St2} -> {{false, V, R}, St2};
+                {?NONE, St2} -> {{true, undefined, undefined}, St2};
+                miss ->
+                    case 'arc@rt@lang':iter_next(St, R) of
+                        {{true, V}, St2} -> {{true, V, undefined}, St2};
+                        {{false, V}, St2} -> {{false, V, R}, St2}
+                    end
             end
+    end.
+
+%% of an iterator whose next was compiled ahead of time
+compiled_step(St, {?ITERATORRECORD_TAG, Iter, Next}) when ?IS_HANDLE(Next) ->
+    case arena_get(Next, element(?AGENT_CELLS, St)) of
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?COMPILEDFN_TAG ->
+            {Result, St1} = arc_rt_call_ic_ffi:getter(St, Next, Iter),
+            case plain_result(St1, Result) of
+                {plain_value, V} -> {{?SOME, V}, St1};
+                plain_done -> {?NONE, St1};
+                result_miss -> 'arc@rt@builtins@iter_protocol':value_in(St1, Result)
+            end;
+        _ -> miss
+    end;
+compiled_step(_, _) -> miss.
+
+for_of_further(St, R) ->
+    case array_iter_next(St, R) of
+        {iter_step, Done, V, R2} -> {{Done, V, R2}, St};
+        {iter_pair, K, V, R2} ->
+            {Pair, St2} = arc_rt_store_ffi:new_array(St, [K, V]),
+            {{false, Pair, R2}, St2};
+        iter_miss -> 'arc@rt@lang':array_iter_next_general(St, R)
     end.
 
 %% the intrinsic prototype a materialised iterator for this record would get
@@ -397,7 +460,7 @@ unpacked(Values, St, Proto) ->
 %% the same of the array [Key, V], which then needs no making
 unpack_pair(St, Key, V, N, Tail) ->
     Array = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
-    case arc_rt_iteration_ffi:of_array(St, {?SOME, element(?BUILTINPAIR_PROTOTYPE, Array)}) of
+    case arc_rt_iteration_ffi:of_array(St, element(?BUILTINPAIR_AS_PROTO, Array)) of
         false -> miss;
         Lesson ->
             {case N of

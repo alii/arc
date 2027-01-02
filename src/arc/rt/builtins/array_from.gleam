@@ -192,28 +192,60 @@ fn from_walk(
   }
 }
 
+/// goes on for what calls the function itself up to `idx`, whose results are `held`
+pub fn from_walk_on(
+  st: Agent,
+  walk: iter_protocol.Walk,
+  idx: Int,
+  call: elements.Callback,
+  held: List(JsVal),
+) -> #(JsVal, Agent) {
+  let #(held, len, st) =
+    elements.from_walk(st, walk, at: idx, with: call, onto: held)
+  from_finish(st, FreshArray, held, len)
+}
+
+/// the same for an object that has a length and no iterator
+pub fn from_like_on(
+  st: Agent,
+  items: JsVal,
+  idx: Int,
+  length: Int,
+  call: elements.Callback,
+  held: List(JsVal),
+) -> #(JsVal, Agent) {
+  let watch = rt_gc.watch(st)
+  from_array_like(
+    st,
+    items,
+    idx,
+    length,
+    Through(call),
+    FreshArray,
+    held,
+    watch,
+  )
+}
+
 fn from_steps(
   st: Agent,
   walk: iter_protocol.Walk,
   mapping: Mapping,
   target: FromTarget,
 ) -> #(JsVal, Agent) {
-  let #(walk, steps, held, st) = case target, mapping {
-    FreshArray, Through(call:) -> elements.from_array(st, walk, call, [])
-    _, _ -> #(walk, 0, [], st)
-  }
-  let watch = rt_gc.watch(st)
-  let #(#(held, len), st) = {
-    use st, held, item, k <- iter_protocol.walk_on_through(
-      st,
-      walk,
-      adds: 1,
-      held:,
-      steps:,
-      watch:,
-    )
-    let #(v, st) = mapped(st, mapping, item, k)
-    from_put(st, target, held, k, v)
+  let #(held, len, st) = case target, mapping, iter_protocol.record_of(walk) {
+    FreshArray, Through(call:), None -> {
+      let #(walk, idx, held, st) = elements.from_array(st, walk, call, [])
+      elements.from_walk(st, walk, at: idx, with: call, onto: held)
+    }
+    _, _, _ -> {
+      let #(#(held, len), st) = {
+        use st, held, item, k <- iter_protocol.walk_through(st, walk, adds: 1)
+        let #(v, st) = mapped(st, mapping, item, k)
+        from_put(st, target, held, k, v)
+      }
+      #(held, len, st)
+    }
   }
   from_finish(st, target, held, len)
 }

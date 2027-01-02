@@ -194,12 +194,14 @@ effect(Op) ->
         {put_local, _} -> {1, 0};
         {put_boxed, _} -> {1, 0};
         {put_env_boxed, _} -> {1, 0};
+        {put_grouped_boxed, _, _} -> {1, 0};
         {put_global, _} -> {1, 0};
         {put_field, _} -> {2, 1};
         {put_field_pop, _} -> {2, 0};
         {define_field, _} -> {2, 1};
         {put_local_local_field, _, _, _} -> {0, 0};
         {put_local_const_field, _, _, _} -> {0, 0};
+        {define_local_const_field, _, _, _} -> {0, 0};
         {new_object_with, _, Count} -> {Count, 1};
         {bin_op_put, _, _} -> {2, 0};
         {bin_op_const_put, _, _, _} -> {1, 0};

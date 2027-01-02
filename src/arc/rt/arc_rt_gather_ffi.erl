@@ -11,7 +11,7 @@
 
 %% whether each of Values is a primitive or a promise that is_plain
 all_plain(St, Values) ->
-    Proto = {?SOME, element(2, element(?REALM_PROMISE, element(?AGENT_REALM, St)))},
+    Proto = element(?BUILTINPAIR_AS_PROTO, element(?REALM_PROMISE, element(?AGENT_REALM, St))),
     all_plain(St, element(?AGENT_CELLS, St), Proto, Values).
 
 all_plain(St, Cells, Proto, [V | Values]) when ?IS_HANDLE(V) ->

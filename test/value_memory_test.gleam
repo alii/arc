@@ -86,3 +86,30 @@ pub fn short_results_take_no_room_test() {
   let assert Ok(#(Returned(value), _)) = engine.eval(engine.new(), source)
   assert referenced_bytes(value) < 64
 }
+
+pub fn pieces_let_go_of_the_string_test() {
+  let bytes = fn(source) {
+    let assert Ok(#(Returned(value), _)) =
+      engine.eval(
+        engine.new(),
+        "var line = 'b'.repeat(100), text = [line, 'a'.repeat(9000), 'é'.repeat(100)].join('\\n');"
+          <> source,
+      )
+    referenced_bytes(value)
+  }
+  use source <- list.each([
+    "text.slice(0, 100)", "text.substring(100, 0)", "text.substr(-9201, 100)",
+    "text.slice(-50)", "text.slice(-9201, -9101)", "/b{100}/.exec(text)[0]",
+    "text.match(/b+/g)[0]", "text.split('\\n')[0]", "text.split(/\\n/)[0]",
+    "text.replace(/b+/, m => line = m), line",
+    "text.slice(0, 9000).split('\\n')[0]", "text.slice(0, 9000).slice(0, 100)",
+  ])
+  assert bytes(source) == 100
+  assert bytes(
+      "while (text.length > 300) text = text.slice(0, 50) + text.slice(150); text",
+    )
+    <= 1024
+  assert bytes("while (text.length > 300) text = text.slice(150); text") <= 1024
+  // one that takes much to copy is left in its place
+  assert bytes("text.slice(0, 2000)") > 9000
+}

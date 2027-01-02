@@ -4,6 +4,7 @@ import arc/internal/gregorian.{days_from_civil}
 import arc/internal/int_math.{floor_div, pow10}
 import arc/internal/temporal_calendar
 import arc/rt/builtins/common
+import arc/rt/builtins/date as b_date
 import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/intl_casing
 import arc/rt/builtins/intl_collate.{collator_compare, default_compare}
@@ -90,7 +91,7 @@ import arc/rt/types.{
   type Agent, type Handle, type IntlHostOverrideName, type IntlMethodName,
   type IntlNative, type JsNum, type JsVal, type LocaleGetterName,
   type LocaleMethodName, type TemporalProtos, BigIntObj, BigIntToLocaleString,
-  DateObj, DateToLocaleDateString, DateToLocaleString, DateToLocaleTimeString,
+  DateToLocaleDateString, DateToLocaleString, DateToLocaleTimeString,
   ForLocaleDate, ForLocaleDateTime, ForLocaleTime, ForService, IntlBoundGetter,
   IntlBoundMethod, IntlConstructor, IntlFormat, IntlFormatRange,
   IntlFormatRangeToParts, IntlFormatToParts, IntlGetCanonicalLocales,
@@ -752,7 +753,7 @@ fn alloc_array(st: Agent, values: List(JsVal)) -> #(JsVal, Agent) {
 }
 
 fn alloc_pojo(st: Agent, props: List(#(String, JsVal))) -> #(JsVal, Agent) {
-  let #(h, st) = common.alloc_plain_object(st, st.realm.object.prototype, props)
+  let #(h, st) = common.alloc_plain_object(st, props)
   #(mk_object(h), st)
 }
 
@@ -4195,14 +4196,7 @@ fn host_date_to_locale(
   let not_date = fn() {
     rt_val.throw_type_error(st, "this is not a Date object")
   }
-  let tv = case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: DateObj(ms: tv), ..) -> tv
-        _ -> not_date()
-      }
-    _ -> not_date()
-  }
+  let tv = b_date.held_time(st, this) |> option.lazy_unwrap(not_date)
   let use_ = case required {
     DateOnly -> ForLocaleDate
     TimeOnly -> ForLocaleTime

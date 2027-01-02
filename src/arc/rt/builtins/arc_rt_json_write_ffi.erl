@@ -20,9 +20,6 @@
         (?IS_HANDLE(V) orelse (is_tuple(V) andalso element(1, V) =:= js_bigint)
          orelse V =:= json_get orelse V =:= js_tdz)).
 
-%% as in limits.gleam
--define(MOST_BYTES, 268435456).
-
 %% json_write.gleam's Writer
 -record(writer, {replacer, gap, caller}).
 %% its State. Round goes up when code has run, since that can have changed anything.
@@ -262,16 +259,17 @@ object({?SARRAY_TAG, _, Proto} = Cell, Id, Cx, Line, Seen, Acc,
                     object(Cell, Id, Cx, Line, Seen, Acc, State1, Before, Name)
             end
     end;
-object({?SOBJECT_TAG, {?DATEOBJ_TAG, Ms}, {?SOME, Proto}, Props, ?ELEMS_NONE, _}, _, Cx, Line,
+object({?SOBJECT_TAG, {?DATEOBJ_TAG, Time}, {?SOME, Proto}, Props, ?ELEMS_NONE, _}, _, Cx, Line,
        Seen, Acc, State, Before, Name) when map_size(Props) =:= 0 ->
     case dates(Proto, State) of
         special -> special(Cx, Line, Seen, Acc, State, Before, Name);
         State1 ->
             Acc1 = ?OPENED(Acc, Before, Name, Line),
-            case Ms of
-                {j_int, T} ->
-                    {<<Acc1/binary, $", ('arc@rt@builtins@date':iso_text(T))/binary, $">>, State1};
-                _ -> {<<Acc1/binary, "null">>, State1}
+            case is_integer(Time) of
+                true ->
+                    Text = 'arc@rt@builtins@date':iso_text(Time),
+                    {<<Acc1/binary, $", Text/binary, $">>, State1};
+                false -> {<<Acc1/binary, "null">>, State1}
             end
     end;
 object({?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell, Id, Cx, Line, Seen, Acc,
@@ -564,7 +562,7 @@ ended(Line, Bracket) -> <<Line:(byte_size(Line))/binary, Bracket>>.
 members(Names, Values, Cx, Line, End, Seen, Acc, State, Before) ->
     members(Names, Values, Cx, Line, End, Seen, Acc, State, Before, none).
 
-members([_ | _], _, _, _, _, _, Acc, #state{st = St}, _, _) when byte_size(Acc) > ?MOST_BYTES ->
+members([_ | _], _, _, _, _, _, Acc, #state{st = St}, _, _) when byte_size(Acc) > ?MAX_STRING_BYTES ->
     ?GENERAL:throw_too_long(St);
 members([Name | Names], [V | Values], Cx, Line, End, Seen, Acc, State, Before, Watch) ->
     case V of
@@ -619,7 +617,7 @@ names_after(Name, Names, #writer{replacer = Replacer}) ->
     end.
 
 %% I is where the next item is
-items([_ | _], _, _, _, _, Acc, #state{st = St}, _, _, _) when byte_size(Acc) > ?MOST_BYTES ->
+items([_ | _], _, _, _, _, Acc, #state{st = St}, _, _, _) when byte_size(Acc) > ?MAX_STRING_BYTES ->
     ?GENERAL:throw_too_long(St);
 items([V | Items], Cx, Line, End, Seen, Acc, State, Before, I, Watch) when ?IS_INT(V) ->
     Acc1 = <<Acc/binary, Before, Line/binary, (integer_to_binary(V))/binary>>,

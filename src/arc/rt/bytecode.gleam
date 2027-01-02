@@ -11,15 +11,6 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option}
 
-pub type VarEnvKind {
-  GlobalVarEnv
-  FrameVarEnv
-}
-
-pub type EvalNameTable {
-  EvalNameTable(var_env: VarEnvKind, names: List(#(String, Int)))
-}
-
 pub type FnFlags {
   FnFlags(
     is_constructor: Bool,
@@ -59,7 +50,8 @@ pub type FuncTemplate {
     is_constructor: Bool,
     is_class_constructor: Bool,
     // only for functions containing direct eval
-    local_names: Option(EvalNameTable),
+    // some eval in it runs as a direct one, which finds its variables by name
+    has_direct_eval: Bool,
     lexical: LexicalSlots,
     code_kind: CodeKind,
     regs: Regs,
@@ -110,7 +102,7 @@ pub fn call_view(
     reaches_all
     || template.is_generator
     || template.is_async
-    || option.is_some(template.local_names)
+    || template.has_direct_eval
   case reaches_all {
     True -> CallView(..full_view, this:)
     False -> CallView(this:, arguments: template.arity)
@@ -136,9 +128,27 @@ pub fn env_for(template: FuncTemplate, values: List(JsVal)) -> EnvTuple {
 @external(erlang, "arc_rt_env_ffi", "nest")
 fn nest_env(values: List(JsVal), nested: Int) -> EnvTuple
 
+/// how many locals a group of them holds
+pub const group_size = 32
+
 /// the slots a child captures from `parent`, which it names as they were
 /// before the parent's frame was trimmed
 pub fn capture_slots(parent: FuncTemplate, slots: List(Int)) -> List(Int) {
+  case packed_ops.at(1, parent.bytecode) {
+    opcode.GroupLocals(from:, ..) -> {
+      // past the end of the frame, where captures find the grouped ones
+      let nested = int.max(parent.nested_captures - 1, 0)
+      use slot <- list.flat_map(slots)
+      case slot < from {
+        True -> trimmed_slots(parent, [slot])
+        False -> [slot - from + parent.local_count + nested]
+      }
+    }
+    _ -> trimmed_slots(parent, slots)
+  }
+}
+
+fn trimmed_slots(parent: FuncTemplate, slots: List(Int)) -> List(Int) {
   case parent.lexical {
     lexical.TrimmedLexicalSlots(..) -> {
       let flat =

@@ -4,44 +4,45 @@ import arc/bytecode/key.{type PropertyKey, Index, Symbol, named}
 import arc/bytecode/names
 import arc/bytecode/opcode.{
   type Op, ApplyArguments, ArrayFrom, ArrayFromItems, ArrayFromWithHoles,
-  AsyncLoopNext, AsyncLoopObject, AsyncLoopTake, AsyncYield, AsyncYieldStarNext,
-  AsyncYieldStarResume, Await, BinOp, BinOpConst, BinOpConstPut, BinOpLocal,
-  BinOpLocalConst, BinOpLocalField, BinOpLocalLocal, BinOpLocalLocalPut,
-  BinOpLocalPut, BinOpPut, BoxLocal, BoxLocals, Call, CallConstructor,
-  CallConstructorSpread, CallEval, CallMethod, CallMethodSpread, CallNew,
-  CallSpread, CmpConstJump, CmpJump, CmpLocalConstJump, CmpLocalLocalJump,
-  CompileSelf, CreateArguments, CreateRestArray, DecLocal, DeclareEvalVar,
-  DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar, DefineAccessor,
-  DefineAccessorComputed, DefineField, DefineFieldComputed, DefineMethod,
-  DefineMethodComputed, DefinePrivateAccessor, DefinePrivateField,
-  DefinePrivateMethod, DeleteElem, DeleteField, DeleteGlobalVar, Dup,
-  DynamicImport, DynamicImportDefer, DynamicImportSource, ForInNext, ForInStart,
-  GetAsyncIterator, GetBoxed, GetBoxedOnce, GetDisposer, GetElem, GetElemKeep,
-  GetElemLocals, GetElemPostInc, GetEnv, GetEnvBoxed, GetEnvBoxedOnce,
-  GetEvalVar, GetField, GetFieldCall, GetFieldCall1, GetFieldKeep, GetGlobal,
-  GetIterator, GetLocal, GetLocalField, GetLocalFieldCall, GetLocalFieldKeep,
-  GetPrivateFieldDyn, GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue,
-  GetSuperValueKeep, GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump,
+  ArrayOfConstants, AsyncLoopNext, AsyncLoopObject, AsyncLoopTake, AsyncYield,
+  AsyncYieldStarNext, AsyncYieldStarResume, Await, BinOp, BinOpConst,
+  BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField, BinOpLocalLocal,
+  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxGrouped, BoxLocal, BoxLocals,
+  Call, CallConstructor, CallConstructorSpread, CallEval, CallMethod,
+  CallMethodSpread, CallNew, CallSpread, CmpConstJump, CmpJump,
+  CmpLocalConstJump, CmpLocalLocalJump, CompileSelf, CreateArguments,
+  CreateRestArray, DecLocal, DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex,
+  DeclareGlobalVar, DefineAccessor, DefineAccessorComputed, DefineField,
+  DefineFieldComputed, DefineLocalConstField, DefineMethod, DefineMethodComputed,
+  DefinePrivateAccessor, DefinePrivateField, DefinePrivateMethod, DeleteElem,
+  DeleteField, DeleteGlobalVar, Dup, DynamicImport, DynamicImportDefer,
+  DynamicImportSource, ForInNext, ForInStart, GetAsyncIterator, GetBoxed,
+  GetBoxedOnce, GetDisposer, GetElem, GetElemKeep, GetElemLocals, GetElemPostInc,
+  GetEnv, GetEnvBoxed, GetEnvBoxedOnce, GetField, GetFieldCall, GetFieldCall1,
+  GetFieldKeep, GetGlobal, GetGrouped, GetGroupedBoxed, GetIterator, GetLocal,
+  GetLocalField, GetLocalFieldCall, GetLocalFieldKeep, GetPrivateFieldDyn,
+  GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue, GetSuperValueKeep,
+  GetTemplateObject, Gosub, GroupLocals, IncLocal, IncLocalCmpConstJump,
   IncLocalCmpLocalJump, IncLocalJump, InitGlobalLex, InitialYield, IterateView,
   IteratorCheckObject, IteratorClose, IteratorCloseThrow, IteratorNext,
   IteratorRecord, Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal,
   JumpIfNotNullish, JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue,
-  JumpIfTrueOrPop, JumpUndefinedIfNullish, KeepUnitText, LiftIterator,
+  JumpIfTrueOrPop, JumpUndefinedIfNullish, KeepSyntax, LiftIterator,
   LowerIterator, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
   NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
   ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
   PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit, PutElem,
   PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
-  PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
-  PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, RequireObjectCoercible,
-  Ret, Return, Rot3, Safepoint, SetProto, SetupDerivedClass, Spread,
-  SpreadArguments, SpreadEnd, SpreadPush, SpreadStart, StartAsyncLoop, Swap,
-  Throw, ThrowConstAssign, ThrowReferenceError, ToObject, ToPropertyKey,
-  ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray,
+  PutFieldPop, PutGlobal, PutGrouped, PutGroupedBoxed, PutLocal,
+  PutLocalCheckInit, PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn,
+  PutSuperValue, RequireObjectCoercible, Ret, Return, Rot3, Safepoint, SetProto,
+  SetupDerivedClass, Spread, SpreadArguments, SpreadEnd, SpreadPush, SpreadStart,
+  StartAsyncLoop, Swap, Throw, ThrowConstAssign, ThrowReferenceError, ToObject,
+  ToPropertyKey, ToStringVal, TypeOf, TypeofGlobal, UnaryOp, UnpackArray,
   WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef,
   WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
-import arc/internal/tuple_array
+import arc/internal/tuple_array.{type TupleArray}
 import arc/internal/unsafe
 import arc/interp/call
 import arc/interp/eval
@@ -325,15 +326,11 @@ fn delete_key(
 pub fn step(state: State, op: Op) -> Result(State, StepExit) {
   case op {
     CompileSelf -> lazy.first_call(state)
-    KeepUnitText(bytes, is_module) ->
+    KeepSyntax(packed) ->
       Ok(
         State(
           ..state,
-          agent: lazy.keep_unit_text(
-            state.agent,
-            state.frame.unit.id,
-            types.UnitText(bytes:, is_module:),
-          ),
+          agent: lazy.keep_syntax(state.agent, state.frame.unit.id, packed),
           pc: state.pc + 1,
         ),
       )
@@ -364,6 +361,10 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | PutLocal(..)
     | BoxLocal(..)
     | GetEnv(..)
+    | GroupLocals(..)
+    | GetGrouped(..)
+    | PutGrouped(..)
+    | BoxGrouped(..)
     | BinOpConst(..)
     | BinOpLocal(..)
     | BinOpLocalLocal(..)
@@ -403,6 +404,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | Gosub(..)
     | PopTry
     | ArrayFrom(..)
+    | ArrayOfConstants(..)
     | GetElemLocals(..)
     | Call(..)
     | CallMethod(..)
@@ -414,6 +416,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | GetLocalFieldCall(..)
     | PutLocalLocalField(..)
     | PutLocalConstField(..)
+    | DefineLocalConstField(..)
     | Return ->
       Error(VmFailed(InternalError("step", "threaded-only op"), state))
 
@@ -438,21 +441,28 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     BoxLocals(slots, uninit) -> {
-      let #(items, agent) =
-        box_slots(
-          tuple_array.to_list(state.locals),
-          1,
-          slots,
-          uninit,
-          state.agent,
-          [],
-        )
-      let locals = tuple_array.from_list(items)
+      let #(slots, grouped) =
+        list.split_while(slots, fn(slot) {
+          slot <= tuple_array.size(state.locals)
+        })
+      let #(locals, agent) = box_all(state.locals, slots, uninit, state.agent)
+      let #(locals, agent) = box_grouped(locals, grouped, uninit, agent)
       Ok(State(..state, agent:, locals:, pc: state.pc + 1))
     }
 
     GetBoxed(index) | GetBoxedOnce(index) ->
       get_boxed(state, tuple_array.element(index, state.locals))
+    GetGroupedBoxed(group, nth) ->
+      get_boxed(
+        state,
+        tuple_array.element(nth, kernel.nested_captures(group, state.locals)),
+      )
+    PutGroupedBoxed(group, nth) ->
+      put_boxed(
+        state,
+        tuple_array.element(nth, kernel.nested_captures(group, state.locals)),
+      )
+
     GetEnvBoxed(index) | GetEnvBoxedOnce(index) ->
       get_boxed(
         state,
@@ -589,58 +599,20 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       State(..state, pc: state.pc + 1)
     }
 
-    GetEvalVar(name) ->
-      case lookup_eval_env(state, name) {
-        Some(v) ->
-          Ok(State(..state, stack: [v, ..state.stack], pc: state.pc + 1))
-        None -> step(state, GetGlobal(key.named(name)))
-      }
+    DeclareEvalVar(name, slot) -> {
+      use #(object, state) <- eval_vars(state, slot)
+      let agent = rt_env.eval_var_declare(state.agent, object, name)
+      Ok(State(..state, agent:, pc: state.pc + 1))
+    }
 
-    TypeofEvalVar(name) ->
-      case lookup_eval_env(state, name) {
-        Some(v) -> {
-          let t = rt_val.type_of(state.agent, v)
-          Ok(
-            State(
-              ..state,
-              stack: [mk_string(t), ..state.stack],
-              pc: state.pc + 1,
-            ),
-          )
+    PutEvalVar(name, slot) ->
+      case state.stack {
+        [value, ..stack] -> {
+          use #(object, state) <- eval_vars(state, slot)
+          let agent = rt_env.eval_var_set(state.agent, object, name, value)
+          Ok(State(..state, agent:, stack:, pc: state.pc + 1))
         }
-        None -> step(state, TypeofGlobal(key.named(name)))
-      }
-
-    PutEvalVar(name) ->
-      case state.frame.eval_env, state.stack {
-        Some(env), [v, ..rest] ->
-          case rt_env.eval_env_has(state.agent, env, name) {
-            False -> step(state, PutGlobal(key.named(name)))
-            True ->
-              Ok(
-                State(
-                  ..state,
-                  agent: rt_env.eval_env_set(state.agent, env, name, v),
-                  stack: rest,
-                  pc: state.pc + 1,
-                ),
-              )
-          }
-        _, _ -> step(state, PutGlobal(key.named(name)))
-      }
-
-    // §19.2.1.3 no eval scope: global var, deletable
-    DeclareEvalVar(name) ->
-      case state.frame.eval_env {
-        None -> step(state, DeclareGlobalVar(name, deletable: True))
-        Some(env) ->
-          Ok(
-            State(
-              ..state,
-              agent: rt_env.eval_env_declare(state.agent, env, name),
-              pc: state.pc + 1,
-            ),
-          )
+        [] -> underflow(state, "PutEvalVar")
       }
 
     ToStringVal ->
@@ -1596,7 +1568,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     // direct eval only if the callee is the intrinsic %eval%
-    CallEval(arity, param_scope_names, with_names, private_names) ->
+    CallEval(arity, place) ->
       case pop_n(state.stack, arity) {
         Some(#(args, [callee, ..rest_stack])) ->
           case global_fns.is_intrinsic_eval(state.agent, callee) {
@@ -1606,9 +1578,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 eval.direct(
                   State(..state, stack: rest_stack),
                   args,
-                  param_scope_names,
-                  with_names,
-                  private_names,
+                  place,
                   run_eval_body,
                 )
               case res {
@@ -2078,6 +2048,49 @@ fn tdz_reference_error(state: State) -> Result(State, StepExit) {
   )
 }
 
+fn box_all(
+  locals: TupleArray(JsVal),
+  slots: List(Int),
+  uninit: Bool,
+  agent: Agent,
+) -> #(TupleArray(JsVal), Agent) {
+  use <- bool.guard(slots == [], #(locals, agent))
+  let #(items, agent) =
+    box_slots(tuple_array.to_list(locals), 1, slots, uninit, agent, [])
+  #(tuple_array.from_list(items), agent)
+}
+
+// a slot past the end of the frame is in one of its groups, of which the last
+// holds the first ones
+fn box_grouped(
+  locals: TupleArray(JsVal),
+  slots: List(Int),
+  uninit: Bool,
+  agent: Agent,
+) -> #(TupleArray(JsVal), Agent) {
+  let end = tuple_array.size(locals)
+  let group_of = fn(slot) { end - { slot - end - 1 } / bytecode.group_size }
+  case slots {
+    [] -> #(locals, agent)
+    [slot, ..] -> {
+      let position = group_of(slot)
+      let #(own, later) =
+        list.split_while(slots, fn(slot) { group_of(slot) == position })
+      let #(group, agent) =
+        kernel.nested_captures(position, locals)
+        |> box_all(
+          list.map(own, fn(slot) {
+            { slot - end - 1 } % bytecode.group_size + 1
+          }),
+          uninit,
+          agent,
+        )
+      kernel.set_nested(position, locals, group)
+      |> box_grouped(later, uninit, agent)
+    }
+  }
+}
+
 fn box_slots(
   items: List(JsVal),
   index: Int,
@@ -2110,8 +2123,25 @@ fn read_box(state: State, local: JsVal) -> Option(JsVal) {
   }
 }
 
-fn lookup_eval_env(state: State, name: String) -> Option(JsVal) {
-  option.then(state.frame.eval_env, rt_env.eval_env_lookup(state.agent, _, name))
+// what the sloppy direct evals of a function declare, which the box in the slot
+// has once there is something
+fn eval_vars(
+  state: State,
+  slot: Int,
+  then: fn(#(Handle, State)) -> Result(State, StepExit),
+) -> Result(State, StepExit) {
+  case handle_of(tuple_array.element(slot, state.locals)) {
+    Some(box) ->
+      case handle_of(rt_store.box_get(state.agent, box)) {
+        Some(object) -> then(#(object, state))
+        None -> {
+          let #(object, agent) = rt_env.new_eval_vars(state.agent)
+          let agent = rt_store.box_set(agent, box, mk_object(object))
+          then(#(object, State(..state, agent:)))
+        }
+      }
+    None -> panic as "a direct eval's caller has no box for its vars"
+  }
 }
 
 // §6.2.5.6 putvalue, static key
@@ -2123,25 +2153,6 @@ fn put_field_step(
   stack: List(JsVal),
 ) -> Result(State, StepExit) {
   case classify(receiver) {
-    KHandle(_) -> {
-      use #(ok, state) <- result.try(guarded4(
-        state,
-        rt_obj.set_prop,
-        receiver,
-        k,
-        value,
-      ))
-      case ok, state.frame.func.is_strict {
-        False, True ->
-          state.throw_type_error(
-            state,
-            "Cannot assign to read only property '"
-              <> key.to_text(k)
-              <> "' of object",
-          )
-        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
-    }
     KUndef | KNull ->
       state.throw_type_error(
         state,
@@ -2151,18 +2162,33 @@ fn put_field_step(
           <> key.to_text(k)
           <> "')",
       )
-    _ ->
-      case state.frame.func.is_strict {
-        True ->
-          state.throw_type_error(
-            state,
-            "Cannot create property '"
-              <> key.to_text(k)
-              <> "' on primitive value",
-          )
-        False -> Ok(State(..state, stack:, pc: state.pc + 1))
+    _ -> {
+      use #(ok, state) <- result.try(guarded4(
+        state,
+        rt_obj.set_prop,
+        receiver,
+        k,
+        value,
+      ))
+      case ok, state.frame.func.is_strict {
+        False, True -> refused_write(state, receiver, k)
+        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
       }
+    }
   }
+}
+
+fn refused_write(
+  state: State,
+  receiver: JsVal,
+  k: key.PropertyKey,
+) -> Result(State, StepExit) {
+  let name = key.to_text(k)
+  state.throw_type_error(state, case classify(receiver) {
+    KHandle(_) ->
+      "Cannot assign to read only property '" <> name <> "' of object"
+    _ -> "Cannot create property '" <> name <> "' on primitive value"
+  })
 }
 
 fn get_field(
@@ -2379,43 +2405,24 @@ fn put_elem_step(
   stack: List(JsVal),
 ) -> Result(State, StepExit) {
   case classify(receiver) {
-    KHandle(_) -> {
-      use #(pk, state) <- result.try(guarded2(state, rt_val.to_property_key, k))
-      let state =
-        State(
-          ..state,
-          agent: rt_obj.devolve_dictionary(state.agent, receiver, pk),
-        )
-      use #(ok, state) <- result.try(guarded4(
-        state,
-        rt_obj.set_prop,
-        receiver,
-        pk,
-        val,
-      ))
-      case ok, state.frame.func.is_strict {
-        False, True ->
-          state.throw_type_error(
-            state,
-            "Cannot assign to read only property of object",
-          )
-        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
-    }
     KUndef | KNull ->
       state.throw_type_error(
         state,
         "Cannot set properties of undefined or null",
       )
-    _ ->
-      case state.frame.func.is_strict {
-        True ->
-          state.throw_type_error(
-            state,
-            "Cannot create property on primitive value",
-          )
-        False -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
+    _ -> {
+      use #(pk, state) <- result.try(guarded2(state, rt_val.to_property_key, k))
+      put_field_step(
+        State(
+          ..state,
+          agent: rt_obj.devolve_dictionary(state.agent, receiver, pk),
+        ),
+        pk,
+        val,
+        receiver,
+        stack,
+      )
+    }
   }
 }
 
@@ -2701,20 +2708,25 @@ fn next_by_plan(
   plan: iteration.IterPlan,
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   case plan {
-    iteration.ResumeGenerator(generator) -> {
-      use #(value, state) <- result.map(guarded2(
-        state,
-        iter_protocol.generator_step_value,
-        generator,
-      ))
-      case value {
-        // what it returned is for yield* and whoever calls next
-        None -> #(#(True, mk_undefined()), state)
-        Some(value) -> #(#(False, value), state)
-      }
-    }
+    // what it returned is for yield* and whoever calls next
+    iteration.ResumeGenerator(generator) ->
+      next_by_step(state, iter_protocol.generator_step_value, generator)
+    iteration.StepHelper(helper_h) ->
+      next_by_step(state, iter_protocol.helper_step, helper_h)
     iteration.Advanced(..) | iteration.PairAdvanced(..) | iteration.IterMiss ->
       guarded2(state, rt_lang.iter_next, rec)
+  }
+}
+
+fn next_by_step(
+  state: State,
+  step: fn(Agent, Handle) -> #(Option(JsVal), Agent),
+  iter_h: Handle,
+) -> Result(#(#(Bool, JsVal), State), StepExit) {
+  use #(value, state) <- result.map(guarded2(state, step, iter_h))
+  case value {
+    None -> #(#(True, mk_undefined()), state)
+    Some(value) -> #(#(False, value), state)
   }
 }
 

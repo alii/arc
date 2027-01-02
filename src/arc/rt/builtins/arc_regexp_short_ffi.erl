@@ -547,6 +547,12 @@ groups(N, Groups, Caps) ->
 %% last first, or {stopped, Why, At, Left, Found} where pcre is to go on from. Why
 %% is far when nothing started within reach
 
+all(#short{anchored = true} = Short, Bin, Offset, Groups, Left) ->
+    case run(Short, Bin, Offset, false, Groups) of
+        no_match -> {done, []};
+        give_up -> {stopped, give_up, Offset, Left, []};
+        Match -> {done, [Match]}
+    end;
 all(Short, Bin, Offset, Groups, Left) -> from(Short, Bin, Offset, Groups, Left, ?REACH, []).
 
 %% Found is what there is already, or only_one for what run/5 gives
@@ -627,40 +633,45 @@ runs(<<>>, P, Start, _, _, Found, _, _, _, _) -> last({match, {Start, P - Start}
 runs(_, P, outside, _, Left, Found, _, _, _, _) -> stopped(give_up, P, Left, Found);
 runs(_, _, Start, _, Left, Found, _, _, _, _) -> stopped(give_up, Start, Left, Found).
 
+%% the bytes from P on, of which there are so many
+-define(LISTED(P, Bytes), ((P) * 1024 + (Bytes))).
+%% so few matches may be over before a full window is
+-define(FEW, 8).
 -define(RUN, Bin, Match, Groups, Ends, W0, W1, W2, Passes).
 
-%% the first argument lists the bytes from P on. Widened is the last place where
-%% a matcher got to see as much as it ever does, and Ends if a match can start at
-%% the end of the text
-walk([A, B, C, D | L], P, Reach, Fuel, Left, Found, Widened, ?RUN)
+%% the first argument lists the bytes from P on. Listed is where the list began, as
+%% ?LISTED says it, and Ends if a match can start at the end of the text
+walk([A, B, C, D | L], P, Reach, Fuel, Left, Found, Listed, ?RUN)
   when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
-    if Reach > 4 -> walk(L, P + 4, Reach - 4, Fuel, Left, Found, Widened, ?RUN);
+    if Reach > 4 -> walk(L, P + 4, Reach - 4, Fuel, Left, Found, Listed, ?RUN);
        true -> stopped(far, P + 4, Left, Found)
     end;
-walk([C | L], P, Reach, Fuel, Left, Found, Widened, ?RUN) when ?OUT(C) ->
-    walk(L, P + 1, Reach, Fuel, Left, Found, Widened, ?RUN);
-walk(more, P, Reach, Fuel, Left, Found, Widened, ?RUN) ->
+walk([C | L], P, Reach, Fuel, Left, Found, Listed, ?RUN) when ?OUT(C) ->
+    walk(L, P + 1, Reach, Fuel, Left, Found, Listed, ?RUN);
+walk(more, P, Reach, Fuel, Left, Found, _, ?RUN) ->
     <<_:P/binary, Rest/binary>> = Bin,
     case passed(Rest, P, Reach, W0, W1, W2, Passes) of
         {far, At} -> stopped(far, At, Left, Found);
         At ->
-            walk(window(Bin, At, ?GLANCE), At, Reach - (At - P), Fuel, Left, Found, Widened, ?RUN)
+            walk(window(Bin, At, ?GLANCE), At, Reach - (At - P), Fuel, Left, Found,
+                 ?LISTED(At, ?GLANCE), ?RUN)
     end;
 walk([], _, _, _, _, Found, _, _, _, _, false, _, _, _, _) -> done(Found);
-walk(L, P, Reach, Fuel, Left, Found, Widened, ?RUN) ->
+walk(L, P, Reach, Fuel, Left, Found, Listed, ?RUN) ->
     try Match(L, P, Bin, [], Fuel, []) of
         [End | Caps] ->
             Hit = matched(P, End, Groups, Caps),
             if Left =:= 1 -> last(Hit, Found);
                End > P ->
-                   walk(dropped(End - P, L), End, ?REACH, ?FUEL, Left - 1, [Hit | Found], Widened,
+                   walk(dropped(End - P, L), End, ?REACH, ?FUEL, Left - 1, [Hit | Found], Listed,
                         ?RUN);
-               true -> step(L, P, ?REACH, ?FUEL, Left - 1, [Hit | Found], Widened, ?RUN)
+               true -> step(L, P, ?REACH, ?FUEL, Left - 1, [Hit | Found], Listed, ?RUN)
             end;
-        Fuel1 -> step(L, P, Reach - 1, Fuel1, Left, Found, Widened, ?RUN)
+        Fuel1 -> step(L, P, Reach - 1, Fuel1, Left, Found, Listed, ?RUN)
     catch
-        throw:more when Widened =/= P ->
-            walk(window(Bin, P, ?WINDOW), P, Reach, Fuel, Left, Found, P, ?RUN);
+        throw:more when Listed =/= ?LISTED(P, ?WINDOW) ->
+            Bytes = if Left > ?FEW; Listed =:= ?LISTED(P, ?GLANCE) -> ?WINDOW; true -> ?GLANCE end,
+            walk(window(Bin, P, Bytes), P, Reach, Fuel, Left, Found, ?LISTED(P, Bytes), ?RUN);
         throw:_ -> stopped(give_up, P, Left, Found)
     end.
 
@@ -668,8 +679,8 @@ walk(L, P, Reach, Fuel, Left, Found, Widened, ?RUN) ->
 step([], _, _, _, _, Found, _, _, _, _, _, _, _, _, _) -> done(Found);
 step(_, P, Reach, _, Left, Found, _, _, _, _, _, _, _, _, _) when Reach =< 0 ->
     stopped(far, P, Left, Found);
-step([C | L], P, Reach, Fuel, Left, Found, Widened, ?RUN) when C < 128 ->
-    walk(L, P + 1, Reach, Fuel, Left, Found, Widened, ?RUN);
+step([C | L], P, Reach, Fuel, Left, Found, Listed, ?RUN) when C < 128 ->
+    walk(L, P + 1, Reach, Fuel, Left, Found, Listed, ?RUN);
 step(_, P, _, _, Left, Found, _, Bin, _, _, _, _, _, _, _) ->
     stopped(give_up, arc_bytes_ffi:next_char_boundary(Bin, P), Left, Found).
 

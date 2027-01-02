@@ -80,6 +80,15 @@ not_iterating(Callees, More) ->
         Known -> setelement(?CALLEES_ITERATION, Callees, element(1, Known) + More)
     end.
 
+%% without that if the realm that it is about has died
+still_iterating(Callees, Lives) ->
+    Known = element(?CALLEES_ITERATION, Callees),
+    case is_integer(Known)
+         orelse lists:all(Lives, [Next || {_, _, Next} <- tuple_to_list(Known)]) of
+        true -> Callees;
+        false -> not_iterating(Callees, 0)
+    end.
+
 %% what calling a function takes, for the places it was left at without
 fill(H, Facts, Callees) when ?IS_HANDLE(H), Facts =/= {} ->
     case element(3, element(1, Callees)) of
@@ -163,7 +172,7 @@ without(Soughts, Callees) ->
 %% only what is of cells still there, whose ids may go to others
 keep(Callees0, Cells) ->
     Lives = fun(H) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
-    Callees1 = setelement(?CALLEES_SPECIES, not_iterating(Callees0, 0), none),
+    Callees1 = setelement(?CALLEES_SPECIES, still_iterating(Callees0, Lives), none),
     Callees = case element(1, element(?CALLEES_PROMISES, Callees1)) of
         none -> Callees1;
         Promises ->

@@ -72,10 +72,13 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     let #(realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
     let regexp_statics =
       types.no_legacy_statics(types.handle_id(realm.regexp.constructor))
-    rt_gc.keep_all(Agent(..st, regexp_statics:))
+    rt_gc.keep_all(known_from_the_start(Agent(..st, regexp_statics:)))
   }
   seed_ops(rt_store.with_hooks(st, hooks))
 }
+
+@external(erlang, "arc_rt_iteration_ffi", "known_from_the_start")
+fn known_from_the_start(st: Agent) -> Agent
 
 // every agent starts out the same, so where the vm can share a term between
 // processes this makes it once. the hooks and ops are for the caller to fill in
@@ -108,6 +111,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
   let #(symbol, st) = b_symbol.init(st, object_proto, fn_proto)
   let #(bigint, st) = b_bigint.init(st, object_proto, fn_proto)
   let #(regexp, st) = b_regexp.init(st, object_proto, fn_proto)
+  let #(regexp_props, st) = b_regexp.instance_properties(st)
   let #(date, st) = b_date.init(st, object_proto, fn_proto)
   let #(promise, st) = b_promise.init(st, object_proto, fn_proto)
   let #(iters, st) = b_iterator.init(st, object_proto, fn_proto)
@@ -265,6 +269,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         promise_proto: Some(promise.prototype),
         map_proto: Some(map.prototype),
         set_proto: Some(set.prototype),
+        regexp_props:,
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
     )
@@ -539,8 +544,6 @@ pub fn plain_answer(
   args: List(JsVal),
 ) -> Option(JsVal) {
   case token, args {
-    StringN(types.StringPrototypeCharCodeAt), [idx] ->
-      b_string.plain_char_code_at(this, idx)
     WeakN(types.WeakMapGet), [key] -> weak.plain_map_get(st, this, key)
     WeakN(types.WeakMapHas), [key] -> weak.plain_map_has(st, this, key)
     MapN(types.MapGetSize), [] -> b_map.plain_size(st, this)
@@ -549,8 +552,11 @@ pub fn plain_answer(
       b_array.plain_includes(st, this, args)
     ArrayN(types.ArrayPrototypeIndexOf), _ ->
       b_array.plain_index_of(st, this, args)
-    TypedArrayN(types.TypedArrayGetLength), [] ->
-      typed_array.plain_length(st, this)
+    TypedArrayN(types.TypedArrayGetLength as getter), []
+    | TypedArrayN(types.TypedArrayGetByteLength as getter), []
+    | TypedArrayN(types.TypedArrayGetByteOffset as getter), []
+    | TypedArrayN(types.TypedArrayGetBuffer as getter), []
+    -> typed_array.plain_getter(st, getter, this)
     DateN(n), _ -> b_date.plain_answer(st, n, this)
     _, _ -> None
   }
@@ -698,10 +704,8 @@ pub fn dispatch_native_construct(
         [v, ..] -> rt_val.to_js_string(st, v)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.string.prototype
-        })
-      realm_ops.alloc_object(st, StringObj(s), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.string })
+      realm_ops.alloc_instance(st, StringObj(s), proto)
     }
     NumberN(NumberConstructor) -> {
       let #(v, st) =
@@ -711,10 +715,8 @@ pub fn dispatch_native_construct(
         _ -> JInt(0)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.number.prototype
-        })
-      realm_ops.alloc_object(st, NumberObj(n), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.number })
+      realm_ops.alloc_instance(st, NumberObj(n), proto)
     }
     BooleanN(BooleanConstructor) -> {
       let b = case args {
@@ -722,10 +724,8 @@ pub fn dispatch_native_construct(
         [v, ..] -> rt_val.to_boolean(v)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.boolean.prototype
-        })
-      realm_ops.alloc_object(st, BooleanObj(b), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.boolean })
+      realm_ops.alloc_instance(st, BooleanObj(b), proto)
     }
     SymbolN(SymbolConstructor) ->
       rt_val.throw_type_error(st, "Symbol is not a constructor")

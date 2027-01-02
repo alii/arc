@@ -143,41 +143,71 @@ pub fn dispatch(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let zone = st.store.meta.hooks.time_zone
-  let utc = utc_time_zone()
   case native {
     DateConstructor -> #(mk_string(text_in(zone, now_ms(st), local_text)), st)
     DateNow -> #(mk_int(now_ms(st)), st)
     DateParse -> date_parse(st, args, zone)
     DateUTC -> date_utc(st, args)
     DatePrototypeSetTime -> date_set_time(st, this, native, args)
-    DatePrototypeSetMilliseconds ->
-      set_fields(st, this, native, args, zone, from: 6)
-    DatePrototypeSetUTCMilliseconds ->
-      set_fields(st, this, native, args, utc, from: 6)
-    DatePrototypeSetSeconds -> set_fields(st, this, native, args, zone, from: 5)
-    DatePrototypeSetUTCSeconds ->
-      set_fields(st, this, native, args, utc, from: 5)
-    DatePrototypeSetMinutes -> set_fields(st, this, native, args, zone, from: 4)
-    DatePrototypeSetUTCMinutes ->
-      set_fields(st, this, native, args, utc, from: 4)
-    DatePrototypeSetHours -> set_fields(st, this, native, args, zone, from: 3)
-    DatePrototypeSetUTCHours -> set_fields(st, this, native, args, utc, from: 3)
-    DatePrototypeSetDate -> set_fields(st, this, native, args, zone, from: 2)
-    DatePrototypeSetUTCDate -> set_fields(st, this, native, args, utc, from: 2)
-    DatePrototypeSetMonth -> set_fields(st, this, native, args, zone, from: 1)
-    DatePrototypeSetUTCMonth -> set_fields(st, this, native, args, utc, from: 1)
-    DatePrototypeSetFullYear ->
-      set_fields(st, this, native, args, zone, from: 0)
-    DatePrototypeSetUTCFullYear ->
-      set_fields(st, this, native, args, utc, from: 0)
     DatePrototypeSetYear -> date_set_year(st, this, native, args, zone)
     DatePrototypeToJSON -> date_to_json(st, this)
     DatePrototypeSymbolToPrimitive -> date_to_primitive(st, this, args)
     _ ->
-      case plain_answer(st, native, this) {
-        Some(answer) -> #(answer, st)
-        None -> #(answer_of_invalid(st, native, this), st)
+      case setter(native), plain_answer(st, native, this) {
+        Some(setter), _ -> set_fields(st, this, native, args, setter)
+        None, Some(answer) -> #(answer, st)
+        None, None -> #(answer_of_invalid(st, native, this), st)
       }
+  }
+}
+
+// a setter's first field, counting from the year, and whether it goes by utc
+type Setter {
+  Setter(from: Int, utc: Bool)
+}
+
+fn setter(native: DateNative) -> Option(Setter) {
+  case native {
+    DatePrototypeSetFullYear -> Some(Setter(from: 0, utc: False))
+    DatePrototypeSetUTCFullYear -> Some(Setter(from: 0, utc: True))
+    DatePrototypeSetMonth -> Some(Setter(from: 1, utc: False))
+    DatePrototypeSetUTCMonth -> Some(Setter(from: 1, utc: True))
+    DatePrototypeSetDate -> Some(Setter(from: 2, utc: False))
+    DatePrototypeSetUTCDate -> Some(Setter(from: 2, utc: True))
+    DatePrototypeSetHours -> Some(Setter(from: 3, utc: False))
+    DatePrototypeSetUTCHours -> Some(Setter(from: 3, utc: True))
+    DatePrototypeSetMinutes -> Some(Setter(from: 4, utc: False))
+    DatePrototypeSetUTCMinutes -> Some(Setter(from: 4, utc: True))
+    DatePrototypeSetSeconds -> Some(Setter(from: 5, utc: False))
+    DatePrototypeSetUTCSeconds -> Some(Setter(from: 5, utc: True))
+    DatePrototypeSetMilliseconds -> Some(Setter(from: 6, utc: False))
+    DatePrototypeSetUTCMilliseconds -> Some(Setter(from: 6, utc: True))
+    _ -> None
+  }
+}
+
+fn zone_of(st: Agent, setter: Setter) -> TimeZone {
+  case setter.utc {
+    True -> utc_time_zone()
+    False -> st.store.meta.hooks.time_zone
+  }
+}
+
+/// the time a setter changes this one to, when its arguments are all whole numbers.
+/// called by name from arc_rt_date_set_ffi
+pub fn with_ints(
+  st: Agent,
+  native: DateNative,
+  t: Int,
+  args: List(Int),
+) -> Option(JsNum) {
+  case native, args {
+    DatePrototypeSetTime, [t, ..] -> Some(clip(t))
+    _, [_, ..] -> {
+      use setter <- option.map(setter(native))
+      with_fields(t, setter.from, args, zone_of(st, setter))
+    }
+    _, [] -> None
   }
 }
 
@@ -187,8 +217,8 @@ pub fn plain_answer(
   native: DateNative,
   this: JsVal,
 ) -> Option(JsVal) {
-  case this_time_value(st, this) {
-    Some(#(_, JInt(t))) ->
+  case held_time(st, this) {
+    Some(JInt(t)) ->
       read_by(native, t, st.store.meta.hooks.time_zone, utc_time_zone())
     _ -> None
   }
@@ -243,7 +273,7 @@ fn text(t: Int, zone: TimeZone, format: Format) -> Option(JsVal) {
 
 // what those methods give for an invalid date. throws if `this` is no date
 fn answer_of_invalid(st: Agent, native: DateNative, this: JsVal) -> JsVal {
-  let #(_, _) = time_value(st, this, native)
+  let _not_a_time = time_value(st, this, native)
   case native {
     DatePrototypeToISOString ->
       rt_val.throw_range_error(st, "Invalid time value")
@@ -467,11 +497,13 @@ fn with_clock(local: Int, from index: Int, set given: List(Int)) -> Int {
 // §21.4.1.27 maketime, where `left` is the ms since the field before the index
 fn clock(left: Int, index: Int, given: List(Int)) -> Int {
   case given {
-    [new, ..given] -> {
+    [hours, minutes, seconds, ms, ..] if index == 3 ->
+      { { hours * 60 + minutes } * 60 + seconds } * 1000 + ms
+    [new, ..given] if index < 7 -> {
       let unit = unit_ms(index)
       new * unit + clock(left % unit, index + 1, given)
     }
-    [] -> left
+    _ -> left
   }
 }
 
@@ -529,38 +561,30 @@ fn args_to_time_value(
   }
 }
 
-fn this_time_value(st: Agent, this: JsVal) -> Option(#(Handle, JsNum)) {
-  case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        types.SObject(kind: DateObj(ms:), ..) -> Some(#(h, ms))
-        _ -> None
-      }
-    _ -> None
-  }
+/// the time of `this` if it is a date
+@external(erlang, "arc_rt_date_set_ffi", "held")
+pub fn held_time(st: Agent, this: JsVal) -> Option(JsNum)
+
+fn time_value(st: Agent, this: JsVal, method: DateNative) -> JsNum {
+  use <- option.lazy_unwrap(held_time(st, this))
+  rt_val.throw_type_error(
+    st,
+    "Date.prototype."
+      <> method_name(method)
+      <> " called on incompatible receiver",
+  )
 }
 
-fn time_value(st: Agent, this: JsVal, method: DateNative) -> #(Handle, JsNum) {
-  case this_time_value(st, this) {
-    Some(found) -> found
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Date.prototype."
-          <> method_name(method)
-          <> " called on incompatible receiver",
-      )
-  }
-}
-
-fn set_time_value(st: Agent, h: Handle, tv: JsNum) -> #(JsVal, Agent) {
+fn set_time_value(st: Agent, date: JsVal, tv: JsNum) -> #(JsVal, Agent) {
+  let time = mk_number(tv)
+  let assert KHandle(h) = classify(date) as "date: not an object"
   let st = {
     use cell <- rt_store.cell_update(st, h)
     let assert types.SObject(kind: DateObj(_), ..) as obj = cell
       as "date: cell is not a Date object"
-    types.SObject(..obj, kind: DateObj(ms: tv))
+    types.SObject(..obj, kind: DateObj(time:))
   }
-  #(mk_number(tv), st)
+  #(time, st)
 }
 
 fn date_constructor(
@@ -574,11 +598,8 @@ fn date_constructor(
     [single] -> single_arg_time_value(st, single, zone)
     many -> args_to_time_value(st, many, zone)
   }
-  let #(proto, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-      r.date.prototype
-    })
-  realm_ops.alloc_object(st, DateObj(ms: tv), proto)
+  let #(proto, st) = rt_call.instance_proto(st, new_target, fn(r) { r.date })
+  realm_ops.alloc_instance(st, DateObj(time: mk_number(tv)), proto)
 }
 
 fn single_arg_time_value(
@@ -589,10 +610,10 @@ fn single_arg_time_value(
   case classify(arg) {
     KNum(n) -> #(time_clip(n), st)
     KStr(s) -> #(parse_text(s, zone), st)
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        types.SObject(kind: DateObj(ms:), ..) -> #(ms, st)
-        _ -> {
+    KHandle(_) ->
+      case held_time(st, arg) {
+        Some(time) -> #(time, st)
+        None -> {
           // a primitive now, so this won't come back here
           let #(prim, st) = rt_val.to_primitive(st, arg, HintDefault)
           single_arg_time_value(st, prim, zone)
@@ -640,9 +661,17 @@ fn date_set_time(
   method: DateNative,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  let #(h, _) = time_value(st, this, method)
+  let _time = time_value(st, this, method)
   let #(n, st) = rt_val.to_number(st, helpers.first_arg_or_undefined(args))
-  set_time_value(st, h, time_clip(n))
+  set_time_value(st, this, time_clip(n))
+}
+
+fn with_fields(t: Int, from: Int, given: List(Int), zone: TimeZone) -> JsNum {
+  let local = local_time(t, zone)
+  case from < 3 {
+    True -> with_date(local, from:, set: given, zone:)
+    False -> from_local_time(with_clock(local, from:, set: given), zone)
+  }
 }
 
 // sets the fields from an index on, as far as the day or the ms
@@ -651,30 +680,24 @@ fn set_fields(
   this: JsVal,
   method: DateNative,
   args: List(JsVal),
-  zone: TimeZone,
-  from index: Int,
+  setter: Setter,
 ) -> #(JsVal, Agent) {
-  let #(h, tv) = time_value(st, this, method)
-  let at_most = case index < 3 {
-    True -> 3 - index
-    False -> 7 - index
+  let tv = time_value(st, this, method)
+  let zone = zone_of(st, setter)
+  let Setter(from:, ..) = setter
+  let at_most = case from < 3 {
+    True -> 3 - from
+    False -> 7 - from
   }
   let #(given, st) = args_to_ints(st, args, at_most)
   case tv, given {
-    JInt(t), Some([_, ..] as given) -> {
-      let local = local_time(t, zone)
-      let tv = case index < 3 {
-        True -> with_date(local, from: index, set: given, zone:)
-        False ->
-          from_local_time(with_clock(local, from: index, set: given), zone)
-      }
-      set_time_value(st, h, tv)
-    }
-    JInt(_), _ -> set_time_value(st, h, JNan)
+    JInt(t), Some([_, ..] as given) ->
+      set_time_value(st, this, with_fields(t, from, given, zone))
+    JInt(_), _ -> set_time_value(st, this, JNan)
     // §21.4.4.21 step 5: only a year makes an invalid date valid
-    _, Some([_, ..] as given) if index == 0 ->
-      set_time_value(st, h, with_date(0, from: 0, set: given, zone:))
-    _, _ if index == 0 -> set_time_value(st, h, JNan)
+    _, Some([_, ..] as given) if from == 0 ->
+      set_time_value(st, this, with_date(0, from: 0, set: given, zone:))
+    _, _ if from == 0 -> set_time_value(st, this, JNan)
     _, _ -> #(mk_number(JNan), st)
   }
 }
@@ -686,7 +709,7 @@ fn date_set_year(
   args: List(JsVal),
   zone: TimeZone,
 ) -> #(JsVal, Agent) {
-  let #(h, tv) = time_value(st, this, method)
+  let tv = time_value(st, this, method)
   let #(n, st) = rt_val.to_number(st, helpers.first_arg_or_undefined(args))
   case finite_int(n) {
     Some(year) -> {
@@ -695,9 +718,9 @@ fn date_set_year(
         _ -> 0
       }
       let tv = with_date(local, from: 0, set: [full_year(year)], zone:)
-      set_time_value(st, h, tv)
+      set_time_value(st, this, tv)
     }
-    None -> set_time_value(st, h, JNan)
+    None -> set_time_value(st, this, JNan)
   }
 }
 
@@ -884,11 +907,11 @@ fn date_to_json(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn plain_time_value(st: Agent, h: Handle) -> Option(JsNum) {
   let date = st.realm.date.prototype
   case rt_store.cell_get(st, h) {
-    types.SObject(kind: DateObj(ms:), proto: Some(proto), props:, ..)
+    types.SObject(kind: DateObj(_), proto: Some(proto), props:, ..)
       if proto == date
     ->
       case prop_map.is_empty(props) && json_is_iso_text(st) {
-        True -> Some(ms)
+        True -> held_time(st, mk_object(h))
         False -> None
       }
     _ -> None

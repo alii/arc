@@ -267,6 +267,7 @@ pub fn iterator_step_value(
       #(Some(pair), st)
     }
     iteration.ResumeGenerator(generator) -> generator_step_value(st, generator)
+    iteration.StepHelper(helper_h) -> helper_step(st, helper_h)
     iteration.IterMiss -> {
       let native = intrinsic_next(st, rec)
       let step = {
@@ -305,6 +306,7 @@ pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper {
           _,
           generator,
         )
+        iteration.StepHelper(helper_h), _ -> helper_step(_, helper_h)
         _, Some(#(types.WrapForValidIteratorNext, iter_h)) ->
           case rt_store.cell_get(st, iter_h) {
             SObject(kind: types.WrapForValidIteratorObj(record:), ..) ->
@@ -316,7 +318,8 @@ pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper {
   }
 }
 
-fn value_in(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
+/// what is in a result of somebody's own. Called by name from arc_rt_lang_ffi
+pub fn value_in(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
   let #(#(done, v), st) = read_step(st, result)
   case done {
     True -> #(None, st)
@@ -439,7 +442,9 @@ pub fn unseen_step(
       let #(pair, st) = rt_obj.new_array(st, [key, value])
       Some(#(Some(pair), st))
     }
-    iteration.ResumeGenerator(..) | iteration.IterMiss -> None
+    iteration.ResumeGenerator(..)
+    | iteration.StepHelper(..)
+    | iteration.IterMiss -> None
   }
 }
 
@@ -560,6 +565,10 @@ pub fn iterator_step_done(st: Agent, rec: IteratorRecord) -> #(Bool, Agent) {
       }
     iteration.Advanced(done:, st:, ..) -> #(done, st)
     iteration.PairAdvanced(st:, ..) -> #(False, st)
+    iteration.StepHelper(helper_h) -> {
+      let #(step, st) = helper_step(st, helper_h)
+      #(option.is_none(step), st)
+    }
     iteration.IterMiss -> {
       use _result, done, st <- iterator_step_result(st, rec)
       #(done, st)
@@ -577,6 +586,8 @@ pub fn iterator_to_list(
     None ->
       case intrinsic_next(st, rec) {
         Some(#(next, iter_h)) -> {
+          let rest = iteration.values(st, rec.iterator)
+          use <- iteration.when_observable(rest, fn(st, rest) { #(rest, st) })
           use <- option.lazy_unwrap(rest_of_helper(st, next, iter_h))
           native_to_list(st, rec, next, iter_h, [], 0, rt_gc.watch(st))
         }
@@ -832,9 +843,9 @@ fn match_all_step(
   cell: Cell,
 ) -> Option(#(Option(JsVal), Agent))
 
-// by name, since the helpers are built on this
-@external(erlang, "arc@rt@builtins@iterator", "helper_step")
-fn helper_step(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent)
+/// what the iterator helper gives next. By name, since the helpers are built on this
+@external(erlang, "arc_rt_helper_steps_ffi", "step")
+pub fn helper_step(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent)
 
 @external(erlang, "arc@rt@builtins@iterator", "helper_rest")
 fn helper_rest(st: Agent, helper_h: Handle) -> Option(#(List(JsVal), Agent))

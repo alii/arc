@@ -1,9 +1,10 @@
 %% element kernels; exports may answer miss
 -module(arc_rt_elements_ffi).
 -export([plain_items/2, whole/3, own_element/3, each/5, map/6, flat_map/7, filter/6, reduce/7,
-         until/7, numbers/5, flat/4, from_array/4, keyed_array/3, from_like/6, has_none/3,
+         until/7, numbers/5, flat/4, from_array/4, from_walk/5, keyed_array/3, from_like/6, has_none/3,
          arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1,
-         chain_lacks_index/4, index_kind_is_plain/1, elem_has/2]).
+         chain_lacks_index/4, index_kind_is_plain/1, elem_has/2, after_gap/5, lacks_index/3, find/7,
+         flattened/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -171,6 +172,10 @@ reduce(St, Obj, Idx, End, Step, Call, Acc) ->
 %% ends at the first element for which the truth of what Call answers is Wanted
 until(St, Obj, Idx, End, Step, Call, Wanted) ->
     stretches(St, Obj, Idx, End, Step, Wanted, Call, not_found).
+%% and here it is called with undefined where there is none, or it ends there unless Gaps
+find(St, Obj, Idx, End, Step, Call, Gaps) ->
+    How = case Gaps of true -> find; false -> present end,
+    stretches(St, Obj, Idx, End, Step, How, Call, not_found).
 
 %% map for a typed array, as long as Call gives numbers. Left is the first of anything else
 numbers(St, Obj, Idx, End, Call) ->
@@ -178,6 +183,9 @@ numbers(St, Obj, Idx, End, Call) ->
         {left, Value, Acc, Idx1, St1} -> {numbers, Idx1, {?SOME, Value}, Acc, St1};
         {Idx1, Acc, St1} -> {numbers, Idx1, ?NONE, Acc, St1}
     end.
+
+%% between two stretches of a long walk it may collect what the callbacks left behind
+-define(STRETCH, 256).
 
 %% These two are for Array.from, whose callback isn't given the object. The first goes on
 %% with an iterator's record for as long as it gives what an array has or inherits without
@@ -207,6 +215,29 @@ from_array(St, {?ARC_ITER, Id, From, _, ?VIEW_VALUES} = Record, How, Call, Acc)
     {Idx1, Acc1, St1} = stretches(St, Id, From, max(From, End), 1, How, OrStop, Acc),
     {setelement(3, Record, Idx1), Idx1, Acc1, St1};
 from_array(St, Record, _, _, Acc) -> {Record, 0, Acc, St}.
+
+%% The rest of it, and all there is of maps, sets and strings. Ends in what was made, how
+%% much that is, and the agent
+from_walk(St, {?ARC_ITER, _, _, _, _} = Record, Idx, Call, Acc) ->
+    from_walk(St, Record, Idx, Call, Acc, ?STRETCH, 'arc@rt@gc':watch(St)).
+
+from_walk(St, Record, Idx, Call, Acc, 0, Watch) ->
+    {Watch1, St1} = 'arc@rt@gc':between_calls(St, Watch, Acc, Idx),
+    from_walk(St1, Record, Idx, Call, Acc, ?STRETCH, Watch1);
+from_walk(St, Record, Idx, Call, Acc, Left, Watch) ->
+    case arc_rt_lang_ffi:for_of_next(St, Record) of
+        {{true, _, _}, St1} -> {Acc, Idx, St1};
+        {{false, V, Record1}, St1} ->
+            {Made, St2} =
+                try
+                    Call(St1, [V, Idx])
+                catch
+                    error:?JS_THROW(S, Thrown) ->
+                        arc_rt_store_ffi:throw('arc@rt@lang':iter_close(S, Record1, true), Thrown)
+                end,
+            from_walk(St2, Record1, Idx + 1, Call, [Made | Acc], Left - 1, Watch)
+    end.
+
 %% and the second goes by an object's indices
 from_like(St, Obj, Idx, End, Call, Acc) -> stretches(St, Obj, Idx, End, 1, like, Call, Acc).
 
@@ -215,8 +246,6 @@ has_none(St, Obj, Len) when ?IS_HANDLE(Obj) ->
     arc_rt_array_ffi:chain_index_range_plain(St, {?SOME, Obj}, 0, Len);
 has_none(_, _, _) -> false.
 
-%% between two stretches of a long walk it may collect what the callbacks left behind
--define(STRETCH, 256).
 
 stretches(St, Obj, Idx, End, Step, How, Call, Acc) when (End - Idx) * Step =< ?STRETCH ->
     walk(St, Obj, Idx, End, Step, How, Call, Acc);
@@ -239,7 +268,12 @@ stretches(St, Obj, Idx, End, Step, How, Call, Acc, Calls, Watch) ->
                 _ -> {[], Calls1}
             end,
             {Watch1, St2} = 'arc@rt@gc':between_calls(St1, Watch, Held, Count),
-            stretches(St2, Obj, Stop, End, Step, How, Call, Acc1, Calls1, Watch1);
+            Next = case How of
+                _ when is_boolean(How); How =:= each; How =:= filter; How =:= reduce; How =:= flat ->
+                    after_gap(St2, Obj, Stop, End, Step);
+                _ -> Stop
+            end,
+            stretches(St2, Obj, Next, End, Step, How, Call, Acc1, Calls1, Watch1);
         Stopped -> Stopped
     end.
 
@@ -283,9 +317,9 @@ typed(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell, View) ->
 
 %% the object has no such element
 absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
-  when How =:= from; How =:= like; How =:= keyed ->
+  when How =:= from; How =:= like; How =:= keyed; How =:= find ->
     IsPast = case Cell of
-        _ when How =:= like -> false;
+        _ when How =:= like; How =:= find -> false;
         {?SARRAY_TAG, Items, _} -> Idx >= ?ITEM_COUNT(Items);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _} -> Idx >= Len;
         _ -> true
@@ -298,7 +332,90 @@ absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
         true -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {undefined}, Cells, Cell);
         false -> {Idx, Acc, St}
     end;
-absent(St, _, Idx, _, _, _, _, Acc, _, _) -> {Idx, Acc, St}.
+absent(St, _, Idx, _, _, How, _, Acc, _, _) when How =:= numbers; How =:= present ->
+    {Idx, Acc, St};
+absent(St, Obj, Idx, End, Step, map, Call, Acc, _, Cell) ->
+    %% a gap among the elements is one in the new array too
+    Slots = case Cell of
+        {?SARRAY_TAG, Items, _} -> ?ITEM_COUNT(Items);
+        {?SOBJECT_TAG, _, _, _, {?ELEMS_DENSE, Items}, _} -> ?ITEM_COUNT(Items);
+        _ -> 0
+    end,
+    case gap_end(St, Cell, Idx, min(End, Slots), Step) of
+        Idx -> {Idx, Acc, St};
+        Next -> walk(St, Obj, Next, End, Step, map, Call, holes(Next - Idx, Acc))
+    end;
+absent(St, Obj, Idx, End, Step, How, Call, Acc, _, Cell) ->
+    case gap_end(St, Cell, Idx, End, Step) of
+        Idx -> {Idx, Acc, St};
+        Next -> walk(St, Obj, Next, End, Step, How, Call, Acc)
+    end.
+
+holes(0, Acc) -> Acc;
+holes(N, Acc) -> holes(N - 1, [?ELEMS_HOLE | Acc]).
+
+%% The first index from Idx on that Obj has an element at, or End. Idx itself when anyone
+%% could tell that the ones before it aren't asked for
+after_gap(St, Obj, Idx, End, Step) when ?IS_HANDLE(Obj) ->
+    gap_end(St, arena_get(Obj, element(?AGENT_CELLS, St)), Idx, End, Step);
+after_gap(_, _, Idx, _, _) -> Idx.
+
+%% larger numbers than an index are names, of which the elements say nothing
+gap_end(_, _, Idx, End, Step) when (End - Idx) * Step =< 0; Idx > ?MAX_ARRAY_INDEX -> Idx;
+gap_end(St, Cell, Idx, End, 1) when End > ?MAX_ARRAY_INDEX + 1 ->
+    gap_end(St, Cell, Idx, ?MAX_ARRAY_INDEX + 1, 1);
+gap_end(St, {?SARRAY_TAG, Items, Proto}, Idx, End, Step) ->
+    gap_end(St, #{}, {?ELEMS_DENSE, Items}, Proto, Idx, End, Step);
+gap_end(St, {?SOBJECT_TAG, Kind, Proto, Props, Els, _}, Idx, End, Step)
+  when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
+    gap_end(St, Props, Els, Proto, Idx, End, Step);
+gap_end(St, Cell, Idx, End, Step) when ?IS_SHAPED(Cell) ->
+    gap_end(St, #{}, ?ELEMS_NONE, ?SHAPED_PROTO(Cell), Idx, End, Step);
+gap_end(_, _, Idx, _, _) -> Idx.
+
+gap_end(St, Props, Els, Proto, Idx, End, Step) ->
+    Next = case Els of
+        ?ELEMS_NONE -> End;
+        {?ELEMS_DENSE, Items} -> dense_gap(Items, Idx, End, Step);
+        {?ELEMS_SHIFTED, By, Items} -> dense_gap(Items, Idx + By, End + By, Step) - By;
+        {?ELEMS_SPARSE, M} -> sparse_gap(M, Idx, End, Step, map_size(M))
+    end,
+    {From, Count} = case Step of
+        1 -> {Idx, Next - Idx};
+        -1 -> {Next + 1, Idx - Next}
+    end,
+    case Count > 0 andalso arc_rt_array_ffi:index_range_plain(St, Props, Proto, From, Count) of
+        true -> Next;
+        false -> Idx
+    end.
+
+dense_gap(Items, Idx, End, Step) ->
+    Last = ?ITEM_COUNT(Items) - 1,
+    if
+        Idx =< Last -> dense_gap_end(Items, Idx, End, Step);
+        Step =:= 1; End >= Last -> End;
+        true -> dense_gap_end(Items, Last, End, Step)
+    end.
+
+dense_gap_end(_, End, End, _) -> End;
+dense_gap_end(Items, Idx, End, Step) ->
+    case arc_tree_array_ffi:get_or_hole(Idx, Items) of
+        ?ELEMS_HOLE -> dense_gap_end(Items, Idx + Step, End, Step);
+        _ -> Idx
+    end.
+
+%% once the gap is wider than there are elements it is quicker to look at all of those
+sparse_gap(_, End, End, _, _) -> End;
+sparse_gap(M, Idx, _, _, _) when is_map_key(Idx, M) -> Idx;
+sparse_gap(M, Idx, End, 1, 0) ->
+    maps:fold(fun(I, _, Next) when I >= Idx, I < Next -> I; (_, _, Next) -> Next end, End, M);
+sparse_gap(M, Idx, End, -1, 0) ->
+    maps:fold(fun(I, _, Next) when I =< Idx, I > Next -> I; (_, _, Next) -> Next end, End, M);
+sparse_gap(M, Idx, End, Step, Left) -> sparse_gap(M, Idx + Step, End, Step, Left - 1).
+
+%% whether nothing from Proto up has the index, for all anyone could tell
+lacks_index(St, Proto, Idx) ->
+    Idx =< ?MAX_ARRAY_INDEX andalso chain_lacks_index(element(?AGENT_CELLS, St), Proto, Idx, ?MAX_PROTO_HOPS).
 
 %% Run is the part of the array that holds element Idx, in slot K, when the heap is Cells
 %% and the array is Cell. A heap is a new tuple after any write
@@ -332,10 +449,15 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
                             walked(St1, Obj, Idx, End, Step, How, Call, Acc1, K, Run, Cells, Cell)
                     end;
                 _ ->
-                    case arc_rt_val_ffi:to_boolean(R) of
+                    Truth = if
+                        is_boolean(R) -> R;
+                        true -> arc_rt_val_ffi:to_boolean(R)
+                    end,
+                    case Truth of
                         true when How =:= filter ->
                             walked(St1, Obj, Idx, End, Step, How, Call, [V | Acc], K, Run, Cells,
                                    Cell);
+                        true when How =:= find; How =:= present -> {Idx, {found, V, Idx}, St1};
                         How -> {Idx, {found, V, Idx}, St1};
                         _ ->
                             walked(St1, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
@@ -360,8 +482,12 @@ walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
 %% Acc with V, or with all that V holds when that is an array
 flattened(St, V, [Count | Values]) when ?IS_HANDLE(V) ->
     case arena_get(V, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, {A}, _} when A =/= ?ELEMS_HOLE -> [Count + 1, A | Values];
         {?SARRAY_TAG, {A, B}, _} when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
             [Count + 2, B, A | Values];
+        {?SARRAY_TAG, {A, B, C}, _}
+          when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE, C =/= ?ELEMS_HOLE ->
+            [Count + 3, C, B, A | Values];
         Cell ->
             case held(Cell) of
                 alone -> [Count + 1, V | Values];
@@ -393,8 +519,13 @@ flat(_, _, _, _, ?DEEP) -> miss;
 flat(Values, 0, _, Acc, _) -> lists:reverse(Values, Acc);
 flat([V | Values], Left, Cells, Acc, Depth) when ?IS_HANDLE(V) ->
     case arena_get(V, Cells) of
+        {?SARRAY_TAG, {A}, _} when Left =:= 1, A =/= ?ELEMS_HOLE ->
+            flat(Values, Left, Cells, [A | Acc], Depth);
         {?SARRAY_TAG, {A, B}, _} when Left =:= 1, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
             flat(Values, Left, Cells, [B, A | Acc], Depth);
+        {?SARRAY_TAG, {A, B, C}, _}
+          when Left =:= 1, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE, C =/= ?ELEMS_HOLE ->
+            flat(Values, Left, Cells, [C, B, A | Acc], Depth);
         Cell ->
             case held(Cell) of
                 alone -> flat(Values, Left, Cells, [V | Acc], Depth);
@@ -415,6 +546,7 @@ run_at(Idx, {?ELEMS_SHIFTED, Offset, Slots}) when is_integer(Offset) ->
         {Base, Run} -> {Base - Offset, Run};
         none -> none
     end;
+run_at(Idx, {?ELEMS_SPARSE, M}) when is_map_key(Idx, M) -> {Idx, {map_get(Idx, M)}};
 run_at(_, _) -> none.
 
 %% the elements of an array of length Len without holes, for an array of its own to start

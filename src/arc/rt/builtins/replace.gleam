@@ -23,7 +23,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 
-// arc_rt_regexp_ffi makes the last two as well
+// arc_rt_regexp_ffi makes them as well
 pub type Replacer {
   Function(call: fn(Agent, List(JsVal)) -> #(JsVal, Agent))
   // with no $ in it

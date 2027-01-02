@@ -1,7 +1,8 @@
 %% builds a function's threaded code and runs it; see arc_interp_thread.hrl
 -module(arc_interp_thread_ffi).
 -export([enter/1, build/2, kept_arguments/2, reads_arguments/1]).
--export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_op/21, via_flushed/21,
+-export([put_local/21, store_top/2, fill/1, values_of/3, via/21, via_jumping/19,
+         via_op/21, via_flushed/21,
          via_local/22, stepped/21, tdz/19, threw/19, iterator_next/20, next_pair/20,
          waiting/2, run_body/8, yielded/2, handed_on/2, resume_async/5,
          resume_asyncgen/4, take_from_generator/8, resume_turns/1,
@@ -26,7 +27,7 @@
 %% what is kept of F while it waits
 -define(WAITS(Parked, Pc, Locals, Stack),
         #suspended_frame{template = F#frame.func, pc = Pc, locals = Locals, stack = Stack,
-                         try_stack = F#frame.try_stack, eval_env = F#frame.eval_env,
+                         try_stack = F#frame.try_stack,
                          parked = Parked, call_args = F#frame.call_args, unit = F#frame.unit}).
 
 %% running
@@ -425,6 +426,7 @@ field_use(Op) ->
         {bin_op_local_field, _, I, K} -> {I, K};
         {put_local_local_field, I, _, K} -> {I, K};
         {put_local_const_field, I, _, K} -> {I, K};
+        {define_local_const_field, I, _, K} -> {I, K};
         {get_field, K} -> {top, K};
         {get_field_keep, K} -> {top, K};
         {get_field_call, K} -> {top, K};
@@ -625,12 +627,15 @@ maker(Pc, Depth, Ops) ->
 moves(Op) ->
     case Op of
         {push_const, _} -> {0, 1};
+        {array_of_constants, _} -> {0, 1};
         {get_local, _} -> {0, 1};
         {get_env, _} -> {0, 1};
         {get_boxed, _} -> {0, 1};
         {get_boxed_once, _} -> {0, 1};
         {get_env_boxed, _} -> {0, 1};
         {get_env_boxed_once, _} -> {0, 1};
+        {get_grouped, _, _} -> {0, 1};
+        {get_grouped_boxed, _, _} -> {0, 1};
         {get_global, _} -> {0, 1};
         {get_local_field, _, _} -> {0, 1};
         {get_local_field_call, _, _} -> {0, 1};
@@ -656,6 +661,7 @@ moves(Op) ->
         {unary_op, _} -> {1, 1};
         {get_field_keep, _} -> {1, 2};
         {put_local, _} -> {1, 0};
+        {put_grouped, _, _} -> {1, 0};
         {bin_op, _} -> {2, 1};
         get_elem -> {2, 1};
         {array_from, Count} -> {Count, 1};
@@ -685,6 +691,8 @@ pushed(Pc, Ops, A, L, Back) ->
         {get_env_boxed, I} -> arc_interp_ffi:box_get(A, element(I, element(1, L)));
         {get_boxed_once, I} -> arc_interp_ffi:box_get(A, element(I, L));
         {get_env_boxed_once, I} -> arc_interp_ffi:box_get(A, element(I, element(1, L)));
+        {get_grouped, G, I} -> element(I, element(G, L));
+        {get_grouped_boxed, G, I} -> arc_interp_ffi:box_get(A, element(I, element(G, L)));
         {get_global, K} ->
             arc_interp_prop_ffi:get_global(A, element(?REALM_LEXICAL_GLOBALS, A#agent.realm), K);
         get_prototype_of -> prototype(arc_interp_ffi:cell_of(A, pushed(Pc - 1, Ops, A, L, Back - 1)));
@@ -776,7 +784,7 @@ calls_field(Name) ->
 
 %% {what V is, its prototype} when it has no K of its own, or own
 unshaped(A, V, _) when ?IS_STR(V) ->
-    {string, {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(?REALM_STRING, A#agent.realm))}};
+    {string, element(?BUILTINPAIR_AS_PROTO, element(?REALM_STRING, A#agent.realm))};
 unshaped(A, V, K) ->
     case arc_interp_ffi:cell_of(A, V) of
         {?SARRAY_TAG, _, Proto} -> {?ARRAYOBJ_TAG, Proto};
@@ -875,7 +883,7 @@ cx(A, #func_template{bytecode = Ops, lines = Lines, regs = Regs} = Template, Pcs
         draft = false, hints = #{}, here = 0, runs = none}.
 
 %% the writes a constructor likely opens with, as {Pc, object's slot, [{Key,
-%% slot or {constant}}]}
+%% slot or {constant}, whether by the setter's rules}]}
 first_fields(#func_template{is_constructor = true, is_derived_constructor = false,
                             bytecode = Ops}) ->
     first_fields(Ops, 1);
@@ -883,7 +891,8 @@ first_fields(_) -> none.
 
 first_fields(Ops, Pc) when Pc =< tuple_size(Ops) ->
     case element(Pc, Ops) of
-        {Tag, I, _, _} when Tag =:= put_local_local_field; Tag =:= put_local_const_field ->
+        {Tag, I, _, _} when Tag =:= put_local_local_field; Tag =:= put_local_const_field;
+                            Tag =:= define_local_const_field ->
             case fields(Ops, Pc, I, #{?KEY_ID(?PROTO_KEY) => nil}) of
                 [_, _ | _] = Fields -> {Pc, I, Fields};
                 _ -> none
@@ -895,9 +904,11 @@ first_fields(_, _) -> none.
 fields(Ops, Pc, I, Seen) when map_size(Seen) =< 16 ->
     case element(Pc, Ops) of
         {put_local_local_field, I, J, {?KEY_NAMED, Id, _} = K} when not is_map_key(Id, Seen) ->
-            [{K, J} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
-        {put_local_const_field, I, V, {?KEY_NAMED, Id, _} = K} when not is_map_key(Id, Seen) ->
-            [{K, {V}} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
+            [{K, J, true} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
+        {Tag, I, V, {?KEY_NAMED, Id, _} = K}
+          when not is_map_key(Id, Seen),
+               (Tag =:= put_local_const_field orelse Tag =:= define_local_const_field) ->
+            [{K, {V}, Tag =:= put_local_const_field} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
         _ -> []
     end;
 fields(_, _, _, _) -> [].
@@ -914,7 +925,7 @@ fields_shape({Pc, _, Fields} = Run, #cx{pcs = Pcs, shapes = Shapes} = X) ->
     end;
 fields_shape(none, X) -> X.
 
-shape_after([{K, _} | Fields], Shapes, {From, _}) ->
+shape_after([{K, _, _} | Fields], Shapes, {From, _}) ->
     Step = ?SHAPE_STEP(K),
     shape_after(Fields, Shapes, arc_rt_shapes_ffi:next(Shapes, From, Step));
 shape_after(_, _, Reached) -> Reached.
@@ -958,6 +969,7 @@ makes(Op) ->
         new_object_with -> true;
         new_object_shaped -> true;
         array_from -> true;
+        array_of_constants -> true;
         array_from_with_holes -> true;
         array_from_items -> true;
         call_spread -> true;
@@ -968,6 +980,7 @@ makes(Op) ->
         make_lazy_closure -> true;
         box_local -> true;
         box_locals -> true;
+        box_grouped -> true;
         create_arguments -> true;
         create_rest_array -> true;
         _ -> false
@@ -1100,6 +1113,8 @@ share({?KEY_NAMED, Id, _} = K, Keys) when not ?ID_IS_EXACT(Id), not is_map_key(I
     Keys#{Id => K};
 share(_, Keys) -> Keys.
 
+name(Text, X) -> key(arc_bytecode_key_ffi:named(Text), X).
+
 key({?KEY_NAMED, Id, Text} = K, #cx{keys = Keys}) when not ?ID_IS_EXACT(Id) ->
     case Keys of
         #{Id := {_, _, Text} = Shared} -> Shared;
@@ -1156,6 +1171,11 @@ wants(Op) ->
         jump_if_true_or_pop -> c;
         jump_if_not_nullish_or_pop -> c;
         jump_undefined_if_nullish -> c;
+        with_get_var -> c;
+        with_get_var_this -> c;
+        with_make_ref -> c;
+        with_get_ref_value -> c;
+        with_put_ref_value -> c;
         iterate_view -> c;
         unpack_array -> c;
         spread -> c;
@@ -1164,6 +1184,8 @@ wants(Op) ->
         call_method_spread -> c;
         call_constructor_spread -> c;
         put_boxed -> c;
+        put_grouped -> c;
+        put_grouped_boxed -> c;
         put_env_boxed -> c;
         bin_op -> c;
         unary_op -> c;
@@ -1280,7 +1302,7 @@ super_value(Text, K, N, Pc, _) ->
     ?FN ->
         case arc_interp_prop_ffi:get_field(A, T, K) of
             miss ->
-                case arc_interp_prop_ffi:find_accessor(A, T, K) of
+                case arc_rt_accessors_ffi:find(A, T, K) of
                     {accessor, {?SOME, Getter}, _} ->
                         ?CALLS:call_at(Getter, tl(St), ?ENV, N, Pc, [], hd(St));
                     _ -> via(get_super_value, [Text, T | St], ?ENV, N, Pc, c)
@@ -1313,7 +1335,8 @@ at(Pc, S, #cx{draft = true, here = Here, ops = Ops, template = Template} = X) wh
         _ when Template#func_template.id =:= 0 -> N;
         {below, {?KEY_NAMED, _, _} = K} -> noting(below, S, K, Pc, N);
         {I, {?KEY_NAMED, _, _} = K} when element(1, Op) =:= put_local_local_field;
-                                         element(1, Op) =:= put_local_const_field ->
+                                         element(1, Op) =:= put_local_const_field;
+                                         element(1, Op) =:= define_local_const_field ->
             noting(place(I, X), S, K, Pc, N);
         none when Op =:= return -> leaving(N);
         _ ->
@@ -1326,8 +1349,8 @@ at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape}} = X) ->
     Sources = [case From of
                    {_} -> From;
                    _ -> place(From, X)
-               end || {_, From} <- Fields],
-    ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _} <- Fields], Sources, Shape,
+               end || {_, From, _} <- Fields],
+    ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _, true} <- Fields], Sources, Shape,
                         op(element(Pc, Ops), Pc, e, X), from(Pc + length(Fields), e, X));
 at(Pc, c, #cx{fields = {{Pc, _, _}, _}} = X) -> spill(at(Pc, e, X));
 at(Pc, S, #cx{ops = Ops, runs = Runs} = X) when is_map_key(Pc, Runs) ->
@@ -1522,6 +1545,18 @@ op({get_env, I}, Pc, S, X) ->
                     js_tdz -> tdz(js_tdz, St, ?ENV, Pc);
                     V -> ?GO(N, V, St)
                 end);
+op({group_locals, _, Groups}, Pc, S, X) ->
+    N = ?ON(S),
+    ?FN ->
+        Before = lists:sublist(tuple_to_list(L), tuple_size(L) - length(Groups)),
+        N(T, St, F, list_to_tuple(Before ++ Groups), A, ?NEAR, C, ?RS)
+    end;
+op({get_grouped, G, I}, Pc, S, X) ->
+    N = ?ON(c),
+    ?PUSHING(S, case element(I, element(G, L)) of
+                    js_tdz -> tdz(js_tdz, St, ?ENV, Pc);
+                    V -> ?GO(N, V, St)
+                end);
 op({get_boxed, I}, Pc, S, X) -> ?PROPS:get_boxed(I, S, ?ON(c), Pc);
 op({get_env_boxed, I}, Pc, S, X) -> ?PROPS:get_env_boxed(I, S, ?ON(c), Pc);
 op({get_boxed_once, I}, Pc, S, X) ->
@@ -1534,7 +1569,9 @@ op({get_env_boxed_once, I}, Pc, S, X) ->
         {settled, Box, V} -> ?PROPS:get_env_settled(I, Box, V, S, ?ON(c), Pc);
         _ -> ?PROPS:get_env_boxed(I, S, ?ON(c), Pc)
     end;
+op({get_grouped_boxed, G, I}, Pc, S, X) -> ?PROPS:get_grouped_boxed(G, I, S, ?ON(c), Pc);
 op({box_local, I}, Pc, S, X) -> ?PROPS:box_local(I, ?ON(S));
+op({box_grouped, G, I}, Pc, S, X) -> ?PROPS:box_grouped(G, I, ?ON(S));
 op({get_global, K}, Pc, S, X) when ?IS_NAMED(K) ->
     ?PROPS:get_global(key(K, X), S, ?ON(c), Pc);
 op({typeof_global, K}, Pc, S, X) when ?IS_NAMED(K) ->
@@ -1554,6 +1591,11 @@ op({get_elem_post_inc, I, J}, Pc, S, X) ->
     ?PROPS:get_elem_post_inc(place(I, X), place(J, X), S, ?ON(c), Pc);
 op({bin_op_local_local, Op, I, J}, Pc, S, X) ->
     ?ARITH:binop(Op, local_local, {place(I, X), place(J, X)}, S, ?ON(c), Pc);
+op({bin_op_local_const, add, I, V}, Pc, e, #cx{ops = Ops, runs = Runs} = X)
+  when is_binary(V), Pc < tuple_size(Ops), element(1, element(Pc + 1, Ops)) =:= put_local,
+       not is_map(Runs) orelse not is_map_key(Pc + 1, Runs) ->
+    {put_local, D} = element(Pc + 1, Ops),
+    ?ARITH:append(place(I, X), V, place(D, X), from(Pc + 2, e, X), Pc);
 op({bin_op_local_const, Op, I, V}, Pc, S, X) ->
     ?ARITH:binop(Op, local_const, {place(I, X), compared(V)}, S, ?ON(c), Pc);
 op({post_inc_local, I}, Pc, S, X) -> ?ARITH:step(post, place(I, X), 1, S, ?ON(c), Pc);
@@ -1619,7 +1661,7 @@ op({array_from, Count}, Pc, S, X) ->
         _ when Count > 64 ->
             ?PUSHING(S, begin
                 {Items, St1} = popped(Count, St, []),
-                {Array, A1} = 'arc@rt@obj':new_array(A, Items),
+                {Array, A1} = arc_rt_store_ffi:new_array(A, Items),
                 ?GO(N, Array, St1, A1)
             end);
         _ ->
@@ -1627,6 +1669,16 @@ op({array_from, Count}, Pc, S, X) ->
                 {Items, St1} = popped(Count, St, []),
                 ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
             end)
+    end;
+op({array_of_constants, Items}, Pc, S, X) ->
+    N = ?ON(c),
+    case arc_tree_array_ffi:size(Items) > 64 of
+        true ->
+            ?PUSHING(S, begin
+                {Array, A1} = arc_rt_store_ffi:new_array_of(A, Items),
+                ?GO(N, Array, St, A1)
+            end);
+        false -> ?PUSHING(S, ?ARRAY(Items, St))
     end;
 op(spread_arguments, Pc, S, X) ->
     N = ?ON(c),
@@ -1762,8 +1814,11 @@ op({put_local_local_field, I, J, K}, Pc, e, X) when ?IS_NAMED(K) ->
                            ?ON(e), Pc);
 op({put_local_const_field, I, V, K}, Pc, e, X) when ?IS_NAMED(K) ->
     ?PROPS:put_local_field(const, place(I, X), V, key(K, X), put_hint(Pc, K, X), ?ON(e), Pc);
+op({define_local_const_field, I, V, K}, Pc, e, X) when ?IS_NAMED(K) ->
+    ?PROPS:define_local_field(place(I, X), V, key(K, X), put_hint(Pc, K, X), ?ON(e), Pc);
 op({Tag, _, _, _} = Op, Pc, c, X)
-  when Tag =:= put_local_local_field; Tag =:= put_local_const_field ->
+  when Tag =:= put_local_local_field; Tag =:= put_local_const_field;
+       Tag =:= define_local_const_field ->
     spill(op(Op, Pc, e, X));
 op({bin_op_local_local_put, _, _, _, _} = Op, Pc, c, X) -> spill(op(Op, Pc, e, X));
 op(Op, Pc, S, X) ->
@@ -1794,6 +1849,10 @@ taking({lower_iterator, 1}, Pc, X) ->
 taking({lower_iterator, 2}, Pc, X) ->
     N = ?ON(c),
     fun(T, [Iter, U, V, _ | St], ?ENV) -> ?GO(N, T, [U, V, Iter | St]) end;
+taking({put_grouped, G, I}, Pc, X) ->
+    N = ?ON(e),
+    ?FN -> N(T, St, F, ?WITH_GROUPED(G, I, T), A, ?NEAR, C, ?RS) end;
+taking({put_grouped_boxed, G, I}, Pc, X) -> ?PROPS:put_grouped_boxed(G, I, ?ON(e), Pc);
 taking({put_boxed, I}, Pc, X) -> ?PROPS:put_boxed(I, ?ON(e), Pc);
 taking({put_env_boxed, I}, Pc, X) -> ?PROPS:put_env_boxed(I, ?ON(e), Pc);
 taking({put_global, K}, Pc, X) when ?IS_NAMED(K) ->
@@ -1847,6 +1906,14 @@ taking({jump_if_true_or_pop, To}, Pc, X) -> ?ARITH:branch(from(To, c, X), ?ON(e)
 taking({jump_if_nullish, To}, Pc, X) -> on_nullish(from(To, e, X), ?ON(e));
 taking({jump_if_not_nullish, To}, Pc, X) -> on_nullish(?ON(e), from(To, e, X));
 taking({jump_if_not_nullish_or_pop, To}, Pc, X) -> on_nullish(?ON(e), from(To, c, X));
+taking({with_get_var, Name, To} = Op, Pc, X) ->
+    ?PROPS:with_get(false, name(Name, X), from(To, c, X), from(Pc + 1, e, X), Op, Pc);
+taking({with_get_var_this, Name, To} = Op, Pc, X) ->
+    ?PROPS:with_get(true, name(Name, X), from(To, c, X), from(Pc + 1, e, X), Op, Pc);
+taking({with_make_ref, Name, To} = Op, Pc, X) ->
+    ?PROPS:with_ref(name(Name, X), from(To, c, X), from(Pc + 1, e, X), Op, Pc);
+taking({with_get_ref_value, _, _} = Op, Pc, X) -> with_base(from(Pc + 1, e, X), Op, Pc);
+taking({with_put_ref_value, _, _} = Op, Pc, X) -> with_base(from(Pc + 1, e, X), Op, Pc);
 taking({jump_undefined_if_nullish, To}, Pc, X) ->
     Yes = from(To, c, X),
     No = ?ON(c),
@@ -1921,7 +1988,7 @@ taking({unpack_array, Count, To}, Pc, X) ->
     fun({iter_pair, Key, V}, St, ?ENV) ->
         case arc_rt_lang_ffi:unpack_pair(A, Key, V, Count, St) of
             miss ->
-                {Pair, A1} = 'arc@rt@obj':new_array(A, [Key, V]),
+                {Pair, A1} = arc_rt_store_ffi:new_array(A, [Key, V]),
                 ?GO(Missed, Pair, St, A1);
             {St1, true} -> ?GO(N, undefined, St1);
             {St1, Lesson} -> ?GO(N, undefined, St1, arc_rt_iteration_ffi:learn(A, Lesson))
@@ -2282,14 +2349,20 @@ after_next(Pc, #cx{ops = Ops, pcs = Pcs} = X) ->
             {?FN -> ?GO(N, false, [T | St]) end, ?FN -> ?GO(N, true, [T | St]) end}
     end.
 
+%% goes on with what a step of an iterator may have made, which nothing else in the
+%% loop has to be collected for
+-define(MADE_BY_STEP(Made, Rest, Agent),
+        ?GO(?NEXT, Made, Rest,
+            made_room([Made | Rest], F, L, Agent, ?FAR, C, ?RS, ?PC1 - 1))).
+
 iterator_next(undefined, St, ?ENV, _, Done) -> ?GO(Done, undefined, [undefined | St]);
 iterator_next({?ARC_ITER, _, _, _, _} = Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:array_iter_next(A, Record) of
         {iter_step, false, V, Record1} -> ?GO(?NEXT, V, [Record1 | St]);
         {iter_step, true, V, Record1} -> ?GO(Done, V, [Record1 | St]);
         {iter_pair, Key, V, Record1} ->
-            {Pair, A1} = 'arc@rt@obj':new_array(A, [Key, V]),
-            ?GO(?NEXT, Pair, [Record1 | St], A1);
+            {Pair, A1} = arc_rt_store_ffi:new_array(A, [Key, V]),
+            ?MADE_BY_STEP(Pair, [Record1 | St], A1);
         iter_miss ->
             via(iterator_next, [Record | St], ?ENV, on_done(?NEXT, Done), ?PC1 - 1, c)
     end;
@@ -2328,11 +2401,11 @@ is_helper(_, _) -> false.
 
 step_any(Record, St, ?ENV, Site, Done) ->
     case arc_rt_lang_ffi:iter_step(A, Record) of
-        {advanced, false, V, A1} -> ?GO(?NEXT, V, [Record | St], A1);
+        {advanced, false, V, A1} -> ?MADE_BY_STEP(V, [Record | St], A1);
         {advanced, true, V, A1} -> ?GO(Done, V, [undefined | St], A1);
         {pair_advanced, Key, V, A1} ->
-            {Pair, A2} = 'arc@rt@obj':new_array(A1, [Key, V]),
-            ?GO(?NEXT, Pair, [Record | St], A2);
+            {Pair, A2} = arc_rt_store_ffi:new_array(A1, [Key, V]),
+            ?MADE_BY_STEP(Pair, [Record | St], A2);
         Plan -> next_by(Plan, Record, St, ?ENV, Site, Done)
     end.
 
@@ -2340,7 +2413,7 @@ next_by(Plan, Record, St, ?ENV, Site, Done) ->
     State = state(?PC1 - 1, [Record | St], F, L, A),
     case 'arc@interp@interpreter':iterator_next_general(State, Record, St, Plan) of
         {ok, #state{agent = A1, stack = [false, V | St1]}} ->
-            ?GO(?NEXT, V, St1, made_room([V | St1], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1));
+            ?MADE_BY_STEP(V, St1, A1);
         {ok, #state{agent = A1, stack = [true, V | St1]}} -> ?GO(Done, V, St1, A1);
         Exit -> stepped(Exit, ?KEPT, none, ?PC1 - 1, c)
     end.
@@ -2400,11 +2473,11 @@ take_from_generator(#agent{call_depth = Synced} = A, Generator,
        Parked =:= parked_op orelse Parked =:= parked_start,
        element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm ->
     #suspended_frame{template = Template, pc = Pc, locals = L, stack = St, try_stack = Tries,
-                     eval_env = EvalEnv, call_args = Args, unit = Unit} = Waits,
+                     call_args = Args, unit = Unit} = Waits,
     Cell = ?WITH_BODY(arena_get(Generator, ?CELLS(A)), ?BODYRUNS),
     A1 = A#agent{cells = arc_rt_arena_ffi:set(Generator, Cell, ?CELLS(A))},
     F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
-               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = EvalEnv},
+               depth = Synced + 1, try_stack = Tries, call_args = Args},
     St1 = case Parked of
         parked_op -> [Sent | St];
         parked_start -> St
@@ -2460,12 +2533,12 @@ waits_in(#state{pc = Pc, stack = St, locals = L, frame = F}) ->
 %% Depth of a run that Began. What it comes to goes to ?CALLS:end_step/9
 run_body(Generator, Cell, Waits, Sent, Saved, Began, Depth, A) ->
     #suspended_frame{template = Template, pc = Pc, locals = L, stack = St, try_stack = Tries,
-                     eval_env = EvalEnv, parked = Parked, call_args = Args, unit = Unit} = Waits,
+                     parked = Parked, call_args = Args, unit = Unit} = Waits,
     #func_template{code = ?CODE(_, _, _, C), regs = Regs} = Template,
     Cell1 = ?WITH_BODY(Cell, ?BODYRUNS),
     A1 = A#agent{cells = arc_rt_arena_ffi:set(Generator, Cell1, ?CELLS(A))},
     F = #frame{func = Template, unit = Unit, return_to = Saved, began = Began, depth = Depth + 1,
-               try_stack = Tries, call_args = Args, eval_env = EvalEnv},
+               try_stack = Tries, call_args = Args},
     ?LOAD(Regs, L),
     St1 = case Parked of
         parked_op -> [Sent | St];
@@ -2541,14 +2614,14 @@ asyncgen_ended(A, Generator, Step) ->
 %% Nothing is above it, so that A is as it was but for what that did
 turn(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A, Coroutine,
      #suspended_frame{template = #func_template{code = ?CODE(_, _, _, C)} = Template,
-                      eval_env = ?NONE, parked = Parked, unit = #unit{realm = Realm} = Unit} = Body,
+                      parked = Parked, unit = #unit{realm = Realm} = Unit} = Body,
      Value)
   when ?IS_HANDLE(Coroutine), not element(?TABLE_DRAFT, C), Synced < ?MAX_CALL_DEPTH,
        element(?REALM_ID, element(?AGENT_REALM, A)) =:= Realm,
        Parked =:= parked_op orelse Parked =:= parked_start ->
     #suspended_frame{pc = Pc, locals = L, stack = St, try_stack = Tries, call_args = Args} = Body,
     F = #frame{func = Template, unit = Unit, return_to = outermost, began = A#agent.next_id,
-               depth = Synced + 1, try_stack = Tries, call_args = Args, eval_env = ?NONE},
+               depth = Synced + 1, try_stack = Tries, call_args = Args},
     ?LOAD(Template#func_template.regs, L),
     St0 = case Parked of
         parked_op -> [Value | St];
@@ -2557,7 +2630,7 @@ turn(#agent{call_depth = Synced, frames = Frames, gc_at = Due} = A, Coroutine,
     try resume(Pc, St0, F, L, A, ?FAR, C, ?RS) of
         {ok, {{suspended, How, V},
               #state{agent = A1, pc = Pc1, stack = St1, locals = L1,
-                     frame = #frame{try_stack = Tries1, eval_env = ?NONE}}}}
+                     frame = #frame{try_stack = Tries1}}}}
           when How =:= await; How =:= yield; How =:= await_to_yield ->
             Body1 = Body#suspended_frame{pc = Pc1, locals = L1, stack = St1, try_stack = Tries1,
                                          parked = parked_op},
@@ -2770,6 +2843,16 @@ collected(St, ?ENV, Pc) ->
             A1 = ('arc@interp@safepoint':maybe_collect_at_return(State))#state.agent,
             arc_rt_store_ffi:collected(),
             A1
+    end.
+
+%% a reference made inside `with` whose base is in T, or not an object when the name
+%% wasn't found in one
+with_base(N, Op, Pc) when ?IS_OP(N) ->
+    ?FN ->
+        case T of
+            _ when ?IS_HANDLE(T) -> via_jumping(Op, [T | St], ?ENV, Pc);
+            _ -> ?GO(N, undefined, St)
+        end
     end.
 
 %% whatever is left goes by the general path

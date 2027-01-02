@@ -75,3 +75,59 @@ pub fn classes_test() {
     <> "[`TypeError`]"
     <> "'"
 }
+
+fn printed(source: String) -> String {
+  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
+  engine.inspect(eng, value)
+}
+
+pub fn fields_come_before_the_defaults_of_parameters_test() {
+  assert printed(
+      "
+var log = []; const t = v => (log.push(v), v);
+class A { a = t('field'); constructor(p = t('param')) { t('body'); } }
+class B extends A { b = t('own'); constructor(p = t('p')) { t('before'); super(); t('after'); } }
+new B();
+class C { x = 1; constructor(y = this.x) { this.y = y; } }
+log.join() + new C().y",
+    )
+    == "'p,before,field,param,body,own,after1'"
+}
+
+pub fn super_in_an_eval_makes_the_fields_test() {
+  assert printed(
+      "
+class A { a = 1 }
+class B extends A { b = 2; constructor() { eval('super()'); } }
+class C extends A { #c = 3; constructor() { eval('(() => super())()'); } c() { return this.#c } }
+class D extends A { constructor() { eval('super()'); } }
+class E extends A { constructor() { eval('(() => super())()'); } }
+JSON.stringify([new B(), new C().c(), new D(), new E()])",
+    )
+    == "'[{\"a\":1,\"b\":2},3,{\"a\":1},{\"a\":1}]'"
+}
+
+pub fn fields_of_plain_values_test() {
+  let program =
+    "
+class A { a = -1; 'b c' = [1, , { z: null }]; 10 = `t`; u; v = { k: [] }; constructor() { this.a--; } }
+class S { set x(v) { throw v } get y() { return 1 } }
+class B extends S { x = 1; y = 2 }
+function R() { return new Proxy({}, { defineProperty(t, k, d) { seen.push(k); return Reflect.defineProperty(t, k, d); } }); }
+class P extends R { m = 1; n = 'x' }
+function F() { return Object.freeze({}) }
+class G extends F { m = 1 }
+class T { x = 1; x = 2; y = 'q'; constructor(y) { this.y = y; this.x += y; } }
+class Q { a = 1; b = 2; constructor(c, d) { this.c = c; this.d = d; } }
+class W { a = 1; constructor(b, c, d) { this.b = b; this.c = c; this.d = d; } }
+var seen = [], out = [];
+for (let i = 0; i < 12; i++) {
+  const a1 = new A(), a2 = new A(); a1.v.k.push(i); a1['b c'].push(3);
+  let frozen; try { new G() } catch (e) { frozen = e.name }
+  out.push(JSON.stringify([a1, a2, 'u' in a1, new B(), new P().n, frozen, new T(i).y, new Q(i, 3), new W(i, 4, 5)]).replaceAll(i, 'i'));
+}
+out = [...new Set(out.slice(6, 10))];
+out.length + out[0] + seen.length"
+  assert printed(program)
+    == "'1[{\"10\":\"t\",\"a\":-2,\"b c\":[1,null,{\"z\":null},3],\"v\":{\"k\":[i]}},{\"10\":\"t\",\"a\":-2,\"b c\":[1,null,{\"z\":null}],\"v\":{\"k\":[]}},true,{\"x\":1,\"y\":2},\"x\",\"TypeError\",i,{\"a\":1,\"b\":2,\"c\":i,\"d\":3},{\"a\":1,\"b\":i,\"c\":4,\"d\":5}]24'"
+}

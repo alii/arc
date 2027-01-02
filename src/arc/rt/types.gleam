@@ -184,7 +184,7 @@ pub type BufferStorage {
     // the piece with this number, which is newer than in the tree, unless the
     // number is negative
     last_at: Int,
-    last: BitArray,
+    last: BufferPiece,
   )
   Immutable(bytes: BitArray)
   Shared(block: SharedBlock, max_byte_length: Option(Int))
@@ -192,6 +192,8 @@ pub type BufferStorage {
 
 // see arc_rt_buffer_ffi
 pub type BufferBlock
+
+pub type BufferPiece
 
 pub type SharedBlock {
   // seen by one agent so far, and held as Bytes or Chunked
@@ -1599,8 +1601,9 @@ pub type IteratorRecord {
 
 // how what matchAll gives finds the next match
 pub type MatchAllStep {
-  // from this byte offset, with a regexp that nobody can get at
-  MatchFrom(offset: Int, matcher: Cell)
+  // from this byte offset, with a regexp that nobody can get at. Ahead are the next
+  // matches from there on, as far as they are known
+  MatchFrom(offset: Int, matcher: Cell, ahead: List(Match))
   // by calling the matcher's exec
   MatchByExec(matcher: Handle, global: Bool)
   MatchesDone
@@ -1709,7 +1712,8 @@ pub type ObjKind {
   // the keys are objects and symbols that aren't registered
   WeakMapObj(entries: Dict(JsVal, JsVal))
   WeakSetObj(entries: Dict(JsVal, Nil))
-  DateObj(ms: JsNum)
+  // a whole number of ms since 1970, or NaN
+  DateObj(time: JsVal)
   RegExpObj(source: String, flags: String, compiled: CompiledRegExp)
   ArrayBufferObj(storage: BufferStorage)
   TypedArrayObj(
@@ -2053,7 +2057,6 @@ pub type Resume {
     locals: TupleArray(JsVal),
     stack: List(JsVal),
     try_stack: List(TryFrame),
-    eval_env: Option(Handle),
     parked: ParkedAt,
     call_args: List(JsVal),
     unit: Unit,
@@ -2097,7 +2100,19 @@ pub fn job_queue_fresh(queue: JobQueue) -> List(Job)
 pub fn job_queue_aged(queue: JobQueue) -> JobQueue
 
 pub type BuiltinPair {
-  BuiltinPair(prototype: Handle, constructor: Handle)
+  BuiltinPair(
+    prototype: Handle,
+    constructor: Handle,
+    // Some(prototype), which every instance points at
+    as_proto: Option(Handle),
+  )
+}
+
+pub fn builtin_pair(
+  prototype prototype: Handle,
+  constructor constructor: Handle,
+) -> BuiltinPair {
+  BuiltinPair(prototype:, constructor:, as_proto: option.Some(prototype))
 }
 
 pub type TypedArrays {
@@ -2204,12 +2219,14 @@ pub type RealmShared {
     promise_proto: Option(Handle),
     map_proto: Option(Handle),
     set_proto: Option(Handle),
+    // the lastIndex of a new regexp
+    regexp_props: PropMap(Property),
   )
 }
 
 pub fn unset_realm() -> Realm {
   let h = handle_at(-1)
-  let p = BuiltinPair(prototype: h, constructor: h)
+  let p = builtin_pair(prototype: h, constructor: h)
   Realm(
     object: p,
     function: p,
@@ -2276,6 +2293,7 @@ pub fn unset_realm() -> Realm {
       promise_proto: option.None,
       map_proto: option.None,
       set_proto: option.None,
+      regexp_props: prop_map.new(),
     ),
     regexp_string_iter_proto: h,
   )
@@ -2478,16 +2496,18 @@ pub type StoreMeta {
     plain_index_protos: Dict(Int, IndexMemo),
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
-    // functions compiled on first call, by unit and where their text starts
+    // functions compiled on first call, by unit and where in what it keeps
     lazy_code: Dict(#(Int, Int), LazyCode),
     // threaded forms by template id. A full gc moves them to `threaded_before`
-    // and the next drops those that nothing asked for in between
+    // and the next drops those that nothing asked for in between, unless
+    // `ran_before` gives them longer
     threaded: Dict(Int, FuncTemplate),
     threaded_before: Dict(Int, FuncTemplate),
-    // those of functions called just once so far, which any gc drops, and the
-    // ids of the ones that it dropped
+    // those of functions called just once so far, which any gc drops
     ran_once: Dict(Int, FuncTemplate),
-    ran_before: Dict(Int, Nil),
+    // the ids of what was dropped. Code that has to be built again after that only
+    // goes at the last of so many full gcs in a row that nothing asks for it in
+    ran_before: Dict(Int, Int),
     // the names threaded code shares, and how often each first draft has run;
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
@@ -2497,10 +2517,11 @@ pub type StoreMeta {
     names_met: Dict(#(Int, ShapeStep), Nil),
     hooks: HostHooks,
     next_template_id: Int,
-    // the text of each unit that left functions for their first calls
-    unit_texts: Dict(Int, UnitText),
-    // how many bytes the texts and origins of units took after the last look for
-    // dead ones
+    // the packed syntax of the functions that each unit left for their first
+    // calls
+    unit_syntax: Dict(Int, BitArray),
+    // how many bytes the syntax and origins of units took after the last look
+    // for dead ones
     units_kept: Int,
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
@@ -2561,11 +2582,6 @@ pub type Kept {
     // the first shape made after that
     shapes: Int,
   )
-}
-
-/// what a function left for its first call is compiled from
-pub type UnitText {
-  UnitText(bytes: BitArray, is_module: Bool)
 }
 
 // every heap write copies this, so it holds little; field order is abi

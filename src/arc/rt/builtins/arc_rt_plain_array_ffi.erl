@@ -11,15 +11,28 @@
 %% the method itself joins a longer array piece by piece
 -define(JOIN_AT_ONCE, 1024).
 -define(FEW_NAMES, 8).
+%% of the arrays that the running realm makes
+-define(OWN_PROTO(St), ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St))).
 
 %% {done, value, agent}, or miss, which leaves the call to the method itself
 call(array_is_array, St, _, [V | _]) -> is_array(St, V);
+call(array_from, St, Class, [V | More]) when More =:= []; hd(More) =:= undefined ->
+    case element(?REALM_ARRAY, element(?AGENT_REALM, St)) of
+        {?BUILTINPAIR_TAG, _, Class, _} -> copied(St, arc_rt_iteration_ffi:spread(St, V));
+        _ -> miss
+    end;
+%% called or constructed, where its third argument is the function itself
+call(array_constructor, St, Class, Args) ->
+    case element(?REALM_ARRAY, element(?AGENT_REALM, St)) of
+        {?BUILTINPAIR_TAG, _, Class, _} -> constructed(St, Args);
+        _ -> miss
+    end;
 call(Which, St, This, Args) when ?IS_HANDLE(This) ->
     case arc_rt_arena_ffi:get(This, element(?AGENT_CELLS, St)) of
         {?SARRAY_TAG, Items, Proto} -> method(Which, St, This, Items, Proto, Args);
         %% §23.1.3.28 makes an ordinary array of what is not one
         {?SARGUMENTS_TAG, Items, _, _} when Which =:= array_prototype_slice ->
-            Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)),
+            Proto = ?OWN_PROTO(St),
             Len = ?ITEM_COUNT(Items),
             case between(Args, Len) of
                 {From, To} -> made(St, few(Items, Len, From, To), Proto);
@@ -35,6 +48,21 @@ call(Which, St, This, Args) when ?IS_HANDLE(This) ->
         _ -> miss
     end;
 call(_, _, _, _) -> miss.
+
+%% a new array with what iterating something gives
+copied(St, {spread, Items}) -> made(St, Items, ?OWN_PROTO(St));
+copied(_, {changed, Values, St}) -> copied(St, Values);
+copied(_, observable) -> miss;
+copied(St, Values) -> made(St, ?TREE:from_list(Values), ?OWN_PROTO(St)).
+
+%% §23.1.1.1 but for what throws
+constructed(St, [Len]) when ?IS_INT(Len), Len > 0, Len =< ?MAX_ARRAY_INDEX + 1 ->
+    Cell = {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, ?OWN_PROTO(St), #{}, ?ELEMS_NONE, true},
+    {Array, St1} = arc_rt_store_ffi:cell_new(St, Cell),
+    {done, Array, St1};
+constructed(St, [0]) -> made(St, {}, ?OWN_PROTO(St));
+constructed(_, [V]) when ?IS_JS_NUMBER(V) -> miss;
+constructed(St, Values) -> made(St, ?TREE:from_list(Values), ?OWN_PROTO(St)).
 
 %% whether an array with Props, like what a regex matched, is a plain one but for some
 %% names that no method asks for
@@ -86,7 +114,8 @@ method(array_prototype_concat, St, _, Items, Proto, Args) ->
         no -> miss;
         St1 ->
             Cells = element(?AGENT_CELLS, St1),
-            case not_spread(Cells, Proto) andalso given(Args, Proto, Cells) of
+            case not_spread(Cells, Proto) andalso joins(Items, Args, Proto, Cells) of
+                {one, Same} -> made(St1, Same, Proto);
                 More when is_list(More) ->
                     case with_after(St1, Proto, Items, ?ITEM_COUNT(Items), More, length(More)) of
                         Whole when is_tuple(Whole) -> made(St1, Whole, Proto);
@@ -94,6 +123,20 @@ method(array_prototype_concat, St, _, Items, Proto, Args) ->
                     end;
                 _ -> miss
             end
+    end;
+method(array_prototype_flat, St, This, Items, Proto, Args) ->
+    Depth = case Args of
+        [D | _] when ?IS_INT(D) -> max(D, 0);
+        [D | _] when D =/= undefined -> miss;
+        _ -> 1
+    end,
+    case Depth =/= miss andalso species(St, Proto) of
+        St1 when is_tuple(St1) ->
+            case arc_rt_elements_ffi:flat(St1, This, ?ITEM_COUNT(Items), Depth) of
+                {?SOME, Values} -> made(St1, ?TREE:from_list(lists:reverse(Values)), Proto);
+                ?NONE -> miss
+            end;
+        _ -> miss
     end;
 method(array_prototype_reverse, St, This, Items, Proto, _) ->
     case values(Items) of
@@ -132,14 +175,13 @@ method(array_prototype_shift, St, This, Items, Proto, _) ->
     shift(St, This, ?ITEM_COUNT(Items), 0, Items, Proto);
 method(array_prototype_unshift, St, This, Items, Proto, [_ | _] = Args) ->
     unshift(St, This, ?ITEM_COUNT(Items), 0, Items, Proto, Args);
-method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args)
-  when Items =:= {}; element(1, Items) =/= ?VEC_TAG ->
-    Len = tuple_size(Items),
+method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args) ->
+    Len = ?ITEM_COUNT(Items),
     {At, Count, New} = case Args of
         [A] -> {place(A, Len, 0), Len, []};
         [A, C | More] -> {place(A, Len, 0), C, More}
     end,
-    case ?IS_INT(At) andalso ?IS_INT(Count) andalso ?TREE:is_whole(Items)
+    case ?IS_INT(At) andalso ?IS_INT(Count) andalso ?TREE:is_whole_from(Items, At)
          andalso species(St, Proto) of
         St1 when is_tuple(St1) ->
             splice(St1, This, Items, Proto, Len, At, max(0, min(Count, Len - At)), New);
@@ -148,13 +190,16 @@ method(array_prototype_splice, St, This, Items, Proto, [_ | _] = Args)
 method(_, _, _, _, _, _) -> miss.
 
 splice(St, This, Items, Proto, Len, At, Count, New) ->
-    Adds = length(New),
-    case Adds =< Count
-         orelse arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len, Adds) of
+    Len1 = Len + length(New) - Count,
+    case Len1 =< Len
+         orelse Len1 < ?MAX_DENSE_INDEX
+             andalso arc_rt_array_ffi:chain_free(St, element(?AGENT_CELLS, St), Proto, Len,
+                                                 Len1 - Len) of
         false -> miss;
         Free ->
-            {Items1, Gone} = spliced(Items, At, Count, New),
-            made(kept(arc_rt_obj_ffi:remembering(Free, St), This, Items1, Proto), Gone, Proto)
+            {Off, Slots, Gone} = spliced(Items, At, Count, New),
+            St1 = arc_rt_obj_ffi:remembering(Free, St),
+            made(with(St1, This, cell_at(Off, Slots, Len1, Proto)), Gone, Proto)
     end.
 
 %% of an array that has more length than items, or begins after some empty slots
@@ -262,15 +307,27 @@ part(_, _, Items, _, From, To) ->
     end.
 
 %% with New in place of the Count items from At on, and those
+spliced({?VEC_TAG, _, _, _, _, _} = Items, At, Count, New) ->
+    {?SOME, Gone} = ?TREE:range_list(Items, At, Count),
+    {Off, Slots} = case New of
+        [] when At =:= 0 -> ?TREE:drop_first(0, Items, Count);
+        _ when At =:= 0, Count =:= 0 -> ?TREE:prepend(0, Items, New);
+        _ when length(New) =:= Count -> {0, put_from(New, At, Items)};
+        _ -> ?TREE:splice(0, Items, At, Count, New)
+    end,
+    {Off, Slots, ?TREE:from_list(Gone)};
 spliced(Items, At, 1, []) ->
-    {erlang:delete_element(At + 1, Items), {element(At + 1, Items)}};
+    {0, erlang:delete_element(At + 1, Items), {element(At + 1, Items)}};
 spliced(Items, At, 1, [V]) ->
-    {setelement(At + 1, Items, V), {element(At + 1, Items)}};
-spliced(Items, At, 0, [V]) -> {?TREE:inserted(At, V, Items), {}};
+    {0, setelement(At + 1, Items, V), {element(At + 1, Items)}};
+spliced(Items, At, 0, [V]) -> {0, ?TREE:inserted(At, V, Items), {}};
 spliced(Items, At, Count, New) ->
     {Before, Rest} = lists:split(At, tuple_to_list(Items)),
     {Gone, After} = lists:split(Count, Rest),
-    {?TREE:from_list(Before ++ New ++ After), list_to_tuple(Gone)}.
+    {0, ?TREE:from_list(Before ++ New ++ After), list_to_tuple(Gone)}.
+
+put_from([V | Vs], I, Items) -> put_from(Vs, I + 1, ?TREE:set(I, V, Items));
+put_from([], _, Items) -> Items.
 
 %% of items that have no holes
 few(_, _, From, To) when From >= To -> {};
@@ -289,6 +346,18 @@ with_after(St, Proto, {?VEC_TAG, _, _, _, _, _} = Items, Len, More, Count)
 with_after(_, _, Items, Len, More, Count) when Len + Count =< ?MAX_DENSE_INDEX ->
     ?TREE:is_whole(Items) andalso ?TREE:joined(Items, More);
 with_after(_, _, _, _, _, _) -> miss.
+
+%% {one, items} where the result has those of one array alone
+joins({}, [V], Proto, Cells) when ?IS_HANDLE(V) ->
+    case arc_rt_arena_ffi:get(V, Cells) of
+        {?SARRAY_TAG, Items, Proto} ->
+            case ?TREE:is_whole(Items) of
+                true -> {one, Items};
+                false -> miss
+            end;
+        _ -> given([V], Proto, Cells)
+    end;
+joins(_, Args, Proto, Cells) -> given(Args, Proto, Cells).
 
 %% every value that concat's arguments stand for
 given([V | Args], Proto, Cells) when ?IS_HANDLE(V) ->
@@ -332,7 +401,7 @@ no_index_above(St, Proto, Len) ->
 %% §10.4.2.2 the agent if what a method makes from an array with that prototype is another
 %% plain one, and no if it may not be. What was proved of the running realm's class is kept
 species(St, {?SOME, Proto}) when tuple_size(St) =:= ?AGENT_SIZE ->
-    {?BUILTINPAIR_TAG, Own, Class} = Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
+    {?BUILTINPAIR_TAG, Own, Class, _} = Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
     Callees = ?STORED(?STORE_CALLEES, St),
     if
         Proto =/= Own -> no;

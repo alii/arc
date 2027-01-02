@@ -5,6 +5,7 @@
          global_get_ic/3, global_get_ic_fill/3]).
 
 -include("arc_rt_layout.hrl").
+-include("arc_rt_arena.hrl").
 
 -compile({inline, [writable_slot/2]}).
 
@@ -29,7 +30,7 @@ global_get_ic_fill(St, K, Site) ->
         _ -> 0
     end,
     GId = element(?REALM_GLOBAL_OBJECT, element(?AGENT_REALM, St1)),
-    Cell = arc_rt_arena_ffi:get(GId, element(?AGENT_CELLS, St1)),
+    Cell = arena_get(GId, element(?AGENT_CELLS, St1)),
     Entry = case N < ?IC_GLOBAL_REFILLS andalso global_plain(Cell, K, V) of
         true -> {?IC_GLOBAL, K, ?STORED(?STORE_GLOBAL_EPOCH, St1), V, N};
         false -> ?IC_OFF
@@ -60,7 +61,7 @@ unless_virtual(Cell, K, V) ->
 get_named_ic_shaped(St, Id, K, Site) when ?IS_HANDLE(Id) ->
     case ?STORED(?STORE_ICS, St) of
         #{Site := {?IC_READ, K, Offs}} ->
-            case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
+            case arena_get(Id, element(?AGENT_CELLS, St)) of
                 Cell when ?IS_SHAPED(Cell) ->
                     case Offs of
                         #{?SHAPE_ID(Cell) := Off} -> ?SLOT_AT(Cell, Off);
@@ -74,7 +75,7 @@ get_named_ic_shaped(_, _, _, _) -> miss.
 
 %% bare value or miss; on miss arc_rt_obj_ffi:get_named fills the ic
 get_named_ic(St, Id, K, Site) when ?IS_HANDLE(Id) ->
-    Cell = arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)),
+    Cell = arena_get(Id, element(?AGENT_CELLS, St)),
     case element(1, Cell) of
         {Sid, _} ->
             case ?STORED(?STORE_ICS, St) of
@@ -107,7 +108,7 @@ get_named_ic(_, _, _, _) -> miss.
 set_named(St, Obj, K, V, Strict)
   when ?IS_HANDLE(Obj), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Obj, Cells) of
+    case arena_get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
             case writable_slot(Cell, K) of
                 Off when is_integer(Off) ->
@@ -140,7 +141,7 @@ set_named(St, Obj, K, V, Strict) ->
 set_named_ic(St, Obj, K, V, Strict, Site)
   when ?IS_HANDLE(Obj), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Obj, Cells) of
+    case arena_get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell) ->
             case writable_slot(Cell, K) of
                 new ->
@@ -173,7 +174,7 @@ writable_slot(Cell, K) ->
 set_named_init_ic(St, Obj, Keys, Vals, Strict, Site)
   when ?IS_HANDLE(Obj), tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Obj, Cells) of
+    case arena_get(Obj, Cells) of
         Cell when ?CAN_GROW(Cell) ->
             shaped_init(St, Cells, Obj, Cell, Obj, Keys, Vals,
                         Strict, Site);
@@ -210,7 +211,7 @@ with_slots({Shape, _}, Cell, Vals) ->
 
 chain_same(_, ?NONE, []) -> true;
 chain_same(Cells, {?SOME, PId}, [{PId, PCell} | Rest]) ->
-    case arc_rt_arena_ffi:get(PId, Cells) of
+    case arena_get(PId, Cells) of
         PCell -> chain_same(Cells, ?PROTO_OF(PCell), Rest);
         _ -> false
     end;
@@ -220,7 +221,7 @@ chain_same(_, _, _) -> false.
 init_fill(St, Id, Sid, Proto, Keys, Site)
   when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    Cell = arc_rt_arena_ffi:get(Id, Cells),
+    Cell = arena_get(Id, Cells),
     Shapes = ?STORED(?STORE_SHAPES, St),
     Ics = ?STORED(?STORE_ICS, St),
     Entry = case ?IS_SHAPED(Cell)
@@ -257,7 +258,7 @@ appended(Shapes, Sid, [K | Ks]) ->
 chain_of(_, ?NONE, _, Acc) -> lists:reverse(Acc);
 chain_of(_, _, 0, _) -> none;
 chain_of(Cells, {?SOME, PId}, Fuel, Acc) ->
-    case arc_rt_arena_ffi:get(PId, Cells) of
+    case arena_get(PId, Cells) of
         PCell when element(1, PCell) =:= ?SOBJECT_TAG;
                    ?IS_SHAPED(PCell);
                    element(1, PCell) =:= ?SARRAY_TAG;
@@ -271,7 +272,7 @@ chain_of(_, _, _, _) -> none.
 
 set_named_many(St, Obj, Keys, Vals, Strict) when ?IS_HANDLE(Obj) ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Obj, Cells) of
+    case arena_get(Obj, Cells) of
         Cell when ?CAN_GROW(Cell) ->
             shaped_run(St, Cells, Obj, Obj, Cell, Keys, Vals, Strict,
                        ?STORED(?STORE_SHAPES, St), false);

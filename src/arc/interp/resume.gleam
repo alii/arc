@@ -180,7 +180,6 @@ pub fn start_coroutine(
         depth: agent.call_depth,
         try_stack: [],
         call_args: thread.kept_arguments(template, args),
-        eval_env: None,
       ),
     )
   let resume = fn(agent: Agent, value: JsVal) {

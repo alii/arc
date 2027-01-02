@@ -29,7 +29,7 @@ sort(Kind, Bin) ->
         [Run] -> Run;
         _ -> merged(Kind, Size, PerRun * Size, Runs)
     end,
-    arc_rt_buffer_ffi:kept(with_apart(Kind, Apart, Sorted)).
+    arc_bytes_ffi:kept(with_apart(Kind, Apart, Sorted)).
 
 %% the numbers of a tree array from the lowest up, or for -1 from the highest down. False
 %% when something else or a -0 is among them
@@ -125,7 +125,7 @@ with_apart(Kind, {Lowest, Zeros, Highest, Nans}, Sorted) ->
         0 -> {<<>>, Sorted};
         _ -> split_binary(Sorted, Size * first(Kind, Size, Sorted, 0.0, false))
     end,
-    Times = fun(N, V) -> binary:copy(encoded(Kind, [V], <<>>), N) end,
+    Times = fun(N, V) -> arc_rt_utf8_ffi:repeat(encoded(Kind, [V], <<>>), N) end,
     iolist_to_binary([Times(Lowest, js_neg_inf), Below, Times(Zeros, -0.0), Above,
                       Times(Highest, js_inf), Times(Nans, js_nan)]).
 

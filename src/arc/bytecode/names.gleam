@@ -139,6 +139,8 @@ pub const to_string = Named(3_179_597_896_773_278, "toString")
 
 pub const value = Named(6_431_809_066_390, "value")
 
+pub const value_of = Named(421_515_038_974_885_274, "valueOf")
+
 pub const with = Named(25_193_468_322, "with")
 
 pub const writable = Named(3_233_293_559_966_870, "writable")
@@ -208,6 +210,7 @@ pub const all: List(PropertyKey) = [
   to_locale_string,
   to_string,
   value,
+  value_of,
   with,
   writable,
 ]

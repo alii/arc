@@ -3,7 +3,9 @@
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
 -export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
-         from_entries/2, for_in/2, loop/2, listed/3, next_listed/2]).
+         from_entries/2, for_in/2, loop/2, loop_start/2, loop_next/2, listed/3, next_listed/2, items/2, names/2,
+         array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2, of_names/2,
+         shape_of/2, as_assigned/1, object_of/2, filled_from/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -29,7 +31,7 @@ bare_proto({?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true}) when Prop
 bare_proto(_) -> miss.
 
 %% a copy that is all there is to its object is its source but for the prototype,
-%% when that has a shape, or more properties than a shape holds
+%% when that has a shape, or elements, or more properties than a shape holds
 same_but_proto(_, miss, _) -> miss;
 same_but_proto(St, Proto, Source) when ?IS_SHAPED(Source) ->
     case element(?SHAPE_COPIES, shape_of(St, Source)) of
@@ -39,14 +41,27 @@ same_but_proto(St, Proto, Source) when ?IS_SHAPED(Source) ->
         true -> setelement(2, Source, Proto);
         false -> miss
     end;
-same_but_proto(_, Proto, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, _})
-  when map_size(Props) > ?MAX_SHAPE_SLOTS; Elems =/= ?ELEMS_NONE ->
-    case all_as_assigned(maps:next(maps:iterator(Props)), true) of
-        true -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true};
-        locked -> {?SOBJECT_TAG, ?ORDINARY, Proto, unlocked(Props), Elems, true};
-        false -> miss
+same_but_proto(_, Proto, {?SARRAY_TAG, Items, _}) when Items =/= {} ->
+    {?SOBJECT_TAG, ?ORDINARY, Proto, #{}, {?ELEMS_DENSE, Items}, true};
+same_but_proto(_, Proto, {?SOBJECT_TAG, Kind, _, Props, Elems, _})
+  when Kind =:= ?ORDINARY, map_size(Props) > ?MAX_SHAPE_SLOTS;
+       Kind =:= ?ORDINARY, Elems =/= ?ELEMS_NONE;
+       element(1, Kind) =:= ?ARRAYOBJ_TAG, element(1, Elems) =:= ?ELEMS_DENSE;
+       element(1, Kind) =:= ?ARRAYOBJ_TAG, element(1, Elems) =:= ?ELEMS_SPARSE ->
+    case as_assigned(Props) of
+        miss -> miss;
+        Props1 -> {?SOBJECT_TAG, ?ORDINARY, Proto, Props1, Elems, true}
     end;
 same_but_proto(_, _, _) -> miss.
+
+%% the properties of a dictionary as assignments would have made them, or miss when some
+%% are of a kind that they don't make
+as_assigned(Props) ->
+    case all_as_assigned(maps:next(maps:iterator(Props)), true) of
+        true -> Props;
+        locked -> unlocked(Props);
+        false -> miss
+    end.
 
 %% whether every entry is a property as an assignment makes them, or locked when some
 %% are that but for what may be done to them
@@ -139,18 +154,22 @@ shaped_merge([{K, V} | Pairs], Shapes, Cell) ->
 %% unless there are getters to run
 all_pairs(St, Cell) when ?IS_SHAPED(Cell) ->
     with_slots(element(?SHAPE_KEYS, shape_of(St, Cell)), tuple_size(Cell), Cell, []);
-all_pairs(_, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) when ?IS_PLAIN_KIND(Kind) ->
+all_pairs(_, {?SARRAY_TAG, Items, _}) -> numbers(arc_rt_elements_ffi:numbered({?ELEMS_DENSE, Items}));
+all_pairs(_, {?SOBJECT_TAG, Kind, _, Props, Elems, _})
+  when ?IS_PLAIN_KIND(Kind); element(1, Kind) =:= ?ARRAYOBJ_TAG ->
     Numbers = arc_rt_elements_ffi:numbered(Elems),
     case map_size(Props) of
-        0 -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers];
+        0 -> numbers(Numbers);
         Size when Size >= ?LARGE_DICTIONARY ->
             case in_turn(Props, fun pair/4) of
                 miss -> sorted_pairs(Props, Numbers);
-                Pairs -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers] ++ Pairs
+                Pairs -> numbers(Numbers) ++ Pairs
             end;
         _ -> sorted_pairs(Props, Numbers)
     end;
 all_pairs(_, _) -> miss.
+
+numbers(Numbers) -> [{{?KEY_INDEX, I}, V} || {I, V} <- Numbers].
 
 sorted_pairs(Props, Numbers) ->
     Found = [{?BEFORE_NAMES(I), {{?KEY_INDEX, I}, V}} || {I, V} <- Numbers],
@@ -231,7 +250,16 @@ assign(St, To, SId) when ?IS_HANDLE(SId), ?IS_HANDLE(To) ->
     Cells = element(?AGENT_CELLS, St),
     Target = arc_rt_arena_ffi:get(To, Cells),
     Source = arc_rt_arena_ffi:get(SId, Cells),
-    case same_but_proto(St, bare_proto(Target), Source) of
+    Whole = case {Target, Source} of
+        %% with a gap at its end the source is longer than what it makes of an empty array
+        {{?SARRAY_TAG, {}, Proto}, {?SARRAY_TAG, Items, _}} ->
+            case Items =/= {} andalso arc_tree_array_ffi:is_whole(Items) of
+                true -> {?SARRAY_TAG, Items, Proto};
+                false -> miss
+            end;
+        _ -> same_but_proto(St, bare_proto(Target), Source)
+    end,
+    case Whole of
         miss -> assign_each(St, Cells, To, Target, all_pairs(St, Source));
         NewCell ->
             case takes_all(St, Cells, ?PROTO_OF(NewCell), NewCell) of
@@ -244,6 +272,8 @@ assign(_, _, _) -> copy_miss.
 
 %% true | false | {true, St1}: whether a chain leaves alone each write that makes Cell.
 %% Writing __proto__ sets the prototype of an object instead
+takes_all(St, Cells, Proto, {?SARRAY_TAG, _, _}) ->
+    arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto);
 takes_all(St, Cells, Proto, {?SOBJECT_TAG, _, _, Props, _, _}) ->
     case takes_any_name(St, Proto) andalso not is_map_key(?KEY_ID(?PROTO_KEY), Props) of
         true -> arc_rt_obj_ffi:index_chain_plain(St, Cells, Proto);
@@ -331,9 +361,9 @@ rest_of(St, Pairs, Bound) ->
         miss ->
             case 'arc@rt@obj':shape_through(St, [K || {K, _} <- Left]) of
                 {?SOME, {Shape, St1}} -> new_rest(St1, Shape, Left);
-                ?NONE -> dictionary_of(St, Left)
+                ?NONE -> made(dictionary_of(St, Left))
             end;
-        none -> dictionary_of(St, Left);
+        none -> made(dictionary_of(St, Left));
         Shape -> new_rest(St, Shape, Left)
     end.
 
@@ -516,17 +546,51 @@ any_index([{{?KEY_INDEX, _}, _} | _]) -> true;
 any_index([_ | Pairs]) -> any_index(Pairs);
 any_index([]) -> false.
 
-of_pairs(St, Pairs) ->
+%% a new plain object with these properties, of which the last with a key counts
+of_pairs(St, Pairs) -> made(object_of(St, Pairs)).
+
+%% its cell
+object_of(St, Pairs) ->
     case length(Pairs) =< ?MAX_SHAPE_SLOTS andalso not any_index(Pairs)
          andalso shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St), new_object(St)) of
         miss ->
             case 'arc@rt@obj':shape_through(St, keys_of(Pairs, #{})) of
                 {?SOME, {_, St1}} ->
-                    made(St1, shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St1), new_object(St)));
+                    {shaped_merge(Pairs, ?STORED(?STORE_SHAPES, St1), new_object(St)), St1};
                 ?NONE -> dictionary_of(St, Pairs)
             end;
         false -> dictionary_of(St, Pairs);
-        Cell -> made(St, Cell)
+        Cell -> {Cell, St}
+    end.
+
+%% the same of names as text. Most often an object with these names was made before
+of_names(St, Named) ->
+    case named_cell(Named, ?STORED(?STORE_SHAPES, St), ?PLAIN_EMPTY_HELD, []) of
+        miss -> of_named_pairs(St, [{arc_bytecode_key_ffi:of_text(Name), V} || {Name, V} <- Named]);
+        {Held, Values} -> arc_rt_store_ffi:cell_new(St, list_to_tuple([Held, object_proto(St) | Values]))
+    end.
+
+named_cell([{Name, V} | Named], Shapes, {Sid, Places}, Values) ->
+    case arc_bytecode_key_ffi:of_text(Name) of
+        {?KEY_NAMED, Id, _} = K when not is_map_key(Id, Places) ->
+            case arc_rt_obj_ffi:shaped_next(Shapes, Sid, K) of
+                miss -> miss;
+                To -> named_cell(Named, Shapes, To, [V | Values])
+            end;
+        _ -> miss
+    end;
+named_cell([], _, Held, Values) -> {Held, lists:reverse(Values)}.
+
+of_named_pairs(St, Pairs) ->
+    case of_pairs(St, Pairs) of
+        {made, Handle, St1} -> {Handle, St1};
+        %% two of the names share a number
+        not_plain ->
+            {made, Handle, St1} = made(St, new_object(St)),
+            {Handle, lists:foldl(fun({K, V}, St2) ->
+                {true, St3} = 'arc@rt@obj':define_own_data(St2, Handle, K, V, true, true, true),
+                St3
+            end, St1, Pairs)}
     end.
 
 new_object(St) -> {?PLAIN_EMPTY_HELD, object_proto(St)}.
@@ -537,13 +601,17 @@ keys_of([{K, _} | Pairs], Seen) -> [K | keys_of(Pairs, Seen#{K => true})];
 keys_of([], _) -> [].
 
 dictionary_of(St, Pairs) ->
+    filled_from(St, {?SOBJECT_TAG, ?ORDINARY, object_proto(St), #{}, ?ELEMS_NONE, true}, Pairs).
+
+%% an SObject with nothing in it once it has these
+filled_from(St, Empty, Pairs) ->
     {Numbers, Names} = lists:partition(fun({K, _}) -> element(1, K) =:= ?KEY_INDEX end, Pairs),
     {[], Elems} = merge_numbers(Numbers, #{}, ?ELEMS_NONE),
     case merge_pairs(Names, #{}, element(?AGENT_PROP_SEQ, St)) of
         miss -> not_plain;
         {Props, Seq} ->
-            made(setelement(?AGENT_PROP_SEQ, St, Seq),
-                 {?SOBJECT_TAG, ?ORDINARY, object_proto(St), Props, Elems, true})
+            {setelement(?SOBJECT_PROPS, setelement(?SOBJECT_ELEMENTS, Empty, Elems), Props),
+             setelement(?AGENT_PROP_SEQ, St, Seq)}
     end.
 
 add_rows([KV | Left], Proto, Cells, Id, Rows) ->
@@ -554,6 +622,9 @@ add_rows([], _, Cells, Id, Rows) -> {lists:reverse(Rows), Cells, Id}.
 array_of(St, Items) -> made(St, {?SARRAY_TAG, Items, array_proto(St)}).
 
 array_proto(St) -> ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)).
+
+made({Cell, St}) -> made(St, Cell);
+made(not_plain) -> not_plain.
 
 made(St, Cell) ->
     {Handle, St1} = arc_rt_store_ffi:cell_new(St, Cell),
@@ -592,7 +663,7 @@ for_in(_, _) -> miss.
 
 %% what a loop over Obj has yet to go to, with Obj and what tells that it still has all of
 %% it: [Who | Keys], or [Who | I] when the rest is the elements from I on, whose keys
-%% are made on the way
+%% are made on the way. So are the keys that stand in Keys as an integer, a PLACE
 loop(St, Obj) ->
     Cells = element(?AGENT_CELLS, St),
     case ?IS_HANDLE(Obj) andalso arc_rt_arena_ffi:get(Obj, Cells) of
@@ -602,8 +673,59 @@ loop(St, Obj) ->
                 true -> {[{for_in, Obj, ?ITEM_COUNT(Items)} | 0], St};
                 false -> loop_over(Obj, for_in(St, Obj))
             end;
+        {?SOBJECT_TAG, Kind, Proto, Props, Elems, _} when ?IS_PLAIN_KIND(Kind) ->
+            case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS) andalso places(Props, Elems) of
+                false -> loop_over(Obj, for_in(St, Obj));
+                Places -> {[{for_in, Obj, none} | Places], St}
+            end;
         _ -> loop_over(Obj, for_in(St, Obj))
     end.
+
+%% the same for any value, and its next key with the rest or []
+loop_start(St, Obj) ->
+    case loop(St, Obj) of
+        miss ->
+            {Keys, St1} = 'arc@rt@obj':for_in_keys(St, Obj),
+            {listed(St1, Obj, Keys), St1};
+        Found -> Found
+    end.
+
+loop_next(St, Loop) ->
+    case next_listed(element(?AGENT_CELLS, St), Loop) of
+        done -> [];
+        Next -> Next
+    end.
+
+%% a short name's slot says what the name is, and an index has its own. A slot can be as
+%% large as an object's reference, which the collector would follow
+-define(NAME_PLACE(Slot), ((Slot) bsr 2)).
+-define(PLACE_SLOT(Place), (((Place) bsl 2) bor 2)).
+
+places(Props, Elems) when Props =:= #{} ->
+    [?INDEX_SLOT(I) || {I, _} <- arc_rt_elements_ffi:numbered(Elems)];
+places(Props, Elems) ->
+    Found = [{?BEFORE_NAMES(I), ?INDEX_SLOT(I)}
+             || {I, _} <- arc_rt_elements_ffi:numbered(Elems)],
+    places(maps:to_list(Props), map_size(Props) + length(Found), Found).
+
+places([{Slot, [_ | Meta]} | Rest], Most, Found) when ?IS_ENUMERABLE(Meta) ->
+    places(Rest, Most, [{?META_SEQ(Meta), ?NAME_PLACE(Slot)} | Found]);
+places([{Slot, {Text, _, Meta}} | Rest], Most, Found)
+  when ?IS_ENUMERABLE(Meta), ?IS_NAMED_SLOT(Slot) ->
+    places(Rest, Most, [{?META_SEQ(Meta), arc_rt_js_string_ffi:from_text(Text)} | Found]);
+places([{Slot, {_, _, Meta}} | Rest], Most, Found)
+  when ?IS_ENUMERABLE(Meta), ?IS_INDEX_SLOT(Slot) ->
+    places(Rest, Most, [{?BEFORE_NAMES(?INDEX_SLOT(Slot)), Slot} | Found]);
+places([{Slot, {Text, Accessor}} | Rest], Most, Found)
+  when element(?ACCESSORPROPERTY_ENUMERABLE, Accessor), ?IS_NAMED_SLOT(Slot) ->
+    Seq = element(?ACCESSORPROPERTY_SEQ, Accessor),
+    places(Rest, Most, [{Seq, arc_rt_js_string_ffi:from_text(Text)} | Found]);
+places([{Slot, {_, Accessor}} | Rest], Most, Found)
+  when element(?ACCESSORPROPERTY_ENUMERABLE, Accessor), ?IS_INDEX_SLOT(Slot) ->
+    places(Rest, Most, [{?BEFORE_NAMES(?INDEX_SLOT(Slot)), Slot} | Found]);
+places([{_, {?MOVED, _, _, _}} | _], _, _) -> false;
+places([_ | Rest], Most, Found) -> places(Rest, Most, Found);
+places([], Most, Found) -> in_order(Found, Most).
 
 loop_over(Obj, {plain_keys, Keys, St}) -> {listed(St, Obj, Keys), St};
 loop_over(_, miss) -> miss.
@@ -618,6 +740,25 @@ listed(St, Obj, Keys) ->
     [{for_in, Obj, Shape} | Keys].
 
 %% the next key and the rest of the loop, without the keys whose property is gone
+next_listed(Cells, [{_, Obj, _} = Who | [Place | Keys]]) when is_integer(Place), Place > 0 ->
+    Slot = ?PLACE_SLOT(Place),
+    Cell = arc_rt_arena_ffi:get(Obj, Cells),
+    case Cell of
+        {?SOBJECT_TAG, _, _, #{Slot := _}, _, _} ->
+            [arc_rt_js_string_ffi:from_text(arc_bytecode_key_ffi:spelled(Slot)), Who | Keys];
+        _ ->
+            Text = arc_bytecode_key_ffi:spelled(Slot),
+            case may_have(Cells, Cell, {?KEY_NAMED, Slot, Text}, ?MAX_PROTO_HOPS) of
+                true -> [arc_rt_js_string_ffi:from_text(Text), Who | Keys];
+                false -> next_listed(Cells, [Who | Keys])
+            end
+    end;
+next_listed(Cells, [{_, Obj, _} = Who | [Place | Keys]]) when is_integer(Place) ->
+    Idx = ?INDEX_SLOT(Place),
+    case may_have(Cells, arc_rt_arena_ffi:get(Obj, Cells), {?KEY_INDEX, Idx}, ?MAX_PROTO_HOPS) of
+        true -> [integer_to_binary(Idx), Who | Keys];
+        false -> next_listed(Cells, [Who | Keys])
+    end;
 next_listed(Cells, [{_, Obj, Shape} = Who | [Key | Keys]]) when ?IS_HANDLE(Obj) ->
     case arc_rt_arena_ffi:get(Obj, Cells) of
         Cell when ?IS_SHAPED(Cell), ?SHAPE_ID(Cell) =:= Shape -> [Key, Who | Keys];
@@ -650,10 +791,15 @@ may_have(Cells, Cell, K, Fuel) ->
             has_element({?ELEMS_DENSE, Items}, K) orelse may_inherit(Cells, Proto, K, Fuel - 1);
         {?SOBJECT_TAG, Kind, Proto, Props, Els, _} ->
             arc_rt_prop_map_ffi:has_key(Props, K) orelse has_element(Els, K)
-                orelse not arc_rt_obj_ffi:index_writes_pass(Kind)
+                orelse (is_tuple(Kind) andalso may_hold_more(Kind, K))
                 orelse may_inherit(Cells, Proto, K, Fuel - 1);
         _ -> true
     end.
+
+%% whether an object of a kind can have K where neither its props nor its elements tell
+may_hold_more(Kind, {?KEY_INDEX, _}) -> not arc_rt_obj_ffi:index_writes_pass(Kind);
+may_hold_more(Kind, _) ->
+    element(1, Kind) =:= ?PROXYOBJ_TAG orelse element(1, Kind) =:= ?MODULENS_TAG.
 
 may_inherit(_, ?NONE, _, _) -> false;
 may_inherit(Cells, {?SOME, Id}, K, Fuel) ->

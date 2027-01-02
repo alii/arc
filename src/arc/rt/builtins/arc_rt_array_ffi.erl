@@ -204,16 +204,52 @@ forward_hole(Els, Idx, End) ->
         _ -> forward_hole(Els, Idx + 1, End)
     end.
 
-scan_backward(_, _, Idx, _) when Idx < 0 -> absent;
-scan_backward(Els, Search, Idx, Eq) ->
+scan_backward(Els, {?STR_TAG, _, _, _} = Search, Idx, Eq) when not ?IS_ONE_TERM(Search) ->
+    backward_each(Els, Search, Idx, Eq);
+scan_backward({?ELEMS_DENSE, Slots}, Search, Idx, strict) when Search =/= js_nan ->
+    backward(compared(Search), Slots, Search, Idx);
+scan_backward(Els, Search, Idx, Eq) -> backward_each(Els, Search, Idx, Eq).
+
+backward_each(_, _, Idx, _) when Idx < 0 -> absent;
+backward_each(Els, Search, Idx, Eq) ->
     case elem_at(Els, Idx) of
         ?ELEMS_HOLE -> {hole_at, Idx};
         V ->
             case eq(Eq, V, Search) of
                 true -> {match, Idx};
-                false -> scan_backward(Els, Search, Idx - 1, Eq)
+                false -> backward_each(Els, Search, Idx - 1, Eq)
             end
     end.
+
+%% a run of slots at a time
+backward(_, _, _, Idx) when Idx < 0 -> absent;
+backward(How, Slots, Search, Idx) ->
+    case arc_tree_array_ffi:run_at(Idx, Slots) of
+        none -> {hole_at, Idx};
+        {From, Run} ->
+            Found = case How of
+                exact -> exact_before(Run, Search, Idx - From + 1);
+                number -> number_before(Run, Search, Idx - From + 1)
+            end,
+            if
+                Found =:= 0 -> backward(How, Slots, Search, From - 1);
+                element(Found, Run) =:= ?ELEMS_HOLE -> {hole_at, From + Found - 1};
+                true -> {match, From + Found - 1}
+            end
+    end.
+
+%% both give the last of the first K slots that is Search or a hole, or else 0
+exact_before(Run, Search, K)
+  when K >= 4, ?NOT_EXACT(K), ?NOT_EXACT(K - 1), ?NOT_EXACT(K - 2), ?NOT_EXACT(K - 3) ->
+    exact_before(Run, Search, K - 4);
+exact_before(Run, Search, K) when K > 0, ?NOT_EXACT(K) -> exact_before(Run, Search, K - 1);
+exact_before(_, _, K) -> K.
+
+number_before(Run, Search, K)
+  when K >= 4, ?NOT_NUMBER(K), ?NOT_NUMBER(K - 1), ?NOT_NUMBER(K - 2), ?NOT_NUMBER(K - 3) ->
+    number_before(Run, Search, K - 4);
+number_before(Run, Search, K) when K > 0, ?NOT_NUMBER(K) -> number_before(Run, Search, K - 1);
+number_before(_, _, K) -> K.
 
 eq(strict, A, B) -> arc_rt_val_ffi:strict_eq(A, B);
 eq(same_value_zero, A, B) -> arc_rt_val_ffi:same_value_zero(A, B).
@@ -257,9 +293,28 @@ push(St, Id, Args) when ?IS_HANDLE(Id) ->
                             {pushed, NewLen, ?GROWN(St1, Len, NewLen)}
                     end
             end;
-        _ -> push_miss
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} -> push_miss;
+        _ -> push_to_object(St, Id, Args)
     end;
 push(_, _, _) -> push_miss.
+
+%% one with a plain length of its own, when what it gets are plain properties too
+push_to_object(St, Id, Args) ->
+    case arc_rt_obj_ffi:get_named_data(St, Id, ?LENGTH_KEY) of
+        Len when ?IS_INT(Len), Len >= 0, Len =< ?MAX_DENSE_INDEX ->
+            case arc_rt_obj_ffi:set_prop_own_data(St, Id, ?LENGTH_KEY, Len + length(Args)) of
+                miss -> push_miss;
+                St1 -> put_after(Args, Len, Id, St1)
+            end;
+        _ -> push_miss
+    end.
+
+put_after([V | Vs], Len, Id, St) ->
+    case arc_rt_obj_ffi:set_elem(St, Id, Len, V) of
+        miss -> push_miss;
+        St1 -> put_after(Vs, Len + 1, Id, St1)
+    end;
+put_after([], Len, _, St) -> {pushed, Len, St}.
 
 %% the same for one value, when Cell is the array's
 push_one(St, Id, {?SARRAY_TAG, Items, Proto}, V) ->
@@ -397,6 +452,7 @@ piece(Els, Idx, Count, Sep) ->
 without_seps([Text], Acc) -> [Text | Acc];
 without_seps([Text, _ | Rest], Acc) -> without_seps(Rest, [Text | Acc]).
 
+texts([V | Rest], Sep) when is_binary(V) -> [Sep, V | texts(Rest, Sep)];
 texts([V | Rest], Sep) -> [Sep, text(V) | texts(Rest, Sep)];
 texts([], _) -> [].
 

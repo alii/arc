@@ -134,10 +134,9 @@ fn inspect_object(
         SetIterator(..) -> "Object [Set Iterator] {}"
         MapIterator(..) -> "Object [Map Iterator] {}"
         AsyncFromSyncIterator(..) -> "Object [Async-from-Sync Iterator] {}"
-        DateObj(ms:) ->
-          case ms {
-            types.JInt(_) | types.JFloat(_) ->
-              "Date(" <> rt_val.jsnum_to_string(ms) <> ")"
+        DateObj(time:) ->
+          case classify(time) {
+            types.KNum(types.JInt(t)) -> "Date(" <> int.to_string(t) <> ")"
             _ -> "Invalid Date"
           }
         RegExpObj(source:, flags:, ..) -> {

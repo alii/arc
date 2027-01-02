@@ -31,7 +31,7 @@
 %% nested constant array literals arrive as {js_alit, Elems}
 array_lit(St, Elems) ->
     {Vs, St1} = array_lit_elems(Elems, St, []),
-    'arc@rt@obj':new_array(St1, Vs).
+    arc_rt_store_ffi:new_array(St1, Vs).
 
 array_lit_elems([{js_alit, Sub} | T], St, Acc) ->
     {V, St1} = array_lit(St, Sub),
@@ -91,14 +91,14 @@ read_named(St, Cells, Recv, Cell, K, _)
             case element(?SOBJECT_PROPS, Cell) of
                 #{?KEY_ID(K) := [V | _]} -> {V, St};
                 #{?KEY_ID(K) := {T, V, _}} when ?IS_TEXT_OF(T, K) -> {V, St};
-                #{?KEY_ID(K) := _} -> general_get(St, Recv, K);
+                #{?KEY_ID(K) := _} -> get_computed(St, Recv, K);
                 _ ->
                     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St),
                                element(?SOBJECT_PROTO, Cell), Recv, K)
             end;
         false when element(1, Kind) =:= ?ARRAYOBJ_TAG ->
             {element(?ARRAYOBJ_LENGTH, Kind), St};
-        false -> general_get(St, Recv, K)
+        false -> get_computed(St, Recv, K)
     end;
 read_named(St, _, _, {?SARRAY_TAG, Items, _}, ?LENGTH_KEY_BY_ID, _) -> {?ITEM_COUNT(Items), St};
 read_named(St, _, _, {?SARGUMENTS_TAG, Items, _, _}, ?LENGTH_KEY_BY_ID, _) ->
@@ -116,11 +116,11 @@ read_named(St, Cells, Recv, {?STYPEDARRAY_TAG, _, _, _, _, Proto}, K, _) ->
     end;
 read_named(St, Cells, Recv, {?SBUFFER_TAG, _, Proto}, K, _) ->
     read_proto(St, Cells, ?STORED(?STORE_SHAPES, St), {?SOME, Proto}, Recv, K);
-read_named(St, _, Recv, _, K, _) -> general_get(St, Recv, K).
+read_named(St, _, Recv, _, K, _) -> get_computed(St, Recv, K).
 
 read_proto(St, Cells, Shapes, Proto, Recv, K) ->
     case proto_read(Cells, Shapes, Proto, K, ?MAX_PROTO_HOPS) of
-        miss -> general_get(St, Recv, K);
+        miss -> get_computed(St, Recv, K);
         V -> {V, St}
     end.
 
@@ -135,7 +135,15 @@ read_prim(St, Recv, K) -> general_get(St, Recv, K).
 read_wrapper(St, Which, Recv, K) ->
     Pair = element(Which, element(?AGENT_REALM, St)),
     read_proto(St, element(?AGENT_CELLS, St), ?STORED(?STORE_SHAPES, St),
-               {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, Recv, K).
+               element(?BUILTINPAIR_AS_PROTO, Pair), Recv, K).
+
+%% of an object that has no such value
+get_computed(St, Recv, K) ->
+    case arc_rt_accessors_ffi:find(St, Recv, K) of
+        {accessor, {?SOME, Getter}, _} -> arc_rt_call_ic_ffi:getter(St, Getter, Recv);
+        {accessor, ?NONE, _} -> {undefined, St};
+        no_accessor -> general_get(St, Recv, K)
+    end.
 
 general_get(St, Recv, K) ->
     'arc@rt@obj':get_prop(St, Recv, K).
@@ -169,6 +177,8 @@ proto_read(Cells, Shapes, {?SOME, Id}, K, Fuel) ->
                                        Fuel - 1)
                     end
             end;
+        {?SARRAY_TAG, _, Proto} when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
+            proto_read(Cells, Shapes, Proto, K, Fuel - 1);
         _ -> miss
     end;
 proto_read(_, _, _, _, _) -> miss.
@@ -426,9 +436,11 @@ with_props(Cell, Props) when tuple_size(Cell) =:= ?SOBJECT_SIZE ->
 set_named(St, Obj, K, V, Strict) ->
     case set_prop_own_data(St, Obj, K, V) of
         miss ->
-            {_, St1} = case Strict of
-                true -> 'arc@rt@obj':set_prop_strict(St, Obj, K, V);
-                false -> 'arc@rt@obj':set_prop(St, Obj, K, V)
+            {_, St1} = case arc_rt_accessors_ffi:find(St, Obj, K) of
+                {accessor, _, {?SOME, Setter}} ->
+                    arc_rt_call_ic_ffi:setter(St, Setter, Obj, V);
+                _ when Strict -> 'arc@rt@obj':set_prop_strict(St, Obj, K, V);
+                _ -> 'arc@rt@obj':set_prop(St, Obj, K, V)
             end,
             St1;
         St1 -> St1
@@ -566,6 +578,9 @@ held_flags(_, Plain) -> Plain.
 without_step(K) -> ?WITHOUT_STEP(K).
 
 %% delete of a name
+delete_named(St, V, K) when not ?IS_HANDLE(V) ->
+    {Id, St1} = 'arc@rt@val':to_object(St, V),
+    'arc@rt@obj':delete_prop(St1, Id, K);
 delete_named(St, Id, K) when element(1, K) =/= ?KEY_INDEX ->
     case live_cell(St, Id) of
         Cell when ?IS_SHAPED(Cell), ?CAN_GROW(Cell) ->
@@ -646,7 +661,22 @@ proto_has(_, _, _, _) -> 0.
 
 get_elem(St, Id, Idx)
   when ?IS_HANDLE(Id), is_integer(Idx), Idx >= 0, Idx =< ?MAX_ARRAY_INDEX ->
-    index_read(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)), Idx);
+    Cells = element(?AGENT_CELLS, St),
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?STYPEDARRAY_TAG, _, _, _, _, _} = Array ->
+            arc_rt_buffer_ffi:number_at(Cells, Array, Idx);
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, _, _, _, _} = Array, _, _, _, _} ->
+            arc_rt_buffer_ffi:number_at(Cells, Array, Idx);
+        Cell -> index_read(Cell, Idx)
+    end;
+get_elem(_, S, Idx) when is_binary(S), is_integer(Idx), Idx >= 0, Idx < byte_size(S) ->
+    <<_:Idx/binary, Code, _/binary>> = S,
+    <<Code>>;
+get_elem(_, S, Idx) when ?IS_INT(Idx), Idx >= 0, ?IS_STR(S) ->
+    case arc_rt_js_string_ffi:char_at(S, Idx) of
+        {?SOME, Ch} -> Ch;
+        ?NONE -> miss
+    end;
 get_elem(St, Recv, Idx)
   when is_float(Idx), Idx >= 0.0, Idx == trunc(Idx) ->
     get_elem(St, Recv, trunc(Idx));
@@ -680,6 +710,12 @@ get_elem_general(St, Obj, Idx) ->
 
 %% the general half of obj[idx] = v, called when set_elem answers miss
 set_elem_general(St, Obj, Idx, V) ->
+    case put_index(St, Obj, Idx, V) of
+        miss -> set_any(St, Obj, Idx, V);
+        St1 -> {true, St1}
+    end.
+
+set_any(St, Obj, Idx, V) ->
     case arc_rt_val_ffi:property_key_of(Idx) of
         Miss when is_atom(Miss) ->
             {Key, St1} = 'arc@rt@val':to_property_key_of(St, Obj, Idx),
@@ -690,6 +726,17 @@ set_elem_general(St, Obj, Idx, V) ->
 
 %% the same in strict code, where a failed set throws
 set_elem_general_strict(St, Obj, Idx, V) ->
+    case put_index(St, Obj, Idx, V) of
+        miss -> set_any_strict(St, Obj, Idx, V);
+        St1 -> {true, St1}
+    end.
+
+%% as the interpreter does, which fills holes too
+put_index(St, Obj, Idx, V) when ?IS_HANDLE(Obj), ?IS_INT(Idx), Idx >= 0 ->
+    arc_interp_prop_ffi:put_elem(St, Obj, Idx, V);
+put_index(_, _, _, _) -> miss.
+
+set_any_strict(St, Obj, Idx, V) ->
     case arc_rt_val_ffi:property_key_of(Idx) of
         Miss when is_atom(Miss) ->
             {Key, St1} = 'arc@rt@val':to_property_key_of(St, Obj, Idx),
@@ -823,6 +870,10 @@ index_write(St, Id, Idx, V) ->
                 Idx -> item_append(St, Cells, Id, Items, Proto, Idx, V);
                 _ -> miss
             end;
+        {?STYPEDARRAY_TAG, Buf, Kind, Offset, Length, _} ->
+            typed_write(St, Cells, Buf, Kind, Offset, Length, Idx, V);
+        {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Length}}, _, _, _, _} ->
+            typed_write(St, Cells, Buf, Kind, Offset, Length, Idx, V);
         Cell when tuple_size(Cell) =:= ?SOBJECT_SIZE,
                   element(1, Cell) =:= ?SOBJECT_TAG,
                   element(?SOBJECT_EXTENSIBLE, Cell) =:= true ->
@@ -903,6 +954,18 @@ may_append(Props, Idx) ->
 
 length_writable(#{?KEY_ID(?LENGTH_KEY) := [_ | Meta]}) -> ?IS_WRITABLE(Meta);
 length_writable(_) -> true.
+
+typed_write(St, Cells, Buf, Kind, Offset, Length, Idx, V) ->
+    Held = arc_rt_arena_ffi:get(Buf, Cells),
+    case arc_rt_buffer_ffi:with_element(?STORAGE_IN(Held), Kind, Offset, Length, Idx, V) of
+        miss -> miss;
+        Bytes when is_binary(Bytes) ->
+            {?SBUFFER_TAG, _, Proto} = Held,
+            with_cells(St, arc_rt_arena_ffi:set(Buf, {?SBUFFER_TAG, Bytes, Proto}, Cells));
+        Storage ->
+            Kept = setelement(?SOBJECT_KIND, Held, {?ARRAYBUFFEROBJ_TAG, Storage}),
+            with_cells(St, arc_rt_arena_ffi:set(Buf, Kept, Cells))
+    end.
 
 %% the object is extensible
 index_element_write(St, Cells, Id, Cell, Idx, V) ->

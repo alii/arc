@@ -33,6 +33,18 @@ pub fn natives() -> List(HostMethod(host)) {
     HostMethod("kind", 1, fn(ctx, args, _this) {
       #(Ok(mk_string(kind(ctx, host.first_arg(args)))), ctx)
     }),
+    // a copy of an object that is plain data all the way down, undefined if it
+    // isn't or the WeakMap given with it has something in it
+    HostMethod("cloneData", 2, fn(ctx, args, _this) {
+      let copied = case args {
+        [value, apart, ..] -> host.clone_data(ctx, value, apart:)
+        _ -> None
+      }
+      case copied {
+        Some(#(copy, ctx)) -> #(Ok(copy), ctx)
+        None -> #(Ok(mk_undefined()), ctx)
+      }
+    }),
     HostMethod("markPromiseAsHandled", 1, fn(ctx, args, _this) {
       let agent = case rt_async.as_promise(ctx.agent, host.first_arg(args)) {
         Some(promise) -> rt_async.promise_mark_handled(ctx.agent, promise)

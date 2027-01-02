@@ -427,10 +427,12 @@ pub fn kind_tags_test() {
     == tag("ARRAYBUFFEROBJ_TAG")
   assert tag_of(types.DataViewObj(unsafe.coerce(Nil), 0, None))
     == tag("DATAVIEWOBJ_TAG")
-  let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
+  assert tag_of(ordered_entries.new()) == tag("FEW_TAG")
+  let pairs = int.range(0, 9, [], fn(all, key) { [#(key, key), ..all] })
+  let appended = ordered_entries.from_list(pairs)
   assert tag_of(appended) == tag("APPENDED_TAG")
-  assert at(appended, "ORDERED_ENTRIES") == dyn(dict.from_list([#("k", 1)]))
-  assert at(appended, "ORDERED_NEXT_SEQ") == dyn(1)
+  assert at(appended, "ORDERED_ENTRIES") == dyn(dict.from_list(pairs))
+  assert at(appended, "ORDERED_NEXT_SEQ") == dyn(9)
   // enough keys gone from the middle for their places to be written down
   let ordered = {
     let all = int.range(0, 200, [], fn(all, key) { [#(key, key), ..all] })
@@ -473,9 +475,10 @@ pub fn realm_test() {
   assert realm.function != realm.array
   let pair = realm.object
   assert tag_of(pair) == tag("BUILTINPAIR_TAG")
-  assert size_of(pair) == 3
+  assert size_of(pair) == 4
   assert at(pair, "BUILTINPAIR_PROTOTYPE") == dyn(pair.prototype)
   assert at(pair, "BUILTINPAIR_CONSTRUCTOR") == dyn(pair.constructor)
+  assert at(pair, "BUILTINPAIR_AS_PROTO") == dyn(pair.as_proto)
   assert pair.prototype != pair.constructor
   assert unit_site(1, 2) == types.UnitSite(unit_id: 1, site: 2)
   let v = types.mk_string("g")
@@ -664,7 +667,7 @@ pub fn sobject_test() {
   assert tag_of(types.DataViewObj(types.handle_at(1), 0, None))
     == tag("DATAVIEWOBJ_TAG")
   assert tag_of(SetObj(ordered_entries.new())) == tag("SETOBJ_TAG")
-  assert tag_of(types.DateObj(types.JNan)) == tag("DATEOBJ_TAG")
+  assert tag_of(types.DateObj(types.mk_int(0))) == tag("DATEOBJ_TAG")
   let box = SBox(types.mk_string("b"))
   assert tag_of(box) == tag("SBOX_TAG")
   assert at(box, "SBOX_VALUE") == dyn(types.mk_string("b"))
@@ -689,6 +692,7 @@ pub fn keys_and_elements_test() {
       #("TO_STRING_KEY", "toString"),
       #("VALUE_OF_KEY", "valueOf"),
       #("MESSAGE_KEY", "message"),
+      #("JOIN_KEY", "join"),
       #("DONE_KEY", "done"),
       #("VALUE_KEY", "value"),
       #("WRITABLE_KEY", "writable"),
@@ -734,6 +738,7 @@ pub fn keys_and_elements_test() {
   assert dyn(names.symbol_to_string_tag) == tag("SYMBOL_TO_STRING_TAG")
   assert dyn(names.symbol_is_concat_spreadable)
     == tag("SYMBOL_IS_CONCAT_SPREADABLE")
+  assert dyn(names.symbol_unscopables) == tag("SYMBOL_UNSCOPABLES")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   assert dyn(integrity.Sealed) == tag("SEALED")
   assert dyn(integrity.Frozen) == tag("FROZEN")
@@ -1258,7 +1263,6 @@ pub fn step_and_resume_test() {
       locals: tuple_array.from_list([]),
       stack: [],
       try_stack: [],
-      eval_env: None,
       parked: ParkedOp,
       call_args: [],
       unit: rt_helpers.unit(seeded()),
@@ -1365,16 +1369,16 @@ type Probe {
   Miss
 }
 
-pub fn typed_array_kernels_miss_test() {
+pub fn typed_array_kernels_test() {
   let st = seeded()
   let #(ctor, st) = rt_lang.global_get(st, <<"Uint8Array">>)
   let n = types.mk_int(4)
   let #(h, st) = rt_call.construct(st, ctor, [n], ctor)
   let ta = types.mk_object(h)
   let #(_, st) = rt_obj.set_prop(st, ta, named("extra"), types.mk_string("x"))
-  assert get_elem(st, ta, 0) == dyn(Miss)
-  assert set_elem(st, ta, 0, n) == dyn(Miss)
-  assert set_elem(st, ta, 4, n) == dyn(Miss)
+  assert get_elem(st, ta, 0) == dyn(0)
+  assert get_elem(st, ta, 4) == dyn(Miss)
+  assert get_elem(unsafe.coerce(set_elem(st, ta, 3, n)), ta, 3) == dyn(n)
   // only a name that could spell a number is the typed array's own business
   assert set_prop_own_data(st, ta, named("1.5"), n) == dyn(Miss)
   assert set_prop_own_data(st, ta, names.infinity, n) == dyn(Miss)
@@ -1517,6 +1521,7 @@ pub fn iterator_kinds_test() {
   assert at(it, "ARRAYITERATOR_INDEX") == dyn(4)
   assert at(it, "ARRAYITERATOR_KIND") == tag("ARRAYITER_VALUES")
   assert dyn(types.ArrayIterKeys) == tag("ARRAYITER_KEYS")
+  assert dyn(types.ArrayIterEntries) == tag("ARRAYITER_ENTRIES")
   let m = types.MapIterator(target: h, index: 5, kind: types.MapIterValues)
   assert tag_of(m) == tag("MAPITERATOR_TAG")
   assert size_of(m) == idx("ARRAYITERATOR_SIZE")
@@ -1524,12 +1529,18 @@ pub fn iterator_kinds_test() {
   assert at(m, "ARRAYITERATOR_INDEX") == dyn(5)
   assert at(m, "ARRAYITERATOR_KIND") == tag("MAPITER_VALUES")
   assert dyn(types.MapIterKeys) == tag("MAPITER_KEYS")
+  assert dyn(types.MapIterEntries) == tag("MAPITER_ENTRIES")
   let s = types.SetIterator(target: h, index: 6, kind: types.SetIterValues)
   assert tag_of(s) == tag("SETITERATOR_TAG")
   assert size_of(s) == idx("ARRAYITERATOR_SIZE")
   assert at(s, "ARRAYITERATOR_TARGET") == dyn(h)
   assert at(s, "ARRAYITERATOR_INDEX") == dyn(6)
   assert at(s, "ARRAYITERATOR_KIND") == tag("SETITER_VALUES")
+  assert dyn(types.SetIterEntries) == tag("SETITER_ENTRIES")
+  let text = types.StringIterator(source: "ab", index: 1)
+  assert tag_of(text) == tag("STRINGITERATOR_TAG")
+  assert element_of(2, dyn(text)) == dyn("ab")
+  assert element_of(3, dyn(text)) == dyn(1)
   assert dyn(types.IteratorN(types.ArrayIteratorNext))
     == tag("TOKEN_ARRAY_ITER_NEXT")
   assert dyn(types.GeneratorN(types.GeneratorNext))
@@ -1589,6 +1600,9 @@ pub fn iterator_kinds_test() {
     == tag("TOKEN_DATE_TO_PRIMITIVE")
   assert dyn(types.ErrorN(types.ErrorPrototypeToString))
     == tag("TOKEN_ERROR_TO_STRING")
+  assert dyn(types.ArrayN(types.ArrayPrototypeToString))
+    == tag("TOKEN_ARRAY_TO_STRING")
+  assert dyn(types.ArrayN(types.ArrayPrototypeJoin)) == tag("TOKEN_ARRAY_JOIN")
   let v = types.mk_object(h)
   assert tag_of(IteratorRecord(iterator: v, next_method: v))
     == tag("ITERATORRECORD_TAG")

@@ -1,4 +1,5 @@
 import arc/compiler/ast_util
+import arc/compiler/name_id
 import arc/compiler/scope.{
   type Binding, type ScopeId, CaptureBinding, ConstBinding, FnNameBinding,
   LetBinding, VarBinding,
@@ -239,7 +240,8 @@ fn emit_stmt(e: Emitter, s: ast.Statement, k: Next) -> EmitResult {
       ..,
     ) -> {
       let blocked =
-        set.contains(scope.get(e.scope_tree, e.cur_scope).annexb_blocked, name)
+        scope.get(e.scope_tree, e.cur_scope).annexb_blocked
+        |> list.contains(name_id.of(name))
       case e.in_block && !e.strict && !blocked {
         True -> annexb_promote(e, name, k)
         False -> k(e)
@@ -376,8 +378,7 @@ fn guarded_names(s: ast.Statement, acc: List(String)) -> List(String) {
 }
 
 fn cur_scope_binding(e: Emitter, name: String) -> Binding {
-  let assert Ok(b) =
-    dict.get(scope.get(e.scope_tree, e.cur_scope).bindings, name)
+  let assert Some(b) = scope.find(scope.get(e.scope_tree, e.cur_scope), name)
     as "aot/stmt: name missing from block-scope bindings"
   b
 }
@@ -443,7 +444,7 @@ fn annexb_promote(e: Emitter, name: String, k: Next) -> EmitResult {
         Some(scope.Binding(kind: LetBinding, ..))
         | Some(scope.Binding(kind: ConstBinding, ..))
         | Some(scope.Binding(kind: FnNameBinding, ..)) -> None
-        Some(scope.Binding(slot:, kind:, boxed:, declared_kind:, once:)) ->
+        Some(scope.Binding(slot:, kind:, boxed:, declared_kind:, once:, ..)) ->
           Some(scope.Local(
             slot:,
             boxed: boxed || state.in_region_box(e, slot),
@@ -491,9 +492,9 @@ fn annexb_find_source(
   name: String,
 ) -> Option(#(Binding, Option(ScopeId))) {
   let node = scope.get(e.scope_tree, from)
-  case dict.get(node.bindings, name) {
-    Ok(b) -> Some(#(b, scope_parent_in_fn(e, from)))
-    Error(Nil) ->
+  case scope.find(node, name) {
+    Some(b) -> Some(#(b, scope_parent_in_fn(e, from)))
+    None ->
       case scope_parent_in_fn(e, from) {
         Some(parent) -> annexb_find_source(e, parent, name)
         None -> None
@@ -513,9 +514,9 @@ fn annexb_find_target(
       case node.kind {
         scope.Catch -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
         _ ->
-          case dict.get(node.bindings, name) {
-            Error(Nil) -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
-            Ok(b) -> Some(b)
+          case scope.find(node, name) {
+            None -> annexb_find_target(e, scope_parent_in_fn(e, id), name)
+            Some(b) -> Some(b)
           }
       }
     }
@@ -579,8 +580,6 @@ fn store_declared(
             k,
           )
       }
-    scope.Plain(scope.EvalEnv(_)) ->
-      Error(state.UnsupportedFeature("direct eval"))
     scope.WithChain(..) -> Error(state.UnsupportedFeature("with"))
   }
 }
@@ -1447,8 +1446,6 @@ fn for_lhs_ident_assign(
             k,
           )
       }
-    scope.Plain(scope.EvalEnv(_)) ->
-      Error(state.UnsupportedFeature("direct eval"))
     scope.WithChain(..) -> Error(state.UnsupportedFeature("with"))
   }
 }
@@ -1558,7 +1555,7 @@ fn emit_for_in(
   use e <- seed_head(e)
   let head_scope = e.cur_scope
   use obj, e <- expr_(e, right)
-  use keys, e <- cps.host(e, "for_in_keys", [obj])
+  use keys, e <- cps.host(e, "for_in_start", [obj])
   let carried = for_in_of_carried(e, left, right, body)
   let result_tys = carried_types(carried)
   let #(brk, e) = state.fresh_label(e)
@@ -1571,12 +1568,13 @@ fn emit_for_in(
   use #(loop_body, e) <- result.try(
     cps.with_done(e, fn(done, e) {
       let e = enter_loop_body(e, carried, user_params)
-      use empty, e <- cps.let_(e, ir.TermOp(ir.IsEmptyList, [ir.Var(tail_p)]))
+      use found, e <- cps.host(e, "for_in_next", [ir.Var(tail_p)])
+      use empty, e <- cps.let_(e, ir.TermOp(ir.IsEmptyList, [found]))
       let brk_payload = carried_values(e, carried)
       use #(not_empty, e) <- result.try(
         cps.with_done(e, fn(done_ne, e) {
-          use key, e <- cps.let_(e, ir.TermOp(ir.ListHead, [ir.Var(tail_p)]))
-          use rest, e <- cps.let_(e, ir.TermOp(ir.ListTail, [ir.Var(tail_p)]))
+          use key, e <- cps.let_(e, ir.TermOp(ir.ListHead, [found]))
+          use rest, e <- cps.let_(e, ir.TermOp(ir.ListTail, [found]))
           use e <- per_iteration_env(e, left, head_scope)
           use e <- for_lhs_bind(e, left, key)
           use #(cont_body, e) <- result.try(

@@ -1,12 +1,15 @@
 %% aot call site ics and direct entry; exports may answer {miss, St}
 -module(arc_rt_call_ic_ffi).
 -export([call_by_kind/4, call_by_kind0/3, call_by_kind1/4, call_by_kind2/5,
-         call_by_kind3/6,
+         call_by_kind3/6, getter/3, setter/4,
          call_method_ic/6, call_method_ic0/5,
          call_method_ic1/6, call_method_ic2/7, call_method_ic3/8,
          new_direct/3, prepare_compiled_call/4]).
 
 -include("arc_rt_layout.hrl").
+-include("arc_rt_arena.hrl").
+
+-compile({inline, [arg_list/4, ic_plain/3]}).
 
 %% deltablue proto chains reach 3 hops
 -define(WALK_MAX_HOPS, 4).
@@ -25,8 +28,14 @@ call_by_kind2(St, F, This, A, B) ->
 call_by_kind3(St, F, This, A, B, C) ->
     dispatch_kind(St, F, This, 3, A, B, C).
 
+%% these count, as they aren't seen to be calls
+getter(St, F, This) ->
+    ?COUNTED(St, St1, dispatch_kind(St1, F, This, 0, undefined, undefined, undefined)).
+setter(St, F, This, V) ->
+    ?COUNTED(St, St1, dispatch_kind(St1, F, This, 1, V, undefined, undefined)).
+
 dispatch_kind(St, F, This, N, A, B, C) when ?IS_HANDLE(F) ->
-    case arc_rt_arena_ffi:get(F, element(?AGENT_CELLS, St)) of
+    case arena_get(F, element(?AGENT_CELLS, St)) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case element(?SOBJECT_KIND, Cell) of
                 ?COMPILEDFN(Code, Home, Flags, _, DirectEntry) when ?IS_PLAIN_FN(Flags) ->
@@ -44,11 +53,31 @@ dispatch_kind(St, F, This, N, A, B, C) when ?IS_HANDLE(F) ->
                                            A, B, C);
                         false -> call_general(St, F, This, N, A, B, C)
                     end;
+                %% a generator or an async function. Its calls don't wait for all of it, but what
+                %% it does with its arguments can go on without end
+                ?COMPILEDFN(Code, Home, Flags, _, _)
+                  when element(?FNFLAGS_IS_CLASS_CONSTRUCTOR, Flags) =:= false ->
+                    {ThisR, St1} = 'arc@rt@call':callee_this(St, Flags, This),
+                    arc_rt_call_ffi:call_compiled(St1, F, Code, Home, ThisR,
+                                                  arg_list(N, A, B, C));
+                Kind when element(1, Kind) =:= ?NATIVEFN_TAG ->
+                    Args = arg_list(N, A, B, C),
+                    Token = element(?NATIVEFN_TOKEN, Kind),
+                    case arc_rt_native_answers_ffi:answer(St, Token, This, Args) of
+                        miss -> 'arc@rt@call':call(St, F, This, Args);
+                        Answer -> Answer
+                    end;
+                {?BOUNDFN_TAG, Target, Bound, First, _, _, _} ->
+                    Args = First ++ arg_list(N, A, B, C),
+                    bound(St, Target, Bound, Args);
                 _ -> call_general(St, F, This, N, A, B, C)
             end;
         _ -> call_general(St, F, This, N, A, B, C)
     end;
 dispatch_kind(St, F, This, N, A, B, C) -> call_general(St, F, This, N, A, B, C).
+
+bound(St, F, This, Args) ->
+    ?COUNTED(St, St1, dispatch_kind(St1, F, This, Args, undefined, undefined, undefined)).
 
 call_general(St, F, This, N, A, B, C) ->
     'arc@rt@call':call(St, F, This, arg_list(N, A, B, C)).
@@ -99,7 +128,7 @@ call_method_ic3(St, Recv, K, Site, RSite, A, B, C) ->
 
 call_via_ic(St, Recv, K, Site, RSite, N, A, B, C) when ?IS_HANDLE(Recv) ->
     Cells = element(?AGENT_CELLS, St),
-    RCell = arc_rt_arena_ffi:get(Recv, Cells),
+    RCell = arena_get(Recv, Cells),
     case ?STORED(?STORE_ICS, St) of
         #{Site := {?IC_CALL, K, _, Shaped}}
           when ?IS_SHAPED(RCell) ->
@@ -169,7 +198,7 @@ prim_wrapper(_, _) -> none.
 call_on_primitive(St, Recv, W, K, Site, RSite, N, A, B, C) ->
     Cells = element(?AGENT_CELLS, St),
     Proto = {?SOME, PId} =
-        {?SOME, element(?BUILTINPAIR_PROTOTYPE, element(W, element(?AGENT_REALM, St)))},
+        element(?BUILTINPAIR_AS_PROTO, element(W, element(?AGENT_REALM, St))),
     Probe = case ?STORED(?STORE_ICS, St) of
         #{Site := {?IC_CALL, K, Ways, _}} ->
             case Ways of
@@ -251,7 +280,9 @@ call_kind(St, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Fn, Recv, N, A, B, C) 
                  arg_list(N, A, B, C))
     end;
 call_kind(St, {?NATIVEFN_TAG, Token, _, _, _, _}, _, Recv, N, A, B, C) ->
-    native(St, Token, Recv, arg_list(N, A, B, C)).
+    arc_rt_native_answers_ffi:call(St, Token, Recv, arg_list(N, A, B, C)).
+
+birth_plain(Birth, K) -> ?LAZY_KEY_IS_PLAIN(Birth, K).
 
 %% {hit, Fn, Kind} | miss | stale (chain changed) | spent (own way mismatch)
 ic_probe(Cells, RId, RCell, K, Ways) when element(1, RCell) =:= ?SOBJECT_TAG ->
@@ -263,7 +294,7 @@ ic_probe(Cells, RId, RCell, K, Ways) when element(1, RCell) =:= ?SOBJECT_TAG ->
             end;
         _ ->
             Own = is_map_key(?KEY_ID(K), element(?SOBJECT_PROPS, RCell))
-                orelse not arc_rt_obj_ffi:named_plain(element(?SOBJECT_KIND, RCell), K),
+                orelse not ?NAMED_KEY_IS_PLAIN(element(?SOBJECT_KIND, RCell), K),
             case Own of
                 true -> miss;
                 false -> ic_plain(Cells, element(?SOBJECT_PROTO, RCell), Ways)
@@ -279,10 +310,18 @@ ic_probe(Cells, _, {?STYPEDARRAY_TAG, _, _, _, _, Proto}, K, Ways) ->
         false -> miss
     end;
 ic_probe(Cells, _, {?SBUFFER_TAG, _, Proto}, _, Ways) -> ic_plain(Cells, {?SOME, Proto}, Ways);
+ic_probe(Cells, _, {?SGENERATOR_TAG, Proto, _}, _, Ways) ->
+    ic_plain(Cells, {?SOME, Proto}, Ways);
 ic_probe(_, _, _, _, _) -> miss.
 
 ic_plain(Cells, {?SOME, PId} = Proto, Ways) ->
     case Ways of
+        %% found right on the prototype
+        #{{?ICPLAIN_TAG, PId} := {[{PId, PCell}], Fn, Kind}} ->
+            case arena_get(PId, Cells) of
+                PCell -> {hit, Fn, Kind};
+                _ -> stale
+            end;
         #{{?ICPLAIN_TAG, PId} := {Chain, Fn, Kind}} ->
             case ic_chain_ok(Cells, Proto, Chain) of
                 true -> {hit, Fn, Kind};
@@ -294,14 +333,15 @@ ic_plain(_, _, _) -> miss.
 
 ic_chain_ok(_, _, []) -> true;
 ic_chain_ok(Cells, {?SOME, PId}, [{PId, PCell} | Rest]) ->
-    case arc_rt_arena_ffi:get(PId, Cells) of
+    case arena_get(PId, Cells) of
         PCell -> ic_chain_ok(Cells, ?PROTO_OF(PCell), Rest);
         _ -> false
     end;
 ic_chain_ok(_, _, _) -> false.
 
 -define(HAS_NO_PROPERTIES(Tag),
-        (Tag =:= ?SARRAY_TAG orelse Tag =:= ?SPROMISE_TAG orelse Tag =:= ?SBUFFER_TAG)).
+        (Tag =:= ?SARRAY_TAG orelse Tag =:= ?SPROMISE_TAG orelse Tag =:= ?SBUFFER_TAG
+             orelse Tag =:= ?SGENERATOR_TAG)).
 
 %% resolves keybin along a plain chain, filling site when one is given
 call_via_walk(St, Recv, RCell, K, Args, Site)
@@ -352,7 +392,7 @@ walk_proto(St, _, _, _, _, _, _) -> {miss, St}.
 
 walk_chain(St, _, _, _, _, _, 0, _) -> {miss, St};
 walk_chain(St, Cells, Id, K, Recv, Args, Fuel, Ic) ->
-    case arc_rt_arena_ffi:get(Id, Cells) of
+    case arena_get(Id, Cells) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             walk_hop(St, Cells, Id, Cell, own_named(Cell, K), K,
                      Recv, Args, Fuel, Ic);
@@ -457,7 +497,7 @@ call_found(St, Cells, Fn, Recv, Args) when ?IS_HANDLE(Fn) ->
 call_found(St, _, _, _, _) -> {miss, St}.
 
 plain_callee_kind(Cells, FnId) when ?IS_HANDLE(FnId) ->
-    case arc_rt_arena_ffi:get(FnId, Cells) of
+    case arena_get(FnId, Cells) of
         FCell when element(1, FCell) =:= ?SOBJECT_TAG ->
             case element(?SOBJECT_KIND, FCell) of
                 Kind = ?COMPILEDFN(_, _, Flags, _, _) when ?IS_PLAIN_FN(Flags) -> Kind;
@@ -476,14 +516,7 @@ call_kind_list(St, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Fn, Recv, Args) -
         _ -> Code(St, ?FRAME(Recv, Fn, home_or_undefined(Home), undefined), Args)
     end;
 call_kind_list(St, {?NATIVEFN_TAG, Token, _, _, _, _}, _, Recv, Args) ->
-    native(St, Token, Recv, Args).
-
-native(St, {array_n, Which} = Token, Recv, Args) ->
-    case arc_rt_plain_array_ffi:call(Which, St, Recv, Args) of
-        {done, V, St1} -> {V, St1};
-        miss -> 'arc@rt@builtins':dispatch_native(St, Token, Recv, Args)
-    end;
-native(St, Token, Recv, Args) -> 'arc@rt@builtins':dispatch_native(St, Token, Recv, Args).
+    arc_rt_native_answers_ffi:call(St, Token, Recv, Args).
 
 apply_this(DirectCode, St, Recv, []) -> DirectCode(St, Recv);
 apply_this(DirectCode, St, Recv, [A]) -> DirectCode(St, Recv, A);
@@ -493,21 +526,16 @@ apply_this(DirectCode, St, Recv, Args) -> erlang:apply(DirectCode, [St, Recv | A
 
 new_direct(St, Ctor, Args) when ?IS_HANDLE(Ctor) ->
     Cells = element(?AGENT_CELLS, St),
-    case arc_rt_arena_ffi:get(Ctor, Cells) of
-        Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
-            case element(?SOBJECT_KIND, Cell) of
-                Kind = ?COMPILEDFN(_, _, Flags, ?NONE, _)
-                  when element(?FNFLAGS_IS_CONSTRUCTOR, Flags) =:= true,
-                       element(?FNFLAGS_IS_DERIVED_CONSTRUCTOR, Flags) =:= false,
-                       element(?FNFLAGS_IS_GENERATOR, Flags) =:= false,
-                       element(?FNFLAGS_IS_ASYNC, Flags) =:= false ->
-                    case element(?SOBJECT_PROPS, Cell) of
-                        #{?KEY_ID(?PROTOTYPE_KEY) := [Proto | _]} when ?IS_HANDLE(Proto) ->
-                            new_direct_apply(St, Cells, Ctor, Kind, Proto, Args);
-                        _ -> {miss, St}
-                    end;
-                _ -> {miss, St}
-            end;
+    case arena_get(Ctor, Cells) of
+        {?SOBJECT_TAG, ?COMPILEDFN(_, _, Flags, ?NONE, _) = Kind, _,
+         #{?KEY_ID(?PROTOTYPE_KEY) := [Proto | _]}, _, _}
+          when element(?FNFLAGS_IS_CONSTRUCTOR, Flags) =:= true,
+               element(?FNFLAGS_IS_DERIVED_CONSTRUCTOR, Flags) =:= false,
+               element(?FNFLAGS_IS_GENERATOR, Flags) =:= false,
+               element(?FNFLAGS_IS_ASYNC, Flags) =:= false, ?IS_HANDLE(Proto) ->
+            new_direct_apply(St, Cells, Ctor, Kind, Proto, Args);
+        {?SOBJECT_TAG, Kind, _, _, _, _} ->
+            ?COUNTED(St, St1, arc_rt_construct_ffi:new(St1, Ctor, Kind, Args, Ctor));
         _ -> {miss, St}
     end;
 new_direct(St, _, _) -> {miss, St}.

@@ -31,7 +31,8 @@ pub fn held(st: Agent, iterable: JsVal) -> Option(#(Held, Agent))
 @external(erlang, "arc_rt_iteration_ffi", "entries")
 pub fn entries(st: Agent, iterable: JsVal) -> Iterated(#(JsVal, JsVal))
 
-/// the object's own property, if that is still the function the engine made
+/// what the object has or inherits as key, if that is still the function the engine made
+/// and finding it runs no code
 @external(erlang, "arc_rt_iteration_ffi", "engine_method")
 pub fn engine_method(
   st: Agent,
@@ -57,6 +58,8 @@ pub type IterPlan {
   // an entry that still needs its pair array
   PairAdvanced(key: JsVal, value: JsVal, st: Agent)
   ResumeGenerator(gen_h: Handle)
+  // what map, filter and the like return, which iter_protocol.helper_step steps
+  StepHelper(helper_h: Handle)
   IterMiss
 }
 

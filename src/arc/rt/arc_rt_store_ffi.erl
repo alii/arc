@@ -3,8 +3,9 @@
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3,
          kept_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
-         shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0, collected/0,
-         weighed/2, weighed_text/2, with_joined/2, with_made/2, small_promise/3]).
+         shared_start/1, once_for_start/2, shared_as/2, with_room/1, binaries_piled_up/0, collected/0,
+         weighed/2, weighed_text/2, with_joined/2, with_joined/3, with_made/2, small_promise/3, new_array/2, new_array_of/2,
+         compact_array/1]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -19,6 +20,15 @@
 -define(MANY_COLLECTIONS, 4).
 -define(COLLECTIONS, arc_collections).
 -define(ROOM_FOR_BINARIES, arc_room_for_binaries).
+%% how much the binaries took that were alive at the last look, or freeing. That may
+%% double, and become 32 MB more in any case, before the next look at which are alive
+-define(BINARIES, arc_binaries).
+-define(MUCH_MORE, 4000000).
+%% how many small collections the VM had since its last full one, how many old words there
+%% may be before the next, and how many that one kept, or {swept, How many} right after one
+-define(OLD_WORDS, arc_old_words).
+%% so few that it doesn't matter how many more there are of garbage
+-define(MUCH, 500000).
 -define(IS_TABLE(Tag), (Tag =:= ?MAPOBJ_TAG orelse Tag =:= ?SETOBJ_TAG)).
 
 cell_get(St, Id) when ?IS_HANDLE(Id) ->
@@ -174,7 +184,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Size bsr 3)};
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _}
-          when ?IS_TABLE(Tag), element(?ORDERED_NEXT_SEQ, Table) > 0 ->
+          when ?IS_TABLE(Tag), not ?IS_FEW(Table) ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
         {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));
@@ -205,10 +215,15 @@ weighed(St, Elements) when tuple_size(St) =:= ?AGENT_SIZE ->
                element(?AGENT_GC_AT, St) - (Elements bsr ?ELEMENTS_PER_CELL_BITS)).
 
 %% the agent after an operator made the long text V
-with_joined(St, {?STR_TAG, Text, _, _}) -> with_joined(St, Text);
-with_joined(St, V) ->
+with_joined(St, {?STR_TAG, Text, _, _}) -> with_joined(St, Text, 1);
+with_joined(St, V) -> with_joined(St, V, 1).
+
+%% the same where V stands for Count such texts
+with_joined(St, V, Count) ->
     case ?ROOM_OF(V) of
-        Room when ?NEW_ROOM(Room, V) -> weighed_text(St, Room);
+        Room when ?NEW_ROOM(Room, V) ->
+            room_for_bytes(Room),
+            weighed_text(St, Room * Count);
         _ -> St
     end.
 
@@ -216,7 +231,9 @@ with_joined(St, V) ->
 %% nothing new
 with_made(St, V) ->
     case ?ROOM_OF(V) of
-        Room when Room =< 2 * byte_size(V) -> weighed_text(St, Room);
+        Room when Room =< 2 * byte_size(V) ->
+            room_for_bytes(Room),
+            weighed_text(St, Room);
         _ -> St
     end.
 
@@ -292,21 +309,38 @@ versions(Modules) -> [erlang:module_loaded(M) andalso M:module_info(md5) || M <-
 %% running code makes short-lived terms without end, and a heap sized for what
 %% little it keeps would be collected every few hundred of them
 with_room(Run) ->
-    try {process_flag(min_heap_size, ?ROOM), process_flag(min_bin_vheap_size, ?ROOM)} of
-        {Words, Binaries} ->
-            process_flag(min_heap_size, max(Words, ?ROOM)),
-            Room = case get(?ROOM_FOR_BINARIES) of
-                undefined -> ?ROOM;
-                Needed -> Needed
-            end,
-            process_flag(min_bin_vheap_size, max(Binaries, Room)),
-            %% finding out goes through every message that waits for the process, so
-            %% only the first run does, and the others go by the last collection
-            get(?ROOM_FOR_BINARIES) =:= undefined andalso room_for_binaries(),
-            Collections = put(?COLLECTIONS, 0),
+    case get(?COLLECTIONS) of
+        undefined -> given_room(Run);
+        %% one within another has the room already, and only gives back what more it got
+        Outer ->
+            put(?COLLECTIONS, 0),
             try Run()
             after
-                put(?COLLECTIONS, Collections),
+                case put(?COLLECTIONS, Outer) of
+                    {minor_gcs, _, Words} -> process_flag(min_heap_size, Words);
+                    _ -> ok
+                end
+            end
+    end.
+
+given_room(Run) ->
+    try {process_flag(min_heap_size, ?ROOM), process_flag(min_bin_vheap_size, ?ROOM)} of
+        {Words, Binaries} ->
+            Words > ?ROOM andalso process_flag(min_heap_size, Words),
+            case max(Binaries, case get(?ROOM_FOR_BINARIES) of
+                undefined -> ?ROOM;
+                Needed -> Needed
+            end) of
+                ?ROOM -> ok;
+                Room -> process_flag(min_bin_vheap_size, Room)
+            end,
+            %% finding out goes through every message that waits for the process, so
+            %% only the first run does, and the others go by the last collection
+            get(?ROOM_FOR_BINARIES) =:= undefined andalso binaries_piled_up(),
+            put(?COLLECTIONS, 0),
+            try Run()
+            after
+                erase(?COLLECTIONS),
                 process_flag(min_heap_size, Words),
                 process_flag(min_bin_vheap_size, Binaries)
             end
@@ -318,14 +352,15 @@ with_room(Run) ->
 %% A run that goes on making objects gets more room. Most of them are garbage when the
 %% engine next collects, and with room for all until then the VM needn't copy them once
 collected() ->
+    get(?BINARIES) =:= freeing andalso free_binaries(),
     case get(?COLLECTIONS) of
         undefined -> nil;
         N when is_integer(N), N < ?MANY_COLLECTIONS -> put(?COLLECTIONS, N + 1);
         N when is_integer(N) ->
             Words = process_flag(min_heap_size, ?MORE_ROOM),
             Words > ?MORE_ROOM andalso process_flag(min_heap_size, Words),
-            put(?COLLECTIONS, {minor_gcs, minor_gcs()});
-        {minor_gcs, Before} ->
+            put(?COLLECTIONS, {minor_gcs, minor_gcs(), Words});
+        {minor_gcs, Before, Words} ->
             Now = case minor_gcs() of
                 %% all had room, and this is the time to drop them
                 N when N =:= Before; N =:= Before + 1 ->
@@ -333,7 +368,7 @@ collected() ->
                     minor_gcs();
                 N -> N
             end,
-            put(?COLLECTIONS, {minor_gcs, Now})
+            put(?COLLECTIONS, {minor_gcs, Now, Words})
     end,
     nil.
 
@@ -343,25 +378,81 @@ minor_gcs() ->
 
 %% The room for old binaries never grows by itself. While a process keeps more than
 %% that, like the text of a big script, it goes on making full collections however
-%% long it has had them
-room_for_binaries() ->
+%% long it has had them.
+%% Also says whether there are so many more binaries than were alive that what has got
+%% old in the engine may be what keeps them
+binaries_piled_up() ->
+    get(?BINARIES) =:= freeing andalso free_binaries(),
     try process_info(self(), [garbage_collection_info, garbage_collection]) of
         [{_, Info}, {_, Flags}] ->
             #{bin_vheap_size := Young, bin_old_vheap_size := Old,
               bin_old_vheap_block_size := Room} = maps:from_list(Info),
+            Minors = proplists:get_value(minor_gcs, Flags),
             %% what a full collection keeps is old after the next one. Later on much
             %% of what's old is garbage, and room for that would only let more of it
             %% gather
-            Held = case {get(?ROOM_FOR_BINARIES), proplists:get_value(minor_gcs, Flags)} of
+            Held = case {get(?ROOM_FOR_BINARIES), Minors} of
                 {undefined, _} -> Young + Old;
                 {_, 1} -> Old;
                 _ -> unknown
             end,
-            make_room(Held, Room)
+            make_room(Held, Room),
+            _ = swept(Minors, maps:from_list(Info)),
+            piled_up(Young + Old, get(?BINARIES))
     catch
         %% something else that atomvm doesn't have
-        error:badarg -> nil
+        error:badarg -> false
     end.
+
+piled_up(Now, Alive) when is_integer(Alive), Now - Alive >= max(?MUCH_MORE, Alive) ->
+    put(?BINARIES, freeing),
+    true;
+piled_up(Now, Alive) ->
+    Now < Alive andalso put(?BINARIES, Now),
+    false.
+
+%% once the engine has let go of them
+free_binaries() ->
+    erlang:garbage_collect(),
+    {_, Info} = process_info(self(), garbage_collection_info),
+    {_, Alive} = lists:keyfind(bin_vheap_size, 1, Info),
+    Needed = max(?ROOM, 2 * Alive),
+    put(?BINARIES, Alive),
+    put(?ROOM_FOR_BINARIES, Needed),
+    process_flag(min_bin_vheap_size, Needed).
+
+%% A full collection of the VM's leaves a block as big as all that there was before it, so
+%% long as a quarter of that is alive, and the next one only comes when the block is full
+%% again. Where the last one freed more than half and hardly more is alive than at the one
+%% before, this one comes as soon as there is as much garbage as there was alive
+swept(0, _) ->
+    case get(?OLD_WORDS) of
+        {_, _, Alive} -> put(?OLD_WORDS, {swept, Alive});
+        Swept -> Swept
+    end;
+swept(Minors, #{old_heap_size := Used, old_heap_block_size := Block}) ->
+    case get(?OLD_WORDS) of
+        {Before, Room, Alive} when Minors >= Before, Used > Room ->
+            put(?OLD_WORDS, {swept, Alive}),
+            erlang:garbage_collect();
+        {Before, Room, Alive} when Minors >= Before -> put(?OLD_WORDS, {Minors, Room, Alive});
+        undefined -> put(?OLD_WORDS, {Minors, Block, Used});
+        Last ->
+            Room = case 5 * element(tuple_size(Last), Last) > 4 * Used of
+                true when Block > 2 * Used, Used > ?MUCH -> 2 * Used;
+                _ -> Block
+            end,
+            put(?OLD_WORDS, {Minors, Room, Used})
+    end.
+
+%% the same as soon as something that long is made: what runs next may look at it for a
+%% long time and make nothing that the engine has to collect
+room_for_bytes(Bytes) when Bytes > 4 * ?ROOM ->
+    case get(?ROOM_FOR_BINARIES) of
+        Room when is_integer(Room), Bytes div 4 > Room -> make_room(Bytes div 8, Room);
+        _ -> nil
+    end;
+room_for_bytes(_) -> nil.
 
 make_room(unknown, _) -> nil;
 make_room(Held, Room) ->
@@ -375,6 +466,13 @@ make_room(Held, Room) ->
     nil.
 
 new_iter_result(St, V, Done) -> cell_new(St, ?ITER_RESULT(St, V, Done)).
+
+%% §7.3.18 an array of the running realm with Values in it
+new_array(St, Values) -> new_array_of(St, arc_tree_array_ffi:from_list(Values)).
+
+new_array_of(St, Items) ->
+    Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)),
+    cell_new(St, {?SARRAY_TAG, Items, Proto}).
 
 iter_result_shape() -> ?ITER_RESULT_HELD.
 

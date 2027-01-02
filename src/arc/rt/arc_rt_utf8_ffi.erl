@@ -17,6 +17,8 @@
 -define(LAST_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
 -define(FEW_PARTS, 16).
+%% a few parts of a text longer than this don't keep all of it
+-define(WORTH_LETTING_GO, 1024).
 -define(WINDOW, 65536).
 
 char_at(Bin, Idx) ->
@@ -192,9 +194,11 @@ split(Hay, Sep, Lim) when byte_size(Hay) =< ?SHORT_SEARCH; Lim =< ?FEW_PARTS ->
     parts(Hay, Sep, 0, Lim);
 split(Hay, Sep, Lim) ->
     Parts = binary:split(Hay, Sep, [global]),
-    case erlang:length(Parts) > Lim of
-        true -> lists:sublist(Parts, Lim);
-        false -> Parts
+    case erlang:length(Parts) of
+        N when N > Lim -> lists:sublist(Parts, Lim);
+        N when N =< ?FEW_PARTS, byte_size(Hay) > ?WORTH_LETTING_GO ->
+            [arc_bytes_ffi:own(Part) || Part <- Parts];
+        _ -> Parts
     end.
 
 parts(_, _, _, 0) -> [];
@@ -219,7 +223,8 @@ next_parts({Hay, Sep, Start, Seen, Lim}) ->
             {Ended, {Hay, Sep, Start1, max(Start1, To - byte_size(Sep) + 1), Lim - N}}
     end.
 
-%% search is non-empty
+%% search is non-empty. atomvm's replace refuses an empty text
+replace_literal(<<>>, _, _, _) -> <<>>;
 replace_literal(Hay, Search, Repl, true) ->
     binary:replace(Hay, Search, Repl, [global]);
 replace_literal(Hay, Search, Repl, false) ->
@@ -233,9 +238,7 @@ replace_literal(Hay, Search, Repl, false) ->
 
 repeat(Bin, N) when N > 1024, byte_size(Bin) < 1024 ->
     Block = binary:copy(Bin, 1024),
-    Whole = binary:copy(Block, N div 1024),
-    Tail = binary:copy(Bin, N rem 1024),
-    <<Whole/binary, Tail/binary>>;
+    iolist_to_binary([binary:copy(Bin, N rem 1024) | lists:duplicate(N div 1024, Block)]);
 repeat(Bin, N) when N > 0 -> binary:copy(Bin, N);
 repeat(_, _) -> <<>>.
 

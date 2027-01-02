@@ -39,8 +39,7 @@ pub fn revive(
   value: JsVal,
   record: Option(ParseRecord),
 ) -> #(JsVal, Agent) {
-  let #(root, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [#("", value)])
+  let #(root, st) = common.alloc_plain_object(st, [#("", value)])
   let call = reviver.on(st, root)
   revive_property(st, reviver, call, root, names.empty, record, 0)
 }
@@ -209,7 +208,7 @@ fn alloc_context(st: Agent, record: Option(ParseRecord)) -> #(Handle, Agent) {
     }
     Some(ArrayRecord(..)) | Some(ObjectRecord(..)) | None -> []
   }
-  common.alloc_plain_object(st, st.realm.object.prototype, props)
+  common.alloc_plain_object(st, props)
 }
 
 fn record_elements(record: Option(ParseRecord)) -> List(ParseRecord) {

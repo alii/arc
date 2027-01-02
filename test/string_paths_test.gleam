@@ -296,3 +296,23 @@ pub fn unescape_test() {
     )
     == "'Aéé|A한|😀!|😀|%|%u|%4|%4g|%A|%u12|%u004|%uG123|%+1|%u+123|%u00A|éÃ©|%41|'"
 }
+
+pub fn constant_text_goes_after_what_a_variable_holds_test() {
+  assert eval_string(
+      "function built(n) { let s = ''; for (let i = 0; i < n; i++) { s += 'x'; s += 'é, ' } return s }
+       function after(v) { let s = v; s += '!'; const t = v + 'ab'; s += 'cd'; return s + t }
+       function early() { try { s += 'x'; let s = 1 } catch (e) { return e.name } }
+       function captured(v) { let s = v; const now = () => s; s += 'x'; return now() }
+       const seen = new Set();
+       for (let round = 0; round < 12; round++) {
+         const long = [1, 15, 16, 17, 31, 32, 33, 1023, 1024, 1025, 5000]
+           .every((n) => built(n) === 'xé, '.repeat(n));
+         const values = [5, 1.5, null, undefined, [1, 2], { toString() { return 'T' } }, { valueOf() { return 7 } }];
+         let thrown;
+         try { after(Symbol()) } catch (e) { thrown = e.name }
+         seen.add([long, ...values.map(after), early(), captured('a'), thrown].join());
+       }
+       [...seen].join('|')",
+    )
+    == "'true,5!cd5ab,1.5!cd1.5ab,null!cdnullab,undefined!cdundefinedab,1,2!cd1,2ab,T!cdTab,7!cd7ab,ReferenceError,ax,TypeError'"
+}

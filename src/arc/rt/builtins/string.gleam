@@ -1,7 +1,6 @@
 import arc/bytecode/key.{type PropertyKey}
 import arc/bytecode/names
 import arc/bytecode/symbol
-import arc/internal/utf16
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
@@ -268,18 +267,6 @@ fn string_char_code_at(
   }
 }
 
-/// charCodeAt of a string at an integer, which has nothing to coerce and can't throw
-pub fn plain_char_code_at(this: JsVal, idx: JsVal) -> Option(JsVal) {
-  case js_string.is_str(this), rt_val.as_integer(idx) {
-    True, Some(idx) ->
-      case js_string.codepoint_at(this, idx) {
-        Some(cp) -> Some(mk_int(cp))
-        None -> Some(mk_number(JNan))
-      }
-    _, _ -> None
-  }
-}
-
 fn string_index_of(
   st: Agent,
   this: JsVal,
@@ -289,8 +276,7 @@ fn string_index_of(
   let #(search, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
   let #(pos, st) = rt_val.to_integer_or_infinity(st, helpers.arg_at(args, 1))
   let from = int.clamp(pos, 0, js_string.length(s))
-  let result = js_string.index_of(s, search, from)
-  #(mk_int(option.unwrap(result, -1)), st)
+  #(mk_int(js_string.index_of(s, search, from)), st)
 }
 
 fn string_last_index_of(
@@ -306,8 +292,7 @@ fn string_last_index_of(
     JNan -> len
     _ -> int.clamp(rt_val.jsnum_to_integer_or_infinity(num), 0, len)
   }
-  let result = js_string.last_index_of(s, search, from)
-  #(mk_int(option.unwrap(result, -1)), st)
+  #(mk_int(js_string.last_index_of(s, search, from)), st)
 }
 
 fn string_includes(
@@ -900,48 +885,17 @@ fn string_raw_loop(
 }
 
 fn string_from_char_code(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  use <- option.lazy_unwrap(
-    option.map(js_string.from_ascii_codes(args), fn(s) { #(s, st) }),
-  )
-  let #(codes, st) = from_char_code_coerce(st, args, [])
-  #(mk_string(char_codes_to_string(list.reverse(codes), [])), st)
-}
-
-fn from_char_code_coerce(
-  st: Agent,
-  args: List(JsVal),
-  acc: List(Int),
-) -> #(List(Int), Agent) {
-  case args {
-    [] -> #(acc, st)
-    [arg, ..rest] -> {
-      let #(num, st) = rt_val.to_number(st, arg)
-      // §7.1.8 touint16
-      let n = case num {
-        JInt(i) -> i
-        JFloat(f) -> rt_val.float_to_int(f)
-        _ -> 0
-      }
-      from_char_code_coerce(st, rest, [modulo_uint16(n), ..acc])
+  let #(codes_rev, st) = {
+    use #(codes_rev, st), arg <- list.fold(args, #([], st))
+    let #(num, st) = rt_val.to_number(st, arg)
+    let code = case num {
+      JInt(i) -> i
+      JFloat(f) -> rt_val.float_to_int(f)
+      _ -> 0
     }
+    #([int.bitwise_and(code, 0xFFFF), ..codes_rev], st)
   }
-}
-
-fn char_codes_to_string(codes: List(Int), acc: List(UtfCodepoint)) -> String {
-  case codes {
-    [] -> string.from_utf_codepoints(list.reverse(acc))
-    [code, ..rest] -> {
-      let #(cp, remaining) = case utf16.is_high(code), rest {
-        True, [low, ..after] ->
-          case utf16.is_low(low) {
-            True -> #(utf16.combine(code, low), after)
-            False -> #(code, rest)
-          }
-        _, _ -> #(code, rest)
-      }
-      char_codes_to_string(remaining, [codepoint_or_replacement(cp), ..acc])
-    }
-  }
+  #(js_string.from_char_codes(list.reverse(codes_rev)), st)
 }
 
 fn string_from_code_point(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
@@ -1127,14 +1081,6 @@ fn concat_within_limit(st: Agent, parts_rev: List(String)) -> #(JsVal, Agent) {
   case total > limits.max_string_bytes {
     True -> rt_val.throw_range_error(st, "Invalid string length")
     False -> #(mk_string(string.concat(parts)), st)
-  }
-}
-
-fn modulo_uint16(n: Int) -> Int {
-  let m = n % 65_536
-  case m < 0 {
-    True -> m + 65_536
-    False -> m
   }
 }
 
