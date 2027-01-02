@@ -269,3 +269,13 @@ pub fn listing_what_a_proxy_has_test() {
      Object.keys(new Proxy(o, { ownKeys })); Object.keys(new Proxy(Object.freeze(o), { ownKeys }))",
   )
 }
+
+pub fn writes_under_an_array_with_many_methods_test() {
+  assert_linear(
+    "const methods = Object.create(Array.prototype);
+    for (let i = 0; i < n; i++) methods['m' + i] = noop;
+    function List() { this.length = 0; this.name = 'list'; this['k' + this.length] = 1 }
+    List.prototype = methods;
+    for (let i = 0; i < n; i++) new List()",
+  )
+}

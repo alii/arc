@@ -779,10 +779,10 @@ item_append(_, _, _, _, _, _, _) -> miss.
 %% true when no own property is in the way and length may grow
 may_append(Props, Idx) ->
     (not is_map_key(?INDEX_SLOT(Idx), Props))
-        andalso case Props of
-            #{?KEY_ID(?LENGTH_KEY) := [_ | Meta]} -> ?IS_WRITABLE(Meta);
-            _ -> true
-        end.
+        andalso length_writable(Props).
+
+length_writable(#{?KEY_ID(?LENGTH_KEY) := [_ | Meta]}) -> ?IS_WRITABLE(Meta);
+length_writable(_) -> true.
 
 %% the object is extensible
 index_element_write(St, Cells, Id, Cell, Idx, V) ->
@@ -938,24 +938,27 @@ remember_plain_chain(St, Cells, {?SOME, PId} = Proto, K) ->
         _ -> named_write_walk(Cells, ?STORED(?STORE_SHAPES, St), Proto, K, ?MAX_PROTO_HOPS)
     end.
 
-%% Memos with every hop's added, or false if a hop is neither ordinary nor
-%% shaped. a memo is the ids from that hop up that are not writable data, or
-%% nil when __proto__ is the only one
+%% Memos with every hop's added, or false if a hop has more to say about a write
+%% than its properties do. A memo is the ids from that hop up that are not
+%% writable data, or nil when __proto__ is the only one
 chain_memos(_, ?NONE, _, Memos) -> Memos;
+chain_memos(_, {?SOME, PId}, _, Memos) when is_map_key(PId, Memos) -> Memos;
 chain_memos(Cells, {?SOME, PId}, Fuel, Memos) when Fuel > 0 ->
     case arc_rt_arena_ffi:get(PId, Cells) of
-        Cell when ?IS_FROZEN(Cell) ->
-            with_memo(Cells, PId, ?SHAPED_PROTO(Cell),
-                      maps:keys(maps:remove(?KEY_ID(?PROTO_KEY), ?OFFSETS(Cell))), Fuel, Memos);
         Cell when ?IS_SHAPED(Cell) ->
-            with_memo(Cells, PId, ?SHAPED_PROTO(Cell), [], Fuel, Memos);
-        {?SOBJECT_TAG, Kind, Above, Props, _, _} when ?IS_PLAIN_KIND(Kind) ->
-            with_memo(Cells, PId, Above, intercepting(maps:to_list(Props)), Fuel, Memos);
+            with_memo(Cells, PId, ?SHAPED_PROTO(Cell), Cell, Fuel, Memos);
+        {?SOBJECT_TAG, Kind, Above, _, _, _} = Cell when ?IS_PLAIN_KIND(Kind) ->
+            with_memo(Cells, PId, Above, Cell, Fuel, Memos);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, Above, _, _, _} = Cell ->
+            with_memo(Cells, PId, Above, Cell, Fuel, Memos);
+        {?SARRAY_TAG, _, Above} = Cell -> with_memo(Cells, PId, Above, Cell, Fuel, Memos);
         _ -> false
     end;
 chain_memos(_, _, _, _) -> false.
 
-with_memo(Cells, PId, Above, Ids, Fuel, Memos) ->
+%% what is further up comes first: a chain that can't be remembered is to cost no
+%% look at all the properties of the prototypes below
+with_memo(Cells, PId, Above, Cell, Fuel, Memos) ->
     case chain_memos(Cells, Above, Fuel - 1, Memos) of
         false -> false;
         Memos1 ->
@@ -963,24 +966,31 @@ with_memo(Cells, PId, Above, Ids, Fuel, Memos) ->
                 ?NONE -> nil;
                 {?SOME, AboveId} -> map_get(AboveId, Memos1)
             end,
-            Memos1#{PId => with_ids(Ids, Inherited)}
+            Memos1#{PId => with_ids(intercepting(Cell), Inherited)}
     end.
 
 with_ids([], Memo) -> Memo;
 with_ids(Ids, nil) -> with_ids(Ids, #{?KEY_ID(?PROTO_KEY) => nil});
 with_ids([Id | Ids], Memo) -> with_ids(Ids, Memo#{Id => nil}).
 
-intercepting([{Slot, Entry} | Rest]) when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
+intercepting(Cell) when ?IS_FROZEN(Cell) ->
+    maps:keys(maps:remove(?KEY_ID(?PROTO_KEY), ?OFFSETS(Cell)));
+intercepting(Cell) when ?IS_SHAPED(Cell); element(1, Cell) =:= ?SARRAY_TAG -> [];
+intercepting({?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, ?FROZEN}) ->
+    [?KEY_ID(?LENGTH_KEY) | intercepting_of(maps:to_list(Props))];
+intercepting({?SOBJECT_TAG, _, _, Props, _, _}) -> intercepting_of(maps:to_list(Props)).
+
+intercepting_of([{Slot, Entry} | Rest]) when ?IS_NAMED_SLOT(Slot); ?IS_SYMBOL_SLOT(Slot) ->
     case Entry of
-        [_ | Meta] when ?IS_WRITABLE(Meta) -> intercepting(Rest);
-        {_, _, Meta} when ?IS_WRITABLE(Meta) -> intercepting(Rest);
-        _ when Slot =:= ?KEY_ID(?PROTO_KEY) -> intercepting(Rest);
+        [_ | Meta] when ?IS_WRITABLE(Meta) -> intercepting_of(Rest);
+        {_, _, Meta} when ?IS_WRITABLE(Meta) -> intercepting_of(Rest);
+        _ when Slot =:= ?KEY_ID(?PROTO_KEY) -> intercepting_of(Rest);
         %% moved off an id another name had first
-        {?MOVED, Id, _, _} -> [Id | intercepting(Rest)];
-        _ -> [Slot | intercepting(Rest)]
+        {?MOVED, Id, _, _} -> [Id | intercepting_of(Rest)];
+        _ -> [Slot | intercepting_of(Rest)]
     end;
-intercepting([_ | Rest]) -> intercepting(Rest);
-intercepting([]) -> [].
+intercepting_of([_ | Rest]) -> intercepting_of(Rest);
+intercepting_of([]) -> [].
 
 %% uncached walk behind chain_takes_named_write
 named_write_walk(_, _, ?NONE, _, _) -> true;
@@ -993,6 +1003,12 @@ named_write_walk(Cells, Shapes, {?SOME, PId}, K, Fuel) ->
                 #{?KEY_ID(K) := {SK, _}} when ?SAME_TEXT(SK, K) -> true;
                 _ -> named_write_walk_next(Cells, Shapes, ?SHAPED_PROTO(Cell), K, Fuel)
             end;
+        {?SARRAY_TAG, _, Above} ->
+            ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY)
+                orelse named_write_walk_next(Cells, Shapes, Above, K, Fuel);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, Props, _, Integrity}
+          when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) ->
+            Integrity =/= ?FROZEN andalso length_writable(Props);
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
             case named_plain(element(?SOBJECT_KIND, Cell), K) of
                 true ->
