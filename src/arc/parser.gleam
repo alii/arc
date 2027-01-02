@@ -1,5 +1,6 @@
 import arc/bytecode/lexical
 import arc/compiler/ast_util
+import arc/compiler/compile_task
 import arc/compiler/const_fold
 import arc/compiler/scope
 import arc/compiler/scope_analysis
@@ -423,6 +424,7 @@ fn close_fn(
         // a direct eval inside it sees its names as they are laid out
         && p.scopes.unit.eval_marks == outer.scopes.unit.eval_marks
       use <- bool.guard(!waits, #(p, False))
+      compile_task.after_full_collection()
       let closed = scope_analysis.settle_closed(p.scopes)
       let #(packer, packed_at) =
         packed_syntax.add(p.unit.packer, source, function(), closed.settled)

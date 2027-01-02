@@ -11,6 +11,7 @@ import arc/bytecode/opcode.{
   IrUnpackArray, IterCloseGuard,
 }
 import arc/compiler/ast_util
+import arc/compiler/compile_task
 import arc/compiler/const_fold
 import arc/compiler/name_id
 import arc/compiler/scope.{
@@ -2170,6 +2171,7 @@ fn add_child(e: Emitter, child: FunctionCode) -> #(Int, Emitter) {
     False -> e
   }
   let index = e.made.next_child
+  compile_task.after_full_collection()
   // its code takes many times the room that the template does
   let child = template.of_function(child, e.function.tree, e.function.info)
   let children = [child, ..e.made.children]
@@ -2179,6 +2181,7 @@ fn add_child(e: Emitter, child: FunctionCode) -> #(Int, Emitter) {
 // the op that makes a closure of a function that waits. Its stub is shared with
 // those before it that are alike
 fn add_waiting(e: Emitter, stub: Stub, closure: LazyClosure) {
+  compile_task.after_full_collection()
   let LazyClosure(slots:, record:) = closure
   let lent = [slots, ..e.made.lent]
   let #(stub_index, made) = case dict.get(e.made.stub_indices, stub) {

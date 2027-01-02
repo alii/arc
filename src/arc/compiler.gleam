@@ -2,6 +2,7 @@ import arc/bytecode/lazy.{type LazyFunction, LazyFunction}
 import arc/bytecode/lexical.{type CodeKind, type LexicalSlots}
 import arc/bytecode/opcode
 import arc/compiler/ast_util
+import arc/compiler/compile_task
 import arc/compiler/emit
 import arc/compiler/name_id.{type NameId}
 import arc/compiler/scope.{CaptureBinding, CaptureSeed}
@@ -209,6 +210,7 @@ pub fn compile_module(
     )
   // taken out here, so that the scopes can go once the tree is made
   let packed = scopes.unit.packed
+  compile_task.between_steps()
   let tree = scope_analysis.finalize(scopes, opts)
   use out <- result.map(emit.module(items, tree))
   let has_tla = {
@@ -393,6 +395,7 @@ fn compile_top_level(
   let opts = scope.AnalyzeOpts(..scope.default_analyze_opts(), top_lex:)
   // taken out here, so that the scopes can go once the tree is made
   let packed = scopes.unit.packed
+  compile_task.between_steps()
   let tree = scope_analysis.finalize(scopes, opts)
   use top <- result.map(emit.program(
     stmts,
