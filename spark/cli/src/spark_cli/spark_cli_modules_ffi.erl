@@ -66,12 +66,14 @@
     'spark@js', 'spark@platform', 'spark@syntax', spark_brotli_decode_ffi,
     spark_brotli_encode_ffi, spark_brotli_words_ffi, 'spark_cli@@main', 'spark_cli@files',
     'spark_cli@handles', 'spark_cli@load', 'spark_cli@terminal', 'spark_cli@watch',
-    spark_cli_http_ffi, spark_cli_load_ffi, spark_cli_network_ffi, spark_cli_watch_ffi,
-    spark_crypto_ffi, spark_deflate_ffi, spark_idna, spark_idna_tables, spark_inflate_ffi,
-    spark_test_ffi, spark_url_ffi, 'spark@wasm@code', 'spark@wasm@decode', 'spark@wasm@instance',
+    spark_cli_load_ffi, spark_cli_network_ffi, spark_cli_requests_ffi, spark_cli_watch_ffi,
+    spark_crypto_ffi, spark_deflate_ffi, spark_encoding_pair_tables,
+    spark_encoding_tables, spark_idna, spark_idna_tables, spark_inflate_ffi,
+    spark_test_ffi, spark_url_ffi, spark_url_pattern_ffi, 'spark@wasm@code',
+    'spark@wasm@decode', 'spark@wasm@instance',
     'spark@wasm@link', 'spark@wasm@lower', 'spark@wasm@module', 'spark@wasm@ops',
     spark_wasm_code_ffi, spark_wasm_ffi, spark_wasm_memory_ffi, spark_wasm_numbers_ffi,
-    spark_zlib_ffi, test262_exec_ffi, wpt, wpt_ffi
+    spark_websocket_ffi, spark_zlib_ffi, test262_exec_ffi, wpt, wpt_ffi
 ]).
 
 %% what it takes to read spark's builtins with everything set up, besides spark

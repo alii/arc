@@ -47,6 +47,19 @@ fn domain_to_unicode(domain: String) -> String
 @external(erlang, "spark_url_ffi", "idna_to_ascii")
 fn idna_to_ascii(domain: String) -> String
 
+/// stable, and compares the keys by their bytes
+@external(erlang, "lists", "keysort")
+fn sort_by_element(
+  position: Int,
+  pairs: List(#(BitArray, List(JsVal))),
+) -> List(#(BitArray, List(JsVal)))
+
+@external(erlang, "spark_url_ffi", "percent_decode_text")
+fn percent_decode(text: String) -> BitArray
+
+@external(erlang, "spark_url_ffi", "decode_base64")
+fn decode_base64(text: BitArray) -> Result(BitArray, Nil)
+
 type Reply(host) =
   #(Result(JsVal, JsVal), Context(host))
 
@@ -98,6 +111,11 @@ fn url_reply(
   }
 }
 
+fn bytes_reply(ctx: Context(host), bytes: BitArray) -> Reply(host) {
+  let #(buffer, ctx) = host.array_buffer(ctx, bytes)
+  #(Ok(buffer), ctx)
+}
+
 fn text_native(
   name: String,
   run: fn(String) -> String,
@@ -106,6 +124,20 @@ fn text_native(
     use text, ctx <- host.validate_string(ctx, host.first_arg(args), "domain")
     #(Ok(mk_string(run(text))), ctx)
   })
+}
+
+// puts names and values, one after the other, in the order of the names. That
+// is by their utf-16 code units, and arc compares strings by whole characters
+fn sort_pairs(names_and_values: List(JsVal)) -> List(JsVal) {
+  list.sized_chunk(names_and_values, 2)
+  |> list.map(fn(pair) {
+    case list.map(pair, classify) {
+      [KStr(name), ..] -> #(<<name:utf16>>, pair)
+      _ -> #(<<>>, pair)
+    }
+  })
+  |> sort_by_element(1, _)
+  |> list.flat_map(fn(keyed) { keyed.1 })
 }
 
 /// URL and URLSearchParams as globals, and the url module. Parsing is native
@@ -148,20 +180,45 @@ pub fn builtin() -> Builtin(host) {
           )
           url_reply(ctx, update(href, part, value))
         }),
+        HostMethod("sortPairs", 0, fn(ctx, args, _this) {
+          let #(sorted, ctx) = host.array(ctx, sort_pairs(args))
+          #(Ok(sorted), ctx)
+        }),
         text_native("domainToASCII", domain_to_ascii),
         text_native("domainToUnicode", domain_to_unicode),
         text_native("toASCII", idna_to_ascii),
+        HostMethod("percentDecode", 1, fn(ctx, args, _this) {
+          use text, ctx <- host.validate_string(
+            ctx,
+            host.first_arg(args),
+            "text",
+          )
+          bytes_reply(ctx, percent_decode(text))
+        }),
+        // undefined if it isn't base64
+        HostMethod("percentDecodeBase64", 1, fn(ctx, args, _this) {
+          use text, ctx <- host.validate_string(
+            ctx,
+            host.first_arg(args),
+            "text",
+          )
+          case percent_decode(text) |> decode_base64 {
+            Ok(bytes) -> bytes_reply(ctx, bytes)
+            Error(Nil) -> #(Ok(mk_undefined()), ctx)
+          }
+        }),
       ]
     },
     dependencies: [
       "spark:errors", "spark:internal", "node:path", "node:buffer",
       "node:querystring", "spark:querystring", "node:process",
+      "spark:url_pattern",
     ],
     optional: [],
     exports: [
-      "URL", "URLSearchParams", "Url", "domainToASCII", "domainToUnicode",
-      "fileURLToPath", "fileURLToPathBuffer", "format", "parse", "pathToFileURL",
-      "resolve", "resolveObject", "urlToHttpOptions",
+      "URL", "URLPattern", "URLSearchParams", "Url", "domainToASCII",
+      "domainToUnicode", "fileURLToPath", "fileURLToPathBuffer", "format",
+      "parse", "pathToFileURL", "resolve", "resolveObject", "urlToHttpOptions",
     ],
     globals: ["URL", "URLSearchParams"],
   )

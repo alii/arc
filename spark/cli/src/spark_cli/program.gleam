@@ -32,6 +32,7 @@ import spark_cli/files.{type Files}
 import spark_cli/handles.{type Handles, type Vm, Vm}
 import spark_cli/load
 import spark_cli/machine
+import spark_cli/requests.{type Requests}
 import spark_cli/terminal
 import spark_cli/watch
 
@@ -75,7 +76,7 @@ pub fn run(
   program: Program,
 ) -> Result(Nil, StartError) {
   let running = Running(program:, inbox: process.new_subject())
-  let io = real_io(running, files.start(), handles.start())
+  let io = real_io(running, files.start(), handles.start(), requests.start())
   use rt <- result.map(spark.start_prepared(prepared, io))
   finish(spark.run_main(rt), running)
 }
@@ -204,8 +205,13 @@ fn handle(
   }
 }
 
-fn real_io(running: Running, files: Files, handles: Handles) -> Io {
-  let perform = perform(_, running, files, handles)
+fn real_io(
+  running: Running,
+  files: Files,
+  handles: Handles,
+  requests: Requests,
+) -> Io {
+  let perform = perform(_, running, files, handles, requests)
   Io(now: perform, later: fn(want, slip) {
     let reply = case io.holds_program(want) {
       True -> {
@@ -227,6 +233,7 @@ fn perform(
   running: Running,
   files: Files,
   handles: Handles,
+  requests: Requests,
 ) -> Result(Answer, Failure) {
   let program = running.program
   case want {
@@ -255,9 +262,10 @@ fn perform(
     SetOwner(of:, uid:, gid:) -> files.set_owner(files, of, uid, gid)
     SetTimes(of:, atime:, mtime:) -> files.set_times(files, of, atime, mtime)
     StatFs(path:) -> files.stat_fs(path)
-    Fetch(method:, url:, headers:, body:) -> fetch(method, url, headers, body)
-    ReadBody(body:) -> read_body(body)
-    DropBody(body:) -> drop_body(body)
+    Fetch(id:, method:, url:, headers:, body:) ->
+      requests.fetch(requests, id, method, url, headers, body)
+    ReadBody(id:) -> requests.read_body(requests, id)
+    DropBody(id:) -> requests.drop_body(requests, id)
     Random(bytes:) -> Ok(Bytes(strong_random(bytes)))
     Write(stream:, data:) -> program.write(stream, data)
     Kill(pid:, signal:) -> {
@@ -395,19 +403,5 @@ fn now_ms() -> Int
 @external(erlang, "spark_cli_ffi", "clock")
 fn clock() -> Result(Answer, Failure)
 
-@external(erlang, "spark_cli_http_ffi", "fetch")
-fn fetch(
-  method: String,
-  url: String,
-  headers: List(#(String, String)),
-  body: BitArray,
-) -> Result(Answer, Failure)
-
 @external(erlang, "crypto", "strong_rand_bytes")
 fn strong_random(bytes: Int) -> BitArray
-
-@external(erlang, "spark_cli_http_ffi", "read_body")
-fn read_body(body: Int) -> Result(Answer, Failure)
-
-@external(erlang, "spark_cli_http_ffi", "drop_body")
-fn drop_body(body: Int) -> Result(Answer, Failure)

@@ -247,7 +247,7 @@ fn host_functions(
     use native <- list.map(builtin.natives(io))
     native.call
   }
-  [enqueue_microtask, ..natives]
+  [enqueue_microtask, lazy_getter, ..natives]
 }
 
 // there is no program yet that an answer could be for, and one that was given
@@ -351,8 +351,13 @@ pub fn start(
 
 // from here on js may ask the host about the program
 fn begin(rt: Runtime(host)) -> Result(Runtime(host), StartError) {
+  let hooks = engine.host_hooks(rt.engine)
+  let now = [
+    mk_int(hooks.monotonic_now()),
+    mk_int(hooks.wall_clock_ms()),
+  ]
   case
-    engine.call_with(rt.engine, rt.core.start, mk_undefined(), [], drain(rt))
+    engine.call_with(rt.engine, rt.core.start, mk_undefined(), now, drain(rt))
   {
     #(Returned(_), eng) -> Ok(Runtime(..rt, engine: eng))
     #(Threw(thrown), eng) ->
@@ -464,17 +469,29 @@ fn enqueue_microtask(
   #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
 }
 
+fn lazy_getter(
+  ctx: host.Context(host),
+  args: List(JsVal),
+  _this: JsVal,
+) -> #(Result(JsVal, JsVal), host.Context(host)) {
+  let #(getter, ctx) = host.lazy_getter(ctx, host.first_arg(args))
+  #(Ok(getter), ctx)
+}
+
 fn boot(
   eng: Engine(host),
   bootstrap: JsVal,
   io: Io,
 ) -> Result(Runtime(host), StartError) {
-  let #(enqueue, eng) =
+  let #(args, eng) =
     engine.with_context(eng, fn(ctx) {
-      host.function(ctx, "enqueueMicrotask", 1, enqueue_microtask)
+      let #(enqueue, ctx) =
+        host.function(ctx, "enqueueMicrotask", 1, enqueue_microtask)
+      let #(lazy, ctx) = host.function(ctx, "lazyGetter", 1, lazy_getter)
+      #([enqueue, lazy], ctx)
     })
   use #(core, eng) <- result.map(
-    case engine.call(eng, bootstrap, mk_undefined(), [enqueue]) {
+    case engine.call(eng, bootstrap, mk_undefined(), args) {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))

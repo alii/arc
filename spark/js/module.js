@@ -5579,7 +5579,6 @@ import.meta.done();
     const {
       getPromiseDetails,
       privateSymbols: {
-        entry_point_module_private_symbol,
         module_source_private_symbol: kModuleSource,
       },
     } = internalBinding('util');
@@ -5993,7 +5992,7 @@ import.meta.done();
         assert(this.shouldRunModule(this.phase));
         await this.#instantiate();
         if (isEntryPoint) {
-          globalThis[entry_point_module_private_symbol] = this.module;
+          entryPoint.module = this.module;
         }
         const timeout = -1;
         const breakOnSigint = false;
@@ -7046,11 +7045,6 @@ import.meta.done();
     const {
       triggerUncaughtException,
     } = internalBinding('errors');
-    const {
-      privateSymbols: {
-        entry_point_promise_private_symbol,
-      },
-    } = internalBinding('util');
 
     function resolveMainPath(main) {
 
@@ -7124,7 +7118,7 @@ import.meta.done();
     function runEntryPointWithESMLoader(callback) {
       const promise = asyncRunEntryPointWithESMLoader(callback);
 
-      globalThis[entry_point_promise_private_symbol] = promise;
+      entryPoint.promise = promise;
       return promise;
     }
 
@@ -7165,248 +7159,6 @@ import.meta.done();
     module.exports = {
       executeUserEntryPoint,
       runEntryPointWithESMLoader,
-    };
-  },
-
-  "internal/data_url": function (module, exports, require, process, primordials, internalBinding) {
-    'use strict';
-
-    const {
-      RegExpPrototypeExec,
-      RegExpPrototypeSymbolReplace,
-      StringFromCharCodeApply,
-      StringPrototypeCharCodeAt,
-      StringPrototypeIndexOf,
-      StringPrototypeSlice,
-      TypedArrayPrototypeSubarray,
-      Uint8Array,
-    } = primordials;
-
-    const assert = require('internal/assert');
-    const { Buffer } = require('buffer');
-    const { MIMEType } = require('internal/mime');
-
-    let encoder;
-    function lazyEncoder() {
-      if (encoder === undefined) {
-        const { TextEncoder } = require('internal/encoding');
-        encoder = new TextEncoder();
-      }
-
-      return encoder;
-    }
-
-    const ASCII_WHITESPACE_REPLACE_REGEX = /[\u0009\u000A\u000C\u000D\u0020]/g
-
-    function dataURLProcessor(dataURL) {
-
-      assert(dataURL.protocol === 'data:');
-
-      let input = URLSerializer(dataURL, true);
-
-      input = StringPrototypeSlice(input, 5);
-
-      const position = { position: 0 };
-
-      let mimeType = collectASequenceOfCodePointsFast(
-        ',',
-        input,
-        position,
-      );
-
-      const mimeTypeLength = mimeType.length;
-      mimeType = removeASCIIWhitespace(mimeType, true, true);
-
-      if (position.position >= input.length) {
-        return 'failure';
-      }
-
-      position.position++;
-
-      const encodedBody = StringPrototypeSlice(input, mimeTypeLength + 1);
-
-      let body = stringPercentDecode(encodedBody);
-
-      if (RegExpPrototypeExec(/;(\u0020){0,}base64$/i, mimeType) !== null) {
-
-        const stringBody = isomorphicDecode(body);
-
-        body = forgivingBase64(stringBody);
-
-        if (body === 'failure') {
-          return 'failure';
-        }
-
-        mimeType = StringPrototypeSlice(mimeType, 0, -6);
-
-        mimeType = RegExpPrototypeSymbolReplace(/(\u0020)+$/, mimeType, '');
-
-        mimeType = StringPrototypeSlice(mimeType, 0, -1);
-      }
-
-      if (mimeType[0] === ';') {
-        mimeType = 'text/plain' + mimeType;
-      }
-
-      const mimeTypeRecord = MIMEType.parse(mimeType) ||
-          new MIMEType('text/plain;charset=US-ASCII');
-
-      return { mimeType: mimeTypeRecord, body };
-    }
-
-    function URLSerializer(url, excludeFragment = false) {
-      const { href } = url;
-
-      if (!excludeFragment) {
-        return href;
-      }
-
-      const hashLength = url.hash.length;
-      const serialized = hashLength === 0 ? href : StringPrototypeSlice(href, 0, href.length - hashLength);
-
-      if (!hashLength && href[href.length - 1] === '#') {
-        return StringPrototypeSlice(serialized, 0, -1);
-      }
-
-      return serialized;
-    }
-
-    function collectASequenceOfCodePointsFast(char, input, position) {
-      const idx = StringPrototypeIndexOf(input, char, position.position);
-      const start = position.position;
-
-      if (idx === -1) {
-        position.position = input.length;
-        return StringPrototypeSlice(input, start);
-      }
-
-      position.position = idx;
-      return StringPrototypeSlice(input, start, position.position);
-    }
-
-    function stringPercentDecode(input) {
-
-      const bytes = lazyEncoder().encode(input);
-
-      return percentDecode(bytes);
-    }
-
-    function isHexCharByte(byte) {
-
-      return (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66);
-    }
-
-    function hexByteToNumber(byte) {
-      return (
-
-        byte >= 0x30 && byte <= 0x39 ?
-          (byte - 48) :
-
-          ((byte & 0xDF) - 55)
-      );
-    }
-
-    function percentDecode(input) {
-      const length = input.length;
-
-      const output = new Uint8Array(length);
-      let j = 0;
-
-      for (let i = 0; i < length; ++i) {
-        const byte = input[i];
-
-        if (byte !== 0x25) {
-          output[j++] = byte;
-
-        } else if (
-          byte === 0x25 &&
-          !(isHexCharByte(input[i + 1]) && isHexCharByte(input[i + 2]))
-        ) {
-          output[j++] = 0x25;
-
-        } else {
-
-          output[j++] = (hexByteToNumber(input[i + 1]) << 4) | hexByteToNumber(input[i + 2]);
-
-          i += 2;
-        }
-      }
-
-      return length === j ? output : TypedArrayPrototypeSubarray(output, 0, j);
-    }
-
-    function forgivingBase64(data) {
-
-      data = RegExpPrototypeSymbolReplace(ASCII_WHITESPACE_REPLACE_REGEX, data, '');
-
-      let dataLength = data.length;
-
-      if (dataLength % 4 === 0) {
-
-        if (data[dataLength - 1] === '=') {
-          --dataLength;
-          if (data[dataLength - 1] === '=') {
-            --dataLength;
-          }
-        }
-      }
-
-      if (dataLength % 4 === 1) {
-        return 'failure';
-      }
-
-      if (RegExpPrototypeExec(/[^+/0-9A-Za-z]/, data.length === dataLength ? data : StringPrototypeSlice(data, 0, dataLength)) !== null) {
-        return 'failure';
-      }
-
-      const buffer = Buffer.from(data, 'base64');
-      return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    }
-
-    function isASCIIWhitespace(char) {
-
-      return char === 0x00d || char === 0x00a || char === 0x009 || char === 0x00c || char === 0x020;
-    }
-
-    function removeASCIIWhitespace(str, leading = true, trailing = true) {
-      return removeChars(str, leading, trailing, isASCIIWhitespace);
-    }
-
-    function removeChars(str, leading, trailing, predicate) {
-      let lead = 0;
-      let trail = str.length - 1;
-
-      if (leading) {
-        while (lead < str.length && predicate(StringPrototypeCharCodeAt(str, lead))) lead++;
-      }
-
-      if (trailing) {
-        while (trail > 0 && predicate(StringPrototypeCharCodeAt(str, trail))) trail--;
-      }
-
-      return lead === 0 && trail === str.length - 1 ? str : StringPrototypeSlice(str, lead, trail + 1);
-    }
-
-    function isomorphicDecode(input) {
-
-      const length = input.length;
-      if ((2 << 15) - 1 > length) {
-        return StringFromCharCodeApply(input);
-      }
-      let result = ''; let i = 0;
-      let addition = (2 << 15) - 1;
-      while (i < length) {
-        if (i + addition > length) {
-          addition = length - i;
-        }
-        result += StringFromCharCodeApply(TypedArrayPrototypeSubarray(input, i, i += addition));
-      }
-      return result;
-    }
-
-    module.exports = {
-      dataURLProcessor,
-      percentDecode,
     };
   },
 }, {
@@ -7471,17 +7223,12 @@ function runSource(filename, source) {
 
 loop.runSource = runSource;
 
-const {
-  entry_point_module_private_symbol: entryModule,
-  entry_point_promise_private_symbol: entryPromise,
-} = privateSymbols;
-for (const symbol of [entryModule, entryPromise]) {
-  Object.defineProperty(globalThis, symbol, { configurable: true, writable: true });
-}
+// node has these on the global object, where no script can see them
+const entryPoint = { module: undefined, promise: undefined };
 
 // where the program's own module still waits, if that's why it is ending
 loop.unsettled = () => {
-  const { [entryModule]: wrap, [entryPromise]: promise } = globalThis;
+  const { module: wrap, promise } = entryPoint;
   if (wrap === undefined || promise === undefined) return undefined;
   const [state] = internal.internalBinding("util").getPromiseDetails(promise);
   return state === 0 ? wraps.waiting(wrap) : undefined;
@@ -7564,6 +7311,23 @@ function addGc() {
   Object.defineProperty(globalThis, "gc", { value: gc, writable: true, configurable: true });
 }
 
+// the command line has a say in some of the globals
+function settleGlobals() {
+  if (!getOptionValue("--experimental-websocket")) {
+    for (const name of ["WebSocket", "CloseEvent"]) delete globalThis[name];
+  }
+  if (!getOptionValue("--experimental-eventsource")) delete globalThis.EventSource;
+  if (!getOptionValue("--experimental-shadow-realm")) delete globalThis.ShadowRealm;
+  if (!getOptionValue("--webstorage")) {
+    for (const name of ["Storage", "localStorage", "sessionStorage"]) delete globalThis[name];
+  } else if (getOptionValue("--localstorage-file") !== "") {
+    Object.defineProperty(globalThis, "localStorage", { enumerable: true });
+  }
+  if (!getOptionValue("--experimental-global-navigator")) {
+    for (const name of ["Navigator", "navigator"]) delete globalThis[name];
+  }
+}
+
 // runs what the command line asks for
 loop.runMain = () => {
   openChannel();
@@ -7574,6 +7338,7 @@ loop.runMain = () => {
   }
   if (getOptionValue("--version")) return log(process.version);
   if (getOptionValue("--expose-gc")) addGc();
+  settleGlobals();
   const { argv } = process;
   const code = getOptionValue("--eval");
   if (getOptionValue("--test")) {

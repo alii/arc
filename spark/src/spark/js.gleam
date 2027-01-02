@@ -1,7 +1,7 @@
 //// generated from js/*.js by `gleam run -m embed_js`; edit those instead
 
 pub fn bootstrap() -> String {
-  "(function (enqueueMicrotask) {
+  "(function (enqueueMicrotask, lazyGetter) {
   \"use strict\";
 
   const compile = Function;
@@ -15,6 +15,9 @@ pub fn bootstrap() -> String {
   const starts = [];
 
   const loop = {
+    // the program's start by the clock of `native.now`, and by the time of day.
+    // Like all that `atStart` is for, it isn't known before then
+    startedAt: undefined,
     addSource(source) {
       // the timers count what the others do, so that they get their turn too
       if (source.isTimers) sources.unshift(source);
@@ -219,53 +222,95 @@ pub fn bootstrap() -> String {
     return false;
   }
 
-  // node has getters for these for good. Classes are getters too, up to when
-  // something first reads them
-  const accessors = [\"process\", \"Buffer\"];
+  // these are getters for good, and those of the web are named after themselves
+  const web = { named: true, enumerable: true };
+  const accessors = {
+    __proto__: null,
+    process: {},
+    Buffer: {},
+    localStorage: {},
+    // node lists this one. Its tests take that for a leak in a build that, like
+    // spark, has no sqlite
+    sessionStorage: { named: true },
+    navigator: { ...web, readOnly: true },
+    performance: web,
+    crypto: { ...web, readOnly: true, checksThis: true },
+  };
   // and these are the whole of their module's exports
   const wholeModules = [\"process\", \"console\"];
 
   const isClass = (name) => name[0] !== name[0].toLowerCase();
 
-  function installLazily(specifier, name) {
+  const find = (specifier, name) =>
+    wholeModules.includes(name) ? load(specifier) : load(specifier)[name];
+
+  function installAccessor(specifier, name) {
+    const { named, enumerable = false, readOnly, checksThis } = accessors[name];
     let value;
     let known = false;
-    const settle = () =>
-      Object.defineProperty(globalThis, name, {
-        value,
-        writable: true,
-        enumerable: false,
-        configurable: true,
-      });
-    Object.defineProperty(globalThis, name, {
+    const accessor = {
       get() {
+        if (checksThis && this !== globalThis && this != null) {
+          const { ERR_INVALID_THIS } = load(\"spark:internal\").load(\"internal/errors\").codes;
+          throw new ERR_INVALID_THIS(\"nullish or must be the global object\");
+        }
         if (!known) {
-          value = load(specifier);
-          if (!wholeModules.includes(name)) value = value[name];
+          value = find(specifier, name);
           known = true;
-          if (!accessors.includes(name)) settle();
         }
         return value;
       },
       set(replacement) {
         value = replacement;
         known = true;
-        if (!accessors.includes(name)) settle();
       },
+      enumerable,
+      configurable: true,
+    };
+    if (named) {
+      Object.defineProperty(accessor.get, \"name\", { value: `get ${name}` });
+      Object.defineProperty(accessor.set, \"name\", { value: `set ${name}` });
+    }
+    if (readOnly) accessor.set = undefined;
+    Object.defineProperty(globalThis, name, accessor);
+  }
+
+  // scripts can't tell this from a plain property with the value
+  function installLazily(specifier, name) {
+    const settle = (value) => {
+      Object.defineProperty(globalThis, name, {
+        value,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+      return value;
+    };
+    Object.defineProperty(globalThis, name, {
+      get: lazyGetter(() => settle(find(specifier, name))),
+      set: settle,
       enumerable: false,
       configurable: true,
     });
   }
 
+  Object.defineProperty(globalThis, Symbol.toStringTag, {
+    value: \"global\",
+    configurable: true,
+  });
+
   function installGlobals(specifier, names) {
-    const isLazy = (name) => isClass(name) || wholeModules.includes(name);
-    for (const name of names) if (isLazy(name)) installLazily(specifier, name);
-    names = names.filter((name) => !isLazy(name));
-    if (names.length === 0) return;
+    const rest = [];
+    for (const name of names) {
+      if (name in accessors) installAccessor(specifier, name);
+      else if (isClass(name) || wholeModules.includes(name)) installLazily(specifier, name);
+      else rest.push(name);
+    }
+    if (rest.length === 0) return;
     const exports = load(specifier);
-    for (let i = 0; i < names.length; i++) {
-      Object.defineProperty(globalThis, names[i], {
-        value: exports[names[i]],
+    for (const name of rest) {
+      Object.defineProperty(globalThis, name, {
+        value: exports[name],
         writable: true,
         // like node, list functions and objects but not classes
         enumerable: true,
@@ -286,8 +331,9 @@ pub fn bootstrap() -> String {
     };
   }
 
-  function start() {
+  function start(clock, time) {
     started = true;
+    loop.startedAt = { clock, time };
     for (const run of starts.splice(0)) run();
   }
 
@@ -1191,6 +1237,10 @@ const fsConstants = fixed({
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
 
+// proxies that stand for objects node makes in c++, so they aren't to look like
+// proxies
+const exotics = new WeakSet();
+
 const bindings = {
   __proto__: null,
   types: () => ({
@@ -1227,7 +1277,7 @@ const bindings = {
     isArrayBuffer: kinds(\"array_buffer\"),
     isSharedArrayBuffer: kinds(\"shared_array_buffer\"),
     isAnyArrayBuffer: kinds(\"array_buffer\", \"shared_array_buffer\"),
-    isProxy: kinds(\"proxy\"),
+    isProxy: (value) => kind(value) === \"proxy\" && !exotics.has(value),
     isModuleNamespaceObject: kinds(\"module_namespace\"),
   }),
   util: () => ({
@@ -1258,7 +1308,7 @@ const bindings = {
     markPromiseAsHandled: (promise) => native.markPromiseAsHandled(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
-      if (details === undefined) return undefined;
+      if (details === undefined || exotics.has(proxy)) return undefined;
       return both ? details : details[0];
     },
     previewEntries(object, isIterator) {
@@ -1348,8 +1398,6 @@ const bindings = {
           \"arrow_message\",
           \"contextify_context\",
           \"decorated\",
-          \"entry_point_module\",
-          \"entry_point_promise\",
           \"exit_info\",
           \"module_circular_visited\",
           \"module_export\",
@@ -1364,12 +1412,7 @@ const bindings = {
       ),
     },
   }),
-  uv: () => ({
-    errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
-    getErrorMap: () => uvErrors,
-    getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
-    ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
-  }),
+  uv: () => uv,
   buffer: () => ({
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
       new Uint8Array(destination, destinationOffset, count).set(
@@ -1389,7 +1432,9 @@ const bindings = {
       return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
     },
   }),
-  os: () => ({}),
+  os: () => ({
+    getAvailableParallelism: () => optional(\"node:os\").availableParallelism(),
+  }),
   constants: () => ({
     os: optional(\"node:os\")?.constants ?? { signals: {}, errno: {}, priority: {} },
     fs: fsConstants,
@@ -1398,7 +1443,12 @@ const bindings = {
     trace: {},
     internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
-  config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
+  config: () => ({
+    hasIntl: false,
+    hasInspector: false,
+    noBrowserGlobals: false,
+    getDefaultLocale: () => new Intl.NumberFormat().resolvedOptions().locale,
+  }),
   icu: () => ({}),
   messaging: () => ({
     get DOMException() {
@@ -1519,6 +1569,14 @@ const uvErrors = new Map([
   [-18, [\"EXDEV\", \"cross-device link not permitted\"]],
   [-4095, [\"EOF\", \"end of file\"]],
 ]);
+
+// each program asks for it while it starts, so it's made ahead
+const uv = {
+  errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
+  getErrorMap: () => uvErrors,
+  getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
+  ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
+};
 
 const uvNumbers = new Map([...uvErrors].map(([errno, [name]]) => [name, errno]));
 
@@ -1647,9 +1705,10 @@ const holders = new Map(
     \"node:stream\": [
       \"stream\", \"stream/consumers\", \"stream/promises\",
       ...[
-        \"compose\", \"destroy\", \"duplex\", \"duplexify\", \"duplexpair\", \"from\",
-        \"lazy_transform\", \"legacy\", \"operators\", \"passthrough\", \"pipeline\",
-        \"readable\", \"state\", \"transform\", \"utils\", \"writable\",
+        \"add-abort-signal\", \"compose\", \"destroy\", \"duplex\", \"duplexify\",
+        \"duplexpair\", \"end-of-stream\", \"from\", \"lazy_transform\", \"legacy\",
+        \"operators\", \"passthrough\", \"pipeline\", \"readable\", \"state\",
+        \"transform\", \"utils\", \"writable\",
       ].map((name) => `internal/streams/${name}`),
     ],
     \"node:stream/web\": [
@@ -1664,7 +1723,7 @@ const holders = new Map(
       \"timers\", \"timers/promises\", \"internal/timers\", \"internal/linkedlist\",
       \"internal/priority_queue\",
     ],
-    \"node:url\": [\"internal/url\"],
+    \"node:url\": [\"internal/data_url\", \"internal/url\"],
     \"node:util\": [
       \"util\", \"internal/assert/myers_diff\", \"internal/mime\",
       \"internal/util/comparisons\", \"internal/util/debounce\",
@@ -1679,6 +1738,7 @@ const holders = new Map(
     \"node:zlib\": [\"zlib\"],
     \"spark:blob\": [\"blob\", \"internal/blob\", \"internal/file\"],
     \"spark:dom_events\": [\"internal/abort_controller\", \"internal/event_target\"],
+    \"spark:navigator\": [\"internal/locks\", \"internal/navigator\"],
     \"node:stream/iter\": [
       \"internal/streams/iter/classic\", \"internal/streams/iter/pull\",
       \"internal/streams/iter/types\", \"internal/streams/iter/utils\",
@@ -1692,6 +1752,7 @@ const madeBindings = new Map();
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
   __proto__: null,
+  blob: \"spark:blob\",
   cares_wrap: \"spark:handles\",
   fs: \"node:fs\",
   js_stream: \"spark:handles\",
@@ -1780,6 +1841,7 @@ const shims = {
   primordials,
   internalBinding,
   buffer: () => optional(\"node:buffer\") ?? {},
+  \"internal/buffer\": () => ({ FastBuffer: optional(\"node:buffer\")?.Buffer[Symbol.species] }),
   path: () => optional(\"node:path\") ?? {},
   vm: () => optional(\"node:vm\"),
   util: () => ({
@@ -1793,10 +1855,13 @@ const shims = {
   }),
   \"internal/encoding\": () => {
     const has = loop.modules.has(\"spark:encoding\");
-    const { TextEncoder, TextDecoder } = has ? loop.modules.load(\"spark:encoding\") : {};
+    const { TextEncoder, TextDecoder, getEncodingFromLabel } = has
+      ? loop.modules.load(\"spark:encoding\")
+      : {};
     return {
       TextEncoder,
       TextDecoder,
+      getEncodingFromLabel,
       getUtf8Decoder: () => new TextDecoder(),
     };
   },
@@ -1931,7 +1996,7 @@ for (const name of [
   \"experimental-global-navigator\", \"experimental-repl-await\",
   \"experimental-websocket\",
   \"global-search-paths\", \"network-family-autoselection\", \"require-module\",
-  \"warnings\",
+  \"warnings\", \"webstorage\",
 ]) {
   optionDefaults[`--${name}`] = true;
 }
@@ -1967,6 +2032,7 @@ const optionAliases = {
   \"--es-module-specifier-resolution\": \"--experimental-specifier-resolution\",
   \"--experimental-require-module\": \"--require-module\",
   \"--experimental-test-isolation\": \"--test-isolation\",
+  \"--experimental-webstorage\": \"--webstorage\",
   \"--loader\": \"--experimental-loader\",
 };
 
@@ -9663,6 +9729,7 @@ function addBinding(name, make) {
 
 module.exports = {
   transferable,
+  exotics,
   // the classes whose objects c++ would make in node
   hostKinds: [],
   load,
@@ -9902,11 +9969,7 @@ pub fn timers() -> String {
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 
-let startedAt;
-loop.atStart(() => {
-  startedAt = native.now();
-});
-const now = () => native.now() - startedAt;
+const now = () => native.now() - loop.startedAt.clock;
 
 // node counts these in arrays its native side can read
 const timeoutInfo = [0];
@@ -23935,10 +23998,8 @@ pub fn process() -> String {
 
 const loop = require(\"spark:loop\");
 const machine = native.machine();
-// what the host says about the program, and when that began. Neither is known
-// until the program starts
+// what the host says about the program, which isn't known until it starts
 let given;
-let startedAt;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -24063,7 +24124,6 @@ let umask;
 
 loop.atStart(() => {
   given = native.facts();
-  startedAt = native.now();
   process.env = new Proxy(given.env, variables);
   process.title = given.argv0;
   process.argv = given.argv;
@@ -24618,7 +24678,8 @@ const load = internal.port(require, {
       }
     }
 
-    const { arch, platform, version } = process;
+    // node runs this file before any script could change these
+    const { arch, platform, version } = machine;
 
     let refSymbol;
     function ref(maybeRefable) {
@@ -25013,7 +25074,7 @@ process.dlopen = function dlopen() {
 };
 // seconds since the program started
 process.uptime = function uptime() {
-  return (native.now() - startedAt) / 1000;
+  return (native.now() - loop.startedAt.clock) / 1000;
 };
 process._getActiveRequests = () => [];
 process._getActiveHandles = () => [];
@@ -26103,39 +26164,13 @@ const {
   inspect,
 } = require(\"spark:errors\");
 
-const utf8Labels = new Set([
-  \"unicode-1-1-utf-8\",
-  \"unicode11utf8\",
-  \"unicode20utf8\",
-  \"utf8\",
-  \"utf-8\",
-  \"x-unicode20utf8\",
-]);
+// the name of the encoding, or undefined if the label isn't one's
+const getEncodingFromLabel = native.encodingOf;
 
-function trimAsciiWhitespace(label) {
-  let s = 0;
-  let e = label.length;
-  while (
-    s < e &&
-    (label[s] === \"\\u0009\" ||
-      label[s] === \"\\u000a\" ||
-      label[s] === \"\\u000c\" ||
-      label[s] === \"\\u000d\" ||
-      label[s] === \" \")
-  ) {
-    s++;
+function validateOptions(options) {
+  if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
+    throw invalidArgType(\"options\", \"Object\", options);
   }
-  while (
-    e > s &&
-    (label[e - 1] === \"\\u0009\" ||
-      label[e - 1] === \"\\u000a\" ||
-      label[e - 1] === \"\\u000c\" ||
-      label[e - 1] === \"\\u000d\" ||
-      label[e - 1] === \" \")
-  ) {
-    e--;
-  }
-  return label.slice(s, e);
 }
 
 function invalidThis(type) {
@@ -26180,21 +26215,11 @@ class TextEncoder {
 
   // `read` counts string positions the way this engine indexes strings
   #encodeInto(src, dest) {
-    const whole = new Uint8Array(native.encode(src));
-    if (whole.length <= dest.length) {
-      dest.set(whole);
-      return { read: src.length, written: whole.length };
-    }
-    let read = 0;
-    let written = 0;
-    for (const character of src) {
-      const size = native.encode(character).byteLength;
-      if (written + size > dest.length) break;
-      written += size;
-      read += character.length;
-    }
-    dest.set(whole.subarray(0, written));
-    return { read, written };
+    const [buffer, read] = native.encodeUpTo(src, dest.length);
+    const bytes = new Uint8Array(buffer);
+    // a detached one takes nothing
+    if (bytes.length > 0) dest.set(bytes);
+    return { read, written: bytes.length };
   }
 
   get encoding() {
@@ -26217,40 +26242,77 @@ class TextEncoder {
 const empty = new Uint8Array(0);
 
 const kDecoder = Symbol(\"decoder\");
+const kFlags = Symbol(\"flags\");
+const kHandle = Symbol(\"handle\");
 
 class TextDecoder {
   // node marks its decoders this way, and inspect shows it
   [kDecoder] = true;
+  #encoding;
   #fatal;
   #ignoreBOM;
   #bomSeen = false;
-  #pending = empty;
+  // what the last decode call left for the next one, which only the native reads
+  #pending;
 
   constructor(encoding = \"utf-8\", options = {}) {
     encoding = `${encoding}`;
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    if (
-      !utf8Labels.has(encoding) &&
-      !utf8Labels.has(trimAsciiWhitespace(encoding.toLowerCase()))
-    ) {
+    validateOptions(options);
+    const name = getEncodingFromLabel(encoding);
+    // replacement is an encoding, but not one to decode with
+    if (name === undefined || name === \"replacement\") {
       throw rangeError(
         \"ERR_ENCODING_NOT_SUPPORTED\",
-        `The \"${encoding}\" encoding is not supported`,
+        `The \"${name ?? encoding}\" encoding is not supported`,
       );
     }
+    this.#encoding = name;
     this.#fatal = Boolean(options?.fatal);
     this.#ignoreBOM = Boolean(options?.ignoreBOM);
   }
 
   static #check(decoder) {
-    if (decoder == null || !(#fatal in decoder)) throw invalidThis(\"TextDecoder\");
+    if (decoder?.[kDecoder] !== true) throw invalidThis(\"TextDecoder\");
+  }
+
+  decode(input = empty, options = {}) {
+    TextDecoder.#check(this);
+    validateOptions(options);
+    const stream = Boolean(options?.stream);
+    if (
+      !ArrayBuffer.isView(input) &&
+      !(input instanceof ArrayBuffer) &&
+      !(input instanceof SharedArrayBuffer)
+    ) {
+      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
+    }
+
+    const decoded = native.decode(this.#encoding, this.#pending, input, this.#fatal, stream);
+    if (decoded === undefined) {
+      this.#pending = undefined;
+      this.#bomSeen = false;
+      throw typeError(
+        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
+        `The encoded data was not valid for encoding ${this.#encoding}`,
+      );
+    }
+
+    let text = decoded[0];
+    this.#pending = decoded[1];
+    if (!this.#bomSeen && text !== \"\") {
+      // the others have no byte order to mark
+      if (!this.#ignoreBOM && text[0] === \"\\uFEFF\" && this.#encoding.startsWith(\"utf-\")) {
+        text = text.slice(1);
+      }
+      this.#bomSeen = true;
+    }
+    if (!stream) this.#bomSeen = false;
+    return text;
   }
 
   get encoding() {
     TextDecoder.#check(this);
-    return \"utf-8\";
+    return this.#encoding;
   }
 
   get fatal() {
@@ -26258,7 +26320,12 @@ class TextDecoder {
     return this.#fatal;
   }
 
-  [kInspect](depth) {
+  get ignoreBOM() {
+    TextDecoder.#check(this);
+    return this.#ignoreBOM;
+  }
+
+  [kInspect](depth, opts) {
     TextDecoder.#check(this);
     if (typeof depth === \"number\" && depth < 0) return this;
     const constructor = getConstructorOf(this) || TextDecoder;
@@ -26266,63 +26333,29 @@ class TextDecoder {
     obj.encoding = this.encoding;
     obj.fatal = this.fatal;
     obj.ignoreBOM = this.ignoreBOM;
+    if (opts.showHidden) {
+      // how node holds the options for icu, whose converter is the handle
+      obj[kFlags] = (this.fatal ? 2 : 0) | (this.ignoreBOM ? 4 : 0);
+      obj[kHandle] = undefined;
+    }
     return `${constructor.name} ${inspect(obj)}`;
-  }
-
-  get ignoreBOM() {
-    TextDecoder.#check(this);
-    return this.#ignoreBOM;
-  }
-
-  decode(input = empty, options = {}) {
-    TextDecoder.#check(this);
-    let bytes;
-    if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) {
-      bytes = new Uint8Array(input);
-    } else if (ArrayBuffer.isView(input)) {
-      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    } else {
-      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
-    }
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    const stream = Boolean(options?.stream);
-
-    if (this.#pending.length > 0) {
-      const joined = new Uint8Array(this.#pending.length + bytes.length);
-      joined.set(this.#pending);
-      joined.set(bytes, this.#pending.length);
-      bytes = joined;
-      this.#pending = empty;
-    }
-
-    const decoded = native.decode(bytes, this.#fatal, stream);
-    if (decoded === undefined) {
-      this.#bomSeen = false;
-      const error = typeError(
-        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
-        \"The encoded data was not valid for encoding utf-8\",
-      );
-      throw error;
-    }
-
-    let text = decoded[0];
-    const leftover = decoded[1];
-    if (leftover > 0) {
-      this.#pending = bytes.slice(bytes.length - leftover);
-    }
-
-    if (!this.#bomSeen && text.length > 0) {
-      if (!this.#ignoreBOM && text[0] === \"﻿\") text = text.slice(1);
-      this.#bomSeen = true;
-    }
-    if (!stream) this.#bomSeen = false;
-    return text;
   }
 }
 
-module.exports = { TextEncoder, TextDecoder };
+// node has the methods and getters of both enumerable, as a browser does
+function describe(constructor, names) {
+  for (const name of names) {
+    Object.defineProperty(constructor.prototype, name, { enumerable: true });
+  }
+  Object.defineProperty(constructor.prototype, Symbol.toStringTag, {
+    configurable: true,
+    value: constructor.name,
+  });
+}
+describe(TextEncoder, [\"encode\", \"encodeInto\", \"encoding\"]);
+describe(TextDecoder, [\"decode\", \"encoding\", \"fatal\", \"ignoreBOM\"]);
+
+module.exports = { TextEncoder, TextDecoder, getEncodingFromLabel };
 "
 }
 
@@ -26339,15 +26372,8 @@ const {
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
 const loop = require(\"spark:loop\");
-const { now, wallClock } = native;
 
-let startedAt;
-let timeOrigin;
-loop.atStart(() => {
-  startedAt = now();
-  timeOrigin = wallClock();
-});
-const sinceStart = () => now() - startedAt;
+const sinceStart = () => native.now() - loop.startedAt.clock;
 
 const kSkipThrow = Symbol(\"skipThrow\");
 const kName = Symbol(\"name\");
@@ -26717,7 +26743,6 @@ class Performance {
     return entry;
   }
 
-  // milliseconds since this module was first loaded
   now() {
     checkField(this, kBrand, \"Performance\");
     return sinceStart();
@@ -26725,12 +26750,12 @@ class Performance {
 
   get timeOrigin() {
     checkField(this, kBrand, \"Performance\");
-    return timeOrigin;
+    return loop.startedAt.time;
   }
 
   toJSON() {
     checkField(this, kBrand, \"Performance\");
-    return { timeOrigin };
+    return { timeOrigin: loop.startedAt.time };
   }
 
   get [Symbol.toStringTag]() {
@@ -26743,10 +26768,11 @@ const performance = new Performance();
 constructing = false;
 
 module.exports = {
-  performance,
+  Performance,
   PerformanceEntry,
   PerformanceMark,
   PerformanceMeasure,
+  performance,
 };
 "
 }
@@ -26966,13 +26992,9 @@ pub fn dom_events() -> String {
 
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
+const { transferable } = internal;
 const { validateObject } = internal.load(\"internal/validators\");
 const { codes } = internal.load(\"internal/errors\");
-
-let startedAt;
-loop.atStart(() => {
-  startedAt = native.now();
-});
 
 const load = internal.port(require, {
   \"internal/event_target\": function (module, exports, require, process, primordials, internalBinding) {
@@ -28599,7 +28621,7 @@ const load = internal.port(require, {
   },
 }, {
   util: () => internal.load(\"internal/util/inspect\"),
-  \"internal/perf/utils\": () => ({ now: () => native.now() - startedAt }),
+  \"internal/perf/utils\": () => ({ now: () => native.now() - loop.startedAt.clock }),
   \"internal/deps/undici/undici\": () => ({ MessageEvent, createFastMessageEvent }),
 });
 
@@ -28614,6 +28636,7 @@ class MessageEvent extends Event {
   constructor(type, init = {}) {
     if (type === kFast) {
       super(init.type, init);
+      transferable.markTransferMode(this);
       this.#given = init;
       return;
     }
@@ -28622,6 +28645,7 @@ class MessageEvent extends Event {
     }
     validateObject(init, \"eventInitDict\");
     super(type, init);
+    transferable.markTransferMode(this);
     const {
       data = null,
       origin = \"\",
@@ -28638,12 +28662,12 @@ class MessageEvent extends Event {
     };
   }
 
-  static fast(type, { data = null, ports = [] }) {
+  static fast(type, { data = null, origin = \"\", lastEventId = \"\", ports = [] }) {
     return new MessageEvent(kFast, {
       type,
       data,
-      origin: \"\",
-      lastEventId: \"\",
+      origin,
+      lastEventId,
       source: null,
       ports,
     });
@@ -28689,6 +28713,7 @@ module.exports = {
   AbortController,
   AbortSignal,
   MessageEvent,
+  createFastMessageEvent,
   internals: load(\"internal/event_target\"),
 };
 "
@@ -31257,6 +31282,25 @@ Object.defineProperties(module.exports, {
     },
   },
 });
+
+// these load what's behind them when first read. Then they are plain values
+for (const name of [\"Blob\", \"resolveObjectURL\", \"File\"]) {
+  const settle = (value) =>
+    Object.defineProperty(module.exports, name, {
+      __proto__: null,
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  Object.defineProperty(module.exports, name, {
+    __proto__: null,
+    get: () => settle(require(\"spark:blob\")[name])[name],
+    set: settle,
+    enumerable: true,
+    configurable: true,
+  });
+}
 "
 }
 
@@ -37235,9 +37279,8 @@ function decodeStr(s, decoder) {
 pub fn url() -> String {
   "\"use strict\";
 
-// node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
-// gives no warning
+// node's lib/internal/url.js and lib/url.js over a native parser, where
+// url.parse gives no warning
 
 const {
   typeError,
@@ -37252,7 +37295,8 @@ const { Buffer } = require(\"node:buffer\");
 const querystring = require(\"node:querystring\");
 const { encodeStr, hexTable, isHexTable } = require(\"spark:querystring\");
 const process = require(\"node:process\");
-const { markTransferMode } = require(\"spark:internal\").transferable;
+const internal = require(\"spark:internal\");
+const { markTransferMode } = internal.transferable;
 
 const CHAR_TAB = 9;
 const CHAR_LINE_FEED = 10;
@@ -37328,36 +37372,6 @@ function validateObject(value, name, allowObjects = false) {
   if (!fine) throw invalidArgType(name, \"Object\", value);
 }
 
-function isHexByte(byte) {
-  return (
-    (byte >= 0x30 && byte <= 0x39) ||
-    (byte >= 0x41 && byte <= 0x46) ||
-    (byte >= 0x61 && byte <= 0x66)
-  );
-}
-
-// node's internal/data_url percentDecode
-function percentDecode(input) {
-  const length = input.length;
-  const output = new Uint8Array(length);
-  let j = 0;
-  for (let i = 0; i < length; ++i) {
-    const byte = input[i];
-    if (byte !== 0x25) {
-      output[j++] = byte;
-    } else if (!(isHexByte(input[i + 1]) && isHexByte(input[i + 2]))) {
-      output[j++] = 0x25;
-    } else {
-      output[j++] = Number.parseInt(
-        String.fromCharCode(input[i + 1], input[i + 2]),
-        16,
-      );
-      i += 2;
-    }
-  }
-  return length === j ? output : output.subarray(0, j);
-}
-
 // the code below calls these with `new`, like node's error classes
 function ERR_ARG_NOT_ITERABLE(name) {
   return typeError(\"ERR_ARG_NOT_ITERABLE\", `${name} must be iterable`);
@@ -37403,6 +37417,8 @@ function ERR_INVALID_TUPLE(name, kind) {
 
 function ERR_INVALID_URL(input, base = null) {
   const error = typeError(\"ERR_INVALID_URL\", \"Invalid URL\");
+  // node makes this one in c++, so as a string it goes without its code
+  delete error.toString;
   error.input = input;
   if (base != null) error.base = base;
   return error;
@@ -38078,41 +38094,7 @@ class URLSearchParams {
     if (typeof this !== \"object\" || this === null || !(#searchParams in this))
       throw new ERR_INVALID_THIS(\"URLSearchParams\");
 
-    const a = this.#searchParams;
-    const len = a.length;
-
-    if (len <= 2) {
-    } else if (len < 100) {
-      for (let i = 2; i < len; i += 2) {
-        const curKey = a[i];
-        const curVal = a[i + 1];
-        let j;
-        for (j = i - 2; j >= 0; j -= 2) {
-          if (a[j] > curKey) {
-            a[j + 2] = a[j];
-            a[j + 3] = a[j + 1];
-          } else {
-            break;
-          }
-        }
-        a[j + 2] = curKey;
-        a[j + 3] = curVal;
-      }
-    } else {
-      const lBuffer = new Array(len);
-      const rBuffer = new Array(len);
-      for (let step = 2; step < len; step *= 2) {
-        for (let start = 0; start < len - 2; start += 2 * step) {
-          const mid = start + step;
-          let end = mid + step;
-          end = end < len ? end : len;
-          if (mid > end)
-            continue;
-          merge(a, start, mid, end, lBuffer, rBuffer);
-        }
-      }
-    }
-
+    this.#searchParams = native.sortPairs(...this.#searchParams);
     this.#markUpdated();
   }
 
@@ -38528,6 +38510,36 @@ class URL {
   }
 }
 
+function createObjectURL(obj) {
+  const { isBlob, kHandle } = internal.find(\"internal/blob\");
+  if (!isBlob(obj)) throw new ERR_INVALID_ARG_TYPE(\"obj\", \"Blob\", obj);
+  const id = internal.find(\"internal/crypto/random\").randomUUID();
+  internal.internalBinding(\"blob\").storeDataObject(id, obj[kHandle], obj.size, obj.type);
+  return `blob:nodedata:${id}`;
+}
+
+function revokeObjectURL(url) {
+  if (arguments.length === 0) throw new ERR_MISSING_ARGS(\"url\");
+  internal.internalBinding(\"blob\").revokeObjectURL(`${url}`);
+}
+
+Object.defineProperties(URL, {
+  createObjectURL: {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value: createObjectURL,
+  },
+  revokeObjectURL: {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value: revokeObjectURL,
+  },
+});
+
 Object.defineProperties(URL.prototype, {
   [Symbol.toStringTag]: { __proto__: null, configurable: true, value: \"URL\" },
   toString: kEnumerableProperty,
@@ -38669,34 +38681,6 @@ function serializeParams(array) {
   return pairs.join(\"&\");
 }
 
-function merge(out, start, mid, end, lBuffer, rBuffer) {
-  const sizeLeft = mid - start;
-  const sizeRight = end - mid;
-  let l, r, o;
-
-  for (l = 0; l < sizeLeft; l++)
-    lBuffer[l] = out[start + l];
-  for (r = 0; r < sizeRight; r++)
-    rBuffer[r] = out[mid + r];
-
-  l = 0;
-  r = 0;
-  o = start;
-  while (l < sizeLeft && r < sizeRight) {
-    if (lBuffer[l] <= rBuffer[r]) {
-      out[o++] = lBuffer[l++];
-      out[o++] = lBuffer[l++];
-    } else {
-      out[o++] = rBuffer[r++];
-      out[o++] = rBuffer[r++];
-    }
-  }
-  while (l < sizeLeft)
-    out[o++] = lBuffer[l++];
-  while (r < sizeRight)
-    out[o++] = rBuffer[r++];
-}
-
 function domainToASCII(domain) {
   if (arguments.length < 1)
     throw new ERR_MISSING_ARGS(\"domain\");
@@ -38772,10 +38756,7 @@ function getPathBufferFromURLWin32(url) {
 
   pathname = pathname.replace(FORWARD_SLASH, \"\\\\\");
 
-  const decodedu8 = percentDecode(Buffer.from(pathname, \"utf8\"));
-  const decodedPathname = Buffer.from(decodedu8.buffer,
-                                      decodedu8.byteOffset,
-                                      decodedu8.byteLength);
+  const decodedPathname = Buffer.from(native.percentDecode(pathname));
   if (hostname !== \"\") {
 
     const prefix = Buffer.from(\"\\\\\\\\\", \"ascii\");
@@ -38818,12 +38799,7 @@ function getPathBufferFromURLPosix(url) {
   if (url.hostname !== \"\") {
     throw new ERR_INVALID_FILE_URL_HOST(platform);
   }
-  const pathname = url.pathname;
-
-  const u8 = percentDecode(Buffer.from(pathname, \"utf8\"));
-  return Buffer.from(u8.buffer,
-                     u8.byteOffset,
-                     u8.byteLength);
+  return Buffer.from(native.percentDecode(url.pathname));
 }
 
 function fileURLToPath(path, options = kEmptyObject) {
@@ -39653,6 +39629,27 @@ function pathToFileURL(path, options) {
   return _pathToFileURL(path, options);
 }
 
+// node's lib/internal/data_url.js, which gives \"failure\" or the type and the
+// bytes of a data: url
+function dataURLProcessor(url) {
+  const { MIMEType } = internal.find(\"internal/mime\");
+  const end = url.href.indexOf(\"#\");
+  const text = url.href.slice(\"data:\".length, end === -1 ? undefined : end);
+  const comma = text.indexOf(\",\");
+  if (comma === -1) return \"failure\";
+  let type = text.slice(0, comma).replace(/^[\\t\\n\\f\\r ]+|[\\t\\n\\f\\r ]+$/g, \"\");
+  let body = text.slice(comma + 1);
+  const plain = type.replace(/; *base64$/i, \"\");
+  body = plain === type ? native.percentDecode(body) : native.percentDecodeBase64(body);
+  if (body === undefined) return \"failure\";
+  type = plain;
+  if (type.startsWith(\";\")) type = `text/plain${type}`;
+  return {
+    mimeType: MIMEType.parse(type) ?? new MIMEType(\"text/plain;charset=US-ASCII\"),
+    body: new Uint8Array(body),
+  };
+}
+
 // what node's own files ask of lib/internal/url.js
 const internalUrl = {
   fileURLToPath,
@@ -39674,8 +39671,12 @@ const internalUrl = {
   hostlessProtocol,
   slashedProtocol,
 };
-require(\"spark:internal\").addLoader(
-  (id) => (id === \"internal/url\" ? internalUrl : undefined),
+internal.addLoader(
+  (id) => {
+    if (id === \"internal/url\") return internalUrl;
+    if (id === \"internal/data_url\") return { dataURLProcessor };
+    return undefined;
+  },
   (id) => {
     throw new Error(\"no module \" + id + \" here\");
   },
@@ -39689,6 +39690,12 @@ module.exports = {
   format: urlFormat,
 
   URL,
+  get URLPattern() {
+    return (this.URLPattern = require(\"spark:url_pattern\").URLPattern);
+  },
+  set URLPattern(value) {
+    Object.defineProperty(this, \"URLPattern\", { value, writable: true });
+  },
   URLSearchParams,
   domainToASCII,
   domainToUnicode,
@@ -39698,6 +39705,198 @@ module.exports = {
   fileURLToPathBuffer,
   urlToHttpOptions,
 };
+"
+}
+
+pub fn url_pattern() -> String {
+  "\"use strict\";
+
+// URLPattern, which node has from ada. The natives follow the url pattern
+// standard: they read patterns and urls, and say what each pattern matches
+
+const { markTransferMode } = require(\"spark:internal\").transferable;
+
+// in the order that node reads them from an object and lists them in a result
+const parts = [
+  \"hash\",
+  \"hostname\",
+  \"password\",
+  \"pathname\",
+  \"port\",
+  \"protocol\",
+  \"search\",
+  \"username\",
+];
+const fields = [\"baseURL\", ...parts];
+// what ignoreCase is for
+const withCase = [\"hash\", \"pathname\", \"search\"];
+const specialSchemes = [\"http\", \"https\", \"ws\", \"wss\", \"ftp\", \"file\"];
+
+// what each pattern was compiled to, one component for each of `parts`
+const patterns = new WeakMap();
+
+const coded = (code, message) => Object.assign(new TypeError(message), { code });
+const wrongType = (message) => coded(\"ERR_INVALID_ARG_TYPE\", message);
+const invalid = () => coded(\"ERR_INVALID_URL_PATTERN\", \"Failed to construct URLPattern\");
+
+const isObject = (value) =>
+  (typeof value === \"object\" && value !== null) || typeof value === \"function\";
+
+// gives a string, or an array of what the object has for each of `fields`.
+// Like node, it takes anything but a string there for nothing
+function readInput(input, message) {
+  if (typeof input === \"string\") return input;
+  if (input === undefined || input === null) return [];
+  if (!isObject(input)) throw wrongType(message);
+  return fields.map((name) => {
+    const value = input[name];
+    return typeof value === \"string\" ? value : undefined;
+  });
+}
+
+function compile(name, pattern, special, ignoreCase) {
+  const component = native.compile(name, pattern, special, ignoreCase);
+  if (component === undefined) throw invalid();
+  if (component.regexp !== undefined) {
+    try {
+      component.regexp = new RegExp(component.regexp, ignoreCase ? \"vi\" : \"v\");
+    } catch {
+      throw invalid();
+    }
+  }
+  return component;
+}
+
+// what its regular expression's exec gives, and the same where it has none:
+// then it matches one text, or as the only group anything
+function match({ regexp, text }, input) {
+  if (regexp !== undefined) return regexp.exec(input);
+  return text === undefined || text === input ? [input, input] : null;
+}
+
+const isSpecial = (protocol) =>
+  specialSchemes.some((scheme) => match(protocol, scheme) !== null);
+
+function readPattern(input, baseURL) {
+  if (typeof input !== \"string\") {
+    if (baseURL !== undefined) throw invalid();
+    return input;
+  }
+  const protocol = native.protocol(input);
+  if (protocol === undefined && baseURL === undefined) throw invalid();
+  const special = protocol !== undefined && isSpecial(compile(\"protocol\", protocol));
+  return [baseURL, ...native.split(input, special)];
+}
+
+function URLPattern(...args) {
+  if (new.target === undefined) {
+    throw coded(\"ERR_CONSTRUCT_CALL_REQUIRED\", \"Cannot call constructor without `new`\");
+  }
+  const input = readInput(args[0], \"Input must be an object or a string\");
+  let [, baseURL, options] = args;
+  let message = \"options must be an object\";
+  if (args.length < 3 && typeof baseURL !== \"string\") {
+    options = baseURL;
+    baseURL = undefined;
+    message = \"second argument must be a string or object\";
+  } else if (baseURL === undefined || baseURL === null) {
+    baseURL = `${baseURL}`;
+  } else if (typeof baseURL !== \"string\") {
+    throw wrongType(\"second argument must be a string\");
+  }
+  if (options !== undefined && options !== null && !isObject(options)) {
+    throw wrongType(message);
+  }
+  const ignoreCase = Boolean(options?.ignoreCase);
+
+  const texts = native.fill(...readPattern(input, baseURL));
+  if (texts === undefined) throw invalid();
+  const special = isSpecial(compile(\"protocol\", texts[parts.indexOf(\"protocol\")]));
+  markTransferMode(this, false, false);
+  patterns.set(
+    this,
+    parts.map((name, i) => compile(name, texts[i], special, ignoreCase && withCase.includes(name))),
+  );
+}
+
+function componentsOf(pattern) {
+  const components = patterns.get(pattern);
+  if (components === undefined) throw new TypeError(\"Illegal invocation\");
+  return components;
+}
+
+// the input of `test` or `exec`, and the text it has for each of `parts` if
+// it's a url
+function readUrl([input, baseURL], action) {
+  input = readInput(input, \"URLPattern input needs to be a string or an object\");
+  if (baseURL === null) baseURL = \"null\";
+  if (baseURL !== undefined && typeof baseURL !== \"string\") {
+    throw wrongType(\"baseURL must be a string\");
+  }
+  if (typeof input === \"string\") {
+    const inputs = baseURL === undefined ? [input] : [input, baseURL];
+    return { inputs, texts: native.readUrl(input, baseURL) };
+  }
+  if (baseURL !== undefined) {
+    throw coded(\"ERR_OPERATION_FAILED\", `Failed to ${action} URLPattern`);
+  }
+  const given = fields.map((name, i) => [name, input[i]]).filter(([, text]) => text !== undefined);
+  return { inputs: [Object.fromEntries(given)], texts: native.readParts(...input) };
+}
+
+const methods = {
+  exec(...args) {
+    const components = componentsOf(this);
+    const { inputs, texts } = readUrl(args, \"exec\");
+    const results = [];
+    for (let i = 0; i < parts.length; i++) {
+      const found = texts && match(components[i], texts[i]);
+      if (!found) return null;
+      // node has them in a hash map, which mostly lists the last one first
+      const groups = components[i].names.map((name, n) => [name, found[n + 1]]).reverse();
+      results.push({ groups: Object.fromEntries(groups), input: texts[i] });
+    }
+    const [hash, hostname, password, pathname, port, protocol, search, username] = results;
+    return {
+      __proto__: null,
+      hash,
+      hostname,
+      inputs,
+      password,
+      pathname,
+      port,
+      protocol,
+      search,
+      username,
+    };
+  },
+  test(...args) {
+    const components = componentsOf(this);
+    const { texts } = readUrl(args, \"test\");
+    return texts !== undefined && components.every((component, i) => match(component, texts[i]) !== null);
+  },
+};
+
+// node makes this class in c++, so its getters have no names and come first
+URLPattern.prototype = {};
+const getter = (read) => ({
+  get: (() => function () { return read(componentsOf(this)); })(),
+  enumerable: true,
+});
+const listed = [\"protocol\", \"username\", \"password\", \"hostname\", \"port\", \"pathname\", \"search\", \"hash\"];
+for (const name of listed) {
+  const i = parts.indexOf(name);
+  Object.defineProperty(URLPattern.prototype, name, getter((components) => components[i].pattern));
+}
+Object.defineProperties(URLPattern.prototype, {
+  hasRegExpGroups: getter((components) => components.some((component) => component.hasRegExpGroups)),
+  exec: { value: methods.exec, writable: true, enumerable: true, configurable: true },
+  test: { value: methods.test, writable: true, enumerable: true, configurable: true },
+  constructor: { value: URLPattern, writable: true, configurable: true },
+  [Symbol.toStringTag]: { value: \"URLPattern\", configurable: true },
+});
+
+module.exports = { URLPattern };
 "
 }
 
@@ -51586,6 +51785,8 @@ const lengthOf = getter(TypedArray.prototype, \"length\");
 const viewBufferOf = getter(DataView.prototype, \"buffer\");
 const viewOffsetOf = getter(DataView.prototype, \"byteOffset\");
 const viewLengthOf = getter(DataView.prototype, \"byteLength\");
+const keysOf = TypedArray.prototype.keys;
+const byteOf = DataView.prototype.getInt8;
 const objectToString = Object.prototype.toString;
 
 // node's own classes say how they are cloned and transferred through methods
@@ -51602,33 +51803,52 @@ const modeOf = (value) => modes().get(value);
 const movers = [];
 const moverOf = (value) => movers.find((mover) => mover.is(value));
 
+const unsupported = \"Cannot clone object of unsupported type.\";
+const needsTransfer =
+  \"Object that needs transfer was found in message but not listed in transferList\";
+
 function refused(message) {
   return new DOMException(message, \"DataCloneError\");
 }
 
+// a property's value, if it can be had without running a getter
+function dataOf(value, key) {
+  for (let at = value; at !== null; at = Object.getPrototypeOf(at)) {
+    const own = Object.getOwnPropertyDescriptor(at, key);
+    if (own !== undefined) return own.value;
+  }
+  return undefined;
+}
+
 // describes a value we won't clone, in the words v8 uses
-function described(value, itsKind) {
+function described(value) {
   if (typeof value === \"symbol\") return String(value);
   if (typeof value === \"function\") {
     return Function.prototype.toString.call(value);
   }
-  switch (itsKind) {
-    case \"symbol_object\":
-    case \"generator_object\":
-    case \"array_iterator\":
-    case \"string_iterator\":
-    case \"map_iterator\":
-    case \"set_iterator\":
-    case \"iterator_helper\":
-      return objectToString.call(value);
-  }
-  let name;
   try {
-    name = value.constructor.name;
+    if (dataOf(value, \"toString\") === objectToString) {
+      const made = dataOf(value, \"constructor\");
+      const name = typeof made === \"function\" ? dataOf(made, \"name\") : undefined;
+      if (typeof name === \"string\" && name !== \"\") return `#<${name}>`;
+    }
+    const tag = dataOf(value, Symbol.toStringTag);
+    return `[object ${typeof tag === \"string\" ? tag : \"Object\"}]`;
   } catch {
-    name = undefined;
+    // a proxy that throws
+    return \"#<Object>\";
   }
-  return `#<${typeof name === \"string\" && name !== \"\" ? name : \"Object\"}>`;
+}
+
+// whether a typed array or data view still fits in its buffer, which may have
+// shrunk. Only reading it tells, and one with no bytes has a range error
+function inBounds(view) {
+  try {
+    (kind(view) === \"data_view\" ? byteOf : keysOf).call(view);
+    return true;
+  } catch (error) {
+    return error instanceof RangeError;
+  }
 }
 
 function clonedBuffer(buffer) {
@@ -51744,6 +51964,7 @@ function cloned(value, memory) {
       break;
     case \"typed_array\": {
       const buffer = cloned(bufferOf.call(value), memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       const Kind = typedArrays[typedArrayName.call(value)];
       copy = tracksLength(value)
         ? new Kind(buffer, offsetOf.call(value))
@@ -51753,6 +51974,7 @@ function cloned(value, memory) {
     case \"data_view\": {
       const original = viewBufferOf.call(value);
       const buffer = cloned(original, memory);
+      if (!inBounds(value)) throw refused(`${described(value)} could not be cloned.`);
       copy = tracksLength(value)
         ? new DataView(buffer, viewOffsetOf.call(value))
         : new DataView(buffer, viewOffsetOf.call(value), viewLengthOf.call(value));
@@ -51781,16 +52003,15 @@ function cloned(value, memory) {
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
-    case \"object\":
-      if (moverOf(value) !== undefined) {
-        throw refused(\"Object that needs transfer was found in message but not listed in transferList\");
+    case \"object\": {
+      const mover = moverOf(value);
+      if (mover !== undefined) {
+        throw refused(mover.check?.(value) === undefined ? needsTransfer : unsupported);
       }
-      copy = {};
-      memory.set(value, copy);
-      copyProperties(value, copy, memory);
-      return copy;
+      return clonedPlain(value, memory);
+    }
     default:
-      throw refused(`${described(value, itsKind)} could not be cloned.`);
+      throw refused(`${described(value)} could not be cloned.`);
   }
   memory.set(value, copy);
   return copy;
@@ -51812,9 +52033,9 @@ function clonedHost(value, mode, memory) {
     if (parts === undefined) return clonedPlain(value, memory);
     copy = rebuilt(parts, memory);
   } else if (mode & kTransferable) {
-    throw refused(\"Object that needs transfer was found in message but not listed in transferList\");
+    throw refused(needsTransfer);
   } else {
-    throw refused(\"Cannot clone object of unsupported type.\");
+    throw refused(unsupported);
   }
   memory.set(value, copy);
   return copy;
@@ -51853,8 +52074,8 @@ function transferring(items, memory) {
       }
       others.push(item);
     } else if (mode !== undefined && mode & transferable.kTransferable) {
-      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
       others.push(item);
+      for (const inner of item[transferable.kTransferList]?.() ?? []) add(inner);
     } else {
       throw refused(\"Found invalid value in transferList.\");
     }
@@ -51871,16 +52092,20 @@ function transferring(items, memory) {
   return {
     ports,
     before() {
+      // what is inside another comes after it. It can't be given away before the
+      // outer one is, and has to be there when that one is made again
+      const given = [];
+      for (const item of others) {
+        if (moverOf(item) === undefined) given.unshift([item, item[transferable.kTransfer]()]);
+      }
       for (const item of others) {
         const mover = moverOf(item);
-        if (mover !== undefined) {
-          const moved = mover.move(item);
-          ports.push(moved);
-          memory.set(item, moved);
-        } else {
-          memory.set(item, rebuilt(item[transferable.kTransfer](), memory));
-        }
+        if (mover === undefined) continue;
+        const moved = mover.move(item);
+        ports.push(moved);
+        memory.set(item, moved);
       }
+      for (const [item, parts] of given) memory.set(item, rebuilt(parts, memory));
     },
     // the clone holds copies of the buffers' bytes. The originals only give
     // them up now that the whole of it is made
@@ -51938,7 +52163,7 @@ function structuredClone(value, options) {
   return clone(value, transferList(options)).value;
 }
 
-module.exports = { structuredClone, clone, described, movers };
+module.exports = { structuredClone, clone, described, inBounds, movers };
 "
 }
 
@@ -70507,8 +70732,7 @@ pub fn blob() -> String {
 // Node keeps their bytes in a c++ store, which we write out below
 
 const internal = require(\"spark:internal\");
-// these files use the webidl helpers that come with the web streams
-require(\"node:stream/web\");
+const { URL } = require(\"node:url\");
 
 internal.addLoader(shared, own);
 
@@ -70529,37 +70753,57 @@ function joined(parts) {
   return all;
 }
 
-// holds a blob's bytes in one piece. Node reads them through a reader that
-// gives one piece and then says it's done
+const { kClone, kDeserialize, markTransferMode } = internal.transferable;
+
+// a blob's bytes, in the pieces it was made from. Node reads them through a
+// reader that gives a piece at a time and then says it's done
 class Stored {
-  constructor(bytes) {
-    this.bytes = bytes;
+  constructor(pieces) {
+    markTransferMode(this, true, false);
+    this.pieces = pieces;
+  }
+
+  [kClone]() {
+    return { data: this.pieces, deserializeInfo: \"blob:Stored\" };
+  }
+
+  [kDeserialize](pieces) {
+    this.pieces = pieces;
   }
 
   getReader() {
-    let given = false;
-    const bytes = this.bytes;
+    const { pieces } = this;
+    let at = 0;
     return {
       pull(callback) {
-        if (given || bytes.byteLength === 0) {
-          callback(0);
-          return;
-        }
-        given = true;
-        callback(1, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        if (at === pieces.length) callback(0);
+        else callback(1, pieces[at++].slice().buffer);
       },
       setWakeup() {},
     };
   }
 
   slice(start, end) {
-    return new Stored(this.bytes.subarray(start, end));
+    const pieces = [];
+    for (const piece of this.pieces) {
+      const part = piece.subarray(Math.max(start, 0), Math.max(end, 0));
+      if (part.byteLength > 0) pieces.push(part);
+      start -= piece.byteLength;
+      end -= piece.byteLength;
+    }
+    return new Stored(pieces);
   }
 }
 
+// what URL.createObjectURL has given out
+const dataObjects = new Map();
+
 const blob = {
   createBlob(sources) {
-    return new Stored(joined(sources.map((source) => (source instanceof Stored ? source.bytes : source))));
+    const pieces = sources.flatMap((source) =>
+      source instanceof Stored ? source.pieces : source.byteLength > 0 ? [source] : [],
+    );
+    return new Stored(pieces);
   },
   createBlobFromFilePath() {
     throw notHere(\"a blob backed by a file\");
@@ -70567,16 +70811,23 @@ const blob = {
   concat(buffers) {
     return joined(buffers).buffer;
   },
-  getDataObject() {
-    return undefined;
+  storeDataObject(id, handle, size, type) {
+    dataObjects.set(id, [handle, size, type]);
+  },
+  getDataObject(id) {
+    return dataObjects.get(id);
+  },
+  revokeObjectURL(url) {
+    const [base, id, ...rest] = URL.parse(url)?.pathname.split(\":\") ?? [];
+    if (base === \"nodedata\" && rest.length === 0) dataObjects.delete(id);
   },
 };
+internal.addBinding(\"blob\", () => blob);
 
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
   internalBinding(name) {
-    if (name === \"blob\") return blob;
     if (name === \"buffer\") {
       return { ...internal.internalBinding(\"buffer\"), kMaxLength: require(\"node:buffer\").kMaxLength };
     }
@@ -70584,7 +70835,9 @@ const shims = {
   },
   fallback: internal.find,
   timers: () => require(\"node:timers\"),
-  \"internal/url\": () => require(\"node:url\"),
+  \"internal/url\": () => ({ URL }),
+  \"internal/webstreams/encoding\": () => require(\"node:stream/web\"),
+  \"internal/webstreams/readablestream\": () => require(\"node:stream/web\"),
 };
 
 const files = {
@@ -71329,15 +71582,16 @@ const files = {
   \"blob\": function (module, exports, require, process, primordials, internalBinding) {
     \"use strict\";
 
-    const { Blob, kHandle } = require(\"internal/blob\");
+    const { Blob, kHandle, resolveObjectURL } = require(\"internal/blob\");
     const { File } = require(\"internal/file\");
 
-    module.exports = { Blob, File };
+    module.exports = { Blob, File, resolveObjectURL };
 
-    // fetch uses this to send a blob's bytes without waiting on a stream
-    Object.defineProperty(module.exports, \"bytesOf\", {
-      value: (blob) => blob[kHandle].bytes,
-      enumerable: false,
+    Object.defineProperties(module.exports, {
+      // fetch uses this to send a blob's bytes without waiting on a stream
+      bytesOf: { value: (blob) => joined(blob[kHandle].pieces) },
+      // and structuredClone this, to make a clone's
+      Stored: { value: Stored },
     });
   },
 };
@@ -71396,29 +71650,39 @@ module.exports = load(\"blob\");
 pub fn fetch() -> String {
   "\"use strict\";
 
-// fetch, Headers, Request and Response, written to the fetch standard with
-// errors worded the way node words them. The embedder does the networking. We
-// send it one want for a response's status and headers, then one for each
-// piece of the body, so a body that never ends (a stream of events) costs
-// nothing extra. Redirects, aborting and decompressing happen here
+// fetch, Headers, FormData, Request and Response, written to the fetch
+// standard. Where the standard leaves a choice, and in the wording of errors,
+// they do what undici does, which is the fetch node comes with. The embedder
+// does the networking. We number a request and ask for its status and headers,
+// then for its body a piece at a time, so a body that never ends (a stream of
+// events) costs nothing extra. Redirects, aborting and decompressing happen
+// here
 
-const { AbortController } = require(\"spark:dom_events\");
+const internal = require(\"spark:internal\");
+const { inspect } = require(\"spark:errors\");
+const { AbortController, AbortSignal } = require(\"spark:dom_events\");
 const { TextEncoder, TextDecoder } = require(\"spark:encoding\");
-const blobs = require(\"spark:blob\");
-const { Blob, File } = blobs;
+const { Blob, File, bytesOf, resolveObjectURL } = require(\"spark:blob\");
+const { Buffer } = require(\"node:buffer\");
 const { URL, URLSearchParams } = require(\"node:url\");
-const { isDisturbed } = require(\"node:stream\");
-const {
-  ReadableStream,
-  TransformStream,
-  TextDecoderStream,
-  DecompressionStream,
-} = require(\"node:stream/web\");
+const nodeStream = require(\"node:stream\");
+const { ReadableStream, TextDecoderStream, TransformStream } = require(\"node:stream/web\");
+const { isArrayBuffer, isProxy, isUint8Array } = internal.find(\"internal/util/types\");
+const { markTransferMode } = internal.transferable;
 
 const kInspect = Symbol.for(\"nodejs.util.inspect.custom\");
 // pass this to a constructor to make an object we fill in afterwards
 const kMake = Symbol(\"make\");
+// undici's name for the url that relative ones start from, which a program
+// that acts as a page sets
+const kGlobalOrigin = Symbol.for(\"undici.globalOrigin.1\");
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+// ---- what webidl does with arguments
+
+const isObject = (value) =>
+  (typeof value === \"object\" && value !== null) || typeof value === \"function\";
 
 function illegalInvocation() {
   const error = new TypeError(\"Illegal invocation\");
@@ -71433,297 +71697,490 @@ function argumentsRequired(context, min, found) {
   );
 }
 
-// undici's name for the url that relative ones start from, which a program
-// that acts as a page sets
-const kGlobalOrigin = Symbol.for(\"undici.globalOrigin.1\");
+// how an error shows the value it's about
+function shown(value) {
+  if (typeof value === \"string\") return `\"${value}\"`;
+  if (typeof value === \"bigint\") return `${value}n`;
+  return isObject(value) ? inspect(value) : String(value);
+}
 
-const parse = (url) => new URL(`${url}`, globalThis[kGlobalOrigin]);
+// The converters take a value, and then whose argument it is and what it's
+// called, both for the error
+
+function domString(value, where, what) {
+  if (typeof value === \"symbol\") {
+    throw new TypeError(
+      `${where}: ${what} is a symbol, which cannot be converted to a DOMString.`,
+    );
+  }
+  return String(value);
+}
 
 // a string whose every character fits in one byte
-function byteString(value) {
-  const string = `${value}`;
-  for (let i = 0; i < string.length; i++) {
-    if (string.charCodeAt(i) > 255) {
-      throw new TypeError(
-        `Cannot convert argument to a ByteString because the character at index ${i} has a value of ${string.charCodeAt(i)} which is greater than 255.`,
-      );
-    }
+function byteString(value, where, what) {
+  if (typeof value === \"symbol\") {
+    throw new TypeError(
+      `${where}: ${what} is a symbol, which cannot be converted to a ByteString.`,
+    );
+  }
+  const string = String(value);
+  const at = string.search(/[^\\0-\\xff]/);
+  if (at !== -1) {
+    throw new TypeError(
+      `Cannot convert argument to a ByteString because the character at index ${at} has a value of ${string.charCodeAt(at)} which is greater than 255.`,
+    );
   }
   return string;
 }
 
-const TOKEN = /^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/;
+// replaces any lone surrogate
+const scalarString = (value) => `${value}`.toWellFormed();
 
-// makes these names enumerable, listed in this order
-function enumerable(prototype, names) {
-  for (const name of names) {
-    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
-    descriptor.enumerable = true;
-    delete prototype[name];
-    Object.defineProperty(prototype, name, descriptor);
-  }
-}
-
-// ---- Headers
-
-function normalizedValue(value) {
-  return value.replace(/^[\\t\\n\\r ]+|[\\t\\n\\r ]+$/g, \"\");
-}
-
-function validValue(value) {
-  return !/[\\0\\r\\n]/.test(value);
-}
-
-class Headers {
-  // [lower-case name, value] pairs in the order they were added
-  #list = [];
-  #guard = \"none\";
-
-  constructor(init = undefined) {
-    if (init === kMake) return;
-    if (init !== undefined) Headers.#fill(this, init);
-  }
-
-  static #fill(headers, init) {
-    if (init !== null && (typeof init === \"object\" || typeof init === \"function\")) {
-      if (typeof init[Symbol.iterator] === \"function\") {
-        let at = 0;
-        for (const pair of init) {
-          if (
-            pair === null ||
-            typeof pair !== \"object\" ||
-            typeof pair[Symbol.iterator] !== \"function\"
-          ) {
-            const shown = typeof pair === \"string\" ? `\"${pair}\"` : String(pair);
-            throw new TypeError(
-              `Headers constructor: init[${at}] (${shown}) is not iterable.`,
-            );
-          }
-          const parts = [...pair];
-          if (parts.length !== 2) {
-            throw new TypeError(
-              `Headers constructor: expected name/value pair to be length 2, found ${parts.length}.`,
-            );
-          }
-          headers.#append(\"Headers.append\", byteString(parts[0]), byteString(parts[1]));
-          at++;
-        }
-        return;
-      }
-      // like node, take every own key, enumerable or not
-      for (const key of Reflect.ownKeys(init)) {
-        if (typeof key === \"symbol\") {
-          throw new TypeError(
-            `Headers constructor: Key ${key.toString()} in init is a symbol, which cannot be converted to a ByteString.`,
-          );
-        }
-        headers.#append(\"Headers.append\", byteString(key), byteString(init[key]));
-      }
-      return;
+const oneOf =
+  (...allowed) =>
+  (value, where, what) => {
+    value = domString(value, where, what);
+    if (!allowed.includes(value)) {
+      throw new TypeError(
+        `${where}: ${value} is not an accepted type. Expected one of ${allowed.join(\", \")}.`,
+      );
     }
+    return value;
+  };
+
+function sequence(convert, value, where, what, iterate = value?.[Symbol.iterator]) {
+  if (!isObject(value)) {
+    throw new TypeError(`${where}: ${what} (${shown(value)}) is not iterable.`);
+  }
+  const iterator = iterate?.call(value);
+  if (typeof iterator?.next !== \"function\") {
+    throw new TypeError(`${where}: ${what} is not iterable.`);
+  }
+  const items = [];
+  for (;;) {
+    const { done, value: item } = iterator.next();
+    if (done) return items;
+    items.push(convert(item, where, `${what}[${items.length}]`));
+  }
+}
+
+const isBufferSource = (value) =>
+  isArrayBuffer(value) || (ArrayBuffer.isView(value) && isArrayBuffer(value.buffer));
+
+function bodyInit(value, where, what) {
+  if (typeof value === \"string\") return value.toWellFormed();
+  const kept =
+    value instanceof Blob ||
+    isBufferSource(value) ||
+    value instanceof FormData ||
+    value instanceof URLSearchParams ||
+    value?.[Symbol.asyncIterator] ||
+    value instanceof ReadableStream;
+  return kept ? value : domString(value, where, what);
+}
+
+function abortSignal(value) {
+  if (value === null || value instanceof AbortSignal) return value;
+  throw new TypeError(
+    `RequestInit: Expected signal (\"${shown(value)}\") to be an instance of AbortSignal.`,
+  );
+}
+
+// turns what can be given as headers into pairs of a name and a value
+function headersInit(init, where, what) {
+  if (!isObject(init)) {
     throw new TypeError(
       \"Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>.\",
     );
   }
+  const iterate = init[Symbol.iterator];
+  if (iterate === Headers.prototype.entries && isHeaders(init)) {
+    return listOf(init).pairs();
+  }
+  if (typeof iterate === \"function\") {
+    const pair = (value, where, what) => sequence(byteString, value, where, what);
+    return sequence(pair, init, where, what, iterate);
+  }
+  const pairs = [];
+  // like undici, take every own key of a plain object, enumerable or not
+  const proxy = isProxy(init);
+  for (const key of Reflect.ownKeys(init)) {
+    if (proxy && !Reflect.getOwnPropertyDescriptor(init, key)?.enumerable) continue;
+    const name = byteString(key, where, proxy ? what : `Key ${shown(key)} in ${what}`);
+    pairs.push([
+      name,
+      byteString(init[key], where, proxy ? what : `${what}[${shown(key)}]`),
+    ]);
+  }
+  return pairs;
+}
 
-  #append(context, name, value) {
-    value = normalizedValue(value);
-    if (!TOKEN.test(name)) {
-      throw new TypeError(`${context}: \"${name}\" is an invalid header name.`);
+// reads the keys of an options object that `converters` has. They are in
+// alphabetical order there, the order webidl reads them in. Undici doesn't say
+// whose options they are, so neither do we
+function dictionary(converters, options) {
+  if (options !== undefined && options !== null && !isObject(options)) {
+    throw new TypeError(
+      `undefined: Expected ${String(options)} to be one of: Null, Undefined, Object.`,
+    );
+  }
+  const read = {};
+  for (const key of Object.keys(converters)) {
+    const value = options?.[key];
+    if (value === undefined) continue;
+    read[key] = converters[key](value, \"undefined\", `undefined.${key}`);
+  }
+  return read;
+}
+
+const REFERRER_POLICIES = [
+  \"no-referrer\",
+  \"no-referrer-when-downgrade\",
+  \"same-origin\",
+  \"origin\",
+  \"strict-origin\",
+  \"origin-when-cross-origin\",
+  \"strict-origin-when-cross-origin\",
+  \"unsafe-url\",
+];
+
+const requestInit = {
+  body: (value, where, what) => (value === null ? null : bodyInit(value, where, what)),
+  cache: oneOf(
+    \"default\",
+    \"no-store\",
+    \"reload\",
+    \"no-cache\",
+    \"force-cache\",
+    \"only-if-cached\",
+  ),
+  credentials: oneOf(\"omit\", \"same-origin\", \"include\"),
+  duplex: oneOf(\"half\"),
+  headers: headersInit,
+  integrity: domString,
+  keepalive: Boolean,
+  method: byteString,
+  mode: oneOf(\"navigate\", \"same-origin\", \"no-cors\", \"cors\"),
+  priority: oneOf(\"high\", \"low\", \"auto\"),
+  redirect: oneOf(\"follow\", \"manual\", \"error\"),
+  referrer: scalarString,
+  referrerPolicy: oneOf(\"\", ...REFERRER_POLICIES),
+  signal: abortSignal,
+  window: (value) => value,
+};
+
+const responseInit = {
+  headers: headersInit,
+  // an unsigned short
+  status: (value) => Number(value) & 0xffff,
+  statusText: byteString,
+};
+
+// makes these names of a class enumerable, as webidl wants them
+function enumerable(holder, names) {
+  for (const name of names) Object.defineProperty(holder, name, { enumerable: true });
+}
+
+function tagged(prototype, name) {
+  Object.defineProperty(prototype, Symbol.toStringTag, { value: name, configurable: true });
+}
+
+// adds what every webidl iterable has. `pairsOf` gives the pairs an object has
+// at the time, since an iterator sees what is added while it runs
+function iterable(name, { prototype }, pairsOf) {
+  class Iterator {
+    #target;
+    #pick;
+    #at = 0;
+
+    constructor(target, pick) {
+      this.#target = target;
+      this.#pick = pick;
     }
-    if (!validValue(value)) {
-      throw new TypeError(`${context}: \"${value}\" is an invalid header value.`);
+
+    next() {
+      if (!isObject(this) || !(#target in this)) {
+        throw new TypeError(
+          `'next' called on an object that does not implement interface ${name} Iterator.`,
+        );
+      }
+      const pair = pairsOf(this.#target)[this.#at];
+      if (pair === undefined) return { value: undefined, done: true };
+      this.#at++;
+      return { value: this.#pick(pair), done: false };
     }
-    if (this.#guard === \"immutable\") throw new TypeError(\"immutable\");
-    this.#list.push([name.toLowerCase(), value]);
   }
+  delete Iterator.prototype.constructor;
+  Object.setPrototypeOf(
+    Iterator.prototype,
+    Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
+  );
+  tagged(Iterator.prototype, `${name} Iterator`);
+  enumerable(Iterator.prototype, [\"next\"]);
 
-  static #name(context, name) {
-    name = byteString(name);
-    if (!TOKEN.test(name)) {
-      throw new TypeError(`${context}: \"${name}\" is an invalid header name.`);
-    }
-    return name.toLowerCase();
+  const over = (target, pick) => {
+    pairsOf(target);
+    return new Iterator(target, pick);
+  };
+  const methods = {
+    keys() {
+      return over(this, (pair) => pair[0]);
+    },
+    values() {
+      return over(this, (pair) => pair[1]);
+    },
+    entries() {
+      return over(this, (pair) => [...pair]);
+    },
+    forEach(callback, thisArg = globalThis) {
+      pairsOf(this);
+      argumentsRequired(`${name}.forEach`, 1, arguments.length);
+      if (typeof callback !== \"function\") {
+        throw new TypeError(
+          `Failed to execute 'forEach' on '${name}': parameter 1 is not of type 'Function'.`,
+        );
+      }
+      for (const [key, value] of over(this, (pair) => pair)) {
+        callback.call(thisArg, value, key, this);
+      }
+    },
+  };
+  Object.assign(prototype, methods);
+  Object.defineProperty(prototype, Symbol.iterator, {
+    value: methods.entries,
+    writable: true,
+    configurable: true,
+  });
+}
+
+// ---- Headers
+
+const TOKEN = /^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/;
+
+const trimmed = (value) => value.replace(/^[\\t\\n\\r ]+|[\\t\\n\\r ]+$/g, \"\");
+
+function checkedName(where, name) {
+  name = byteString(name, where, \"name\");
+  if (!TOKEN.test(name)) {
+    throw new TypeError(`${where}: \"${name}\" is an invalid header name.`);
   }
+  return name;
+}
 
-  append(name, value) {
-    if (!(#list in this)) throw illegalInvocation();
-    argumentsRequired(\"Headers.append\", 2, arguments.length);
-    this.#append(\"Headers.append\", byteString(name), byteString(value));
+function checkedValue(where, value) {
+  if (/[\\0\\r\\n]/.test(value)) {
+    throw new TypeError(`${where}: \"${value}\" is an invalid header value.`);
   }
+  return value;
+}
 
-  delete(name) {
-    if (!(#list in this)) throw illegalInvocation();
-    argumentsRequired(\"Headers.delete\", 1, arguments.length);
-    name = Headers.#name(\"Headers.delete\", name);
-    if (this.#guard === \"immutable\") throw new TypeError(\"immutable\");
-    this.#list = this.#list.filter((entry) => entry[0] !== name);
-  }
+// the headers of a request or a response. A name keeps the letters it first
+// came with, for sending and showing it
+class HeaderList {
+  // lower-case name -> { name, value }, with the values of a name as one
+  #entries = new Map();
+  #cookies = [];
+  #sorted;
 
-  get(name) {
-    if (!(#list in this)) throw illegalInvocation();
-    argumentsRequired(\"Headers.get\", 1, arguments.length);
-    name = Headers.#name(\"Headers.get\", name);
-    const values = [];
-    for (const entry of this.#list) if (entry[0] === name) values.push(entry[1]);
-    return values.length === 0 ? null : values.join(\", \");
-  }
-
-  getSetCookie() {
-    if (!(#list in this)) throw illegalInvocation();
-    const values = [];
-    for (const entry of this.#list) {
-      if (entry[0] === \"set-cookie\") values.push(entry[1]);
-    }
-    return values;
+  copy() {
+    const list = new HeaderList();
+    list.#entries = new Map(this.#entries);
+    list.#cookies = [...this.#cookies];
+    list.#sorted = this.#sorted;
+    return list;
   }
 
   has(name) {
-    if (!(#list in this)) throw illegalInvocation();
-    argumentsRequired(\"Headers.has\", 1, arguments.length);
-    name = Headers.#name(\"Headers.has\", name);
-    return this.#list.some((entry) => entry[0] === name);
+    return this.#entries.has(name.toLowerCase());
+  }
+
+  get(name) {
+    return this.#entries.get(name.toLowerCase())?.value ?? null;
+  }
+
+  append(name, value) {
+    const key = name.toLowerCase();
+    const old = this.#entries.get(key);
+    this.#sorted = undefined;
+    this.#entries.set(
+      key,
+      old === undefined
+        ? { name, value }
+        : { name: old.name, value: old.value + (key === \"cookie\" ? \"; \" : \", \") + value },
+    );
+    if (key === \"set-cookie\") this.#cookies.push(value);
+  }
+
+  // append, unless the name is there
+  add(name, value) {
+    if (!this.has(name)) this.append(name, value);
   }
 
   set(name, value) {
-    if (!(#list in this)) throw illegalInvocation();
-    argumentsRequired(\"Headers.set\", 2, arguments.length);
-    value = normalizedValue(byteString(value));
-    name = Headers.#name(\"Headers.set\", name);
-    if (!validValue(value)) {
-      throw new TypeError(`Headers.set: \"${value}\" is an invalid header value.`);
-    }
-    if (this.#guard === \"immutable\") throw new TypeError(\"immutable\");
-    const at = this.#list.findIndex((entry) => entry[0] === name);
-    if (at === -1) {
-      this.#list.push([name, value]);
-    } else {
-      this.#list[at][1] = value;
-      this.#list = this.#list.filter((entry, i) => i <= at || entry[0] !== name);
-    }
+    const key = name.toLowerCase();
+    this.#sorted = undefined;
+    this.#entries.set(key, { name, value });
+    if (key === \"set-cookie\") this.#cookies = [value];
   }
 
-  // sorted by name, with each name's values joined by \", \". We never join
-  // set-cookie
-  #sorted() {
-    const names = [...new Set(this.#list.map((entry) => entry[0]))].sort();
-    const pairs = [];
-    for (const name of names) {
-      const values = [];
-      for (const entry of this.#list) if (entry[0] === name) values.push(entry[1]);
-      if (name === \"set-cookie\") {
-        for (const value of values) pairs.push([name, value]);
-      } else {
-        pairs.push([name, values.join(\", \")]);
-      }
-    }
-    return pairs;
+  delete(name) {
+    const key = name.toLowerCase();
+    this.#sorted = undefined;
+    this.#entries.delete(key);
+    if (key === \"set-cookie\") this.#cookies = [];
   }
 
-  keys() {
-    if (!(#list in this)) throw illegalInvocation();
-    return iteratorOver(this.#sorted().map((pair) => pair[0]));
+  get cookies() {
+    return [...this.#cookies];
   }
 
-  values() {
-    if (!(#list in this)) throw illegalInvocation();
-    return iteratorOver(this.#sorted().map((pair) => pair[1]));
+  // in the order they were added, with each cookie by itself
+  pairs() {
+    return [...this.#entries.values()].flatMap(({ name, value }) =>
+      name.toLowerCase() === \"set-cookie\"
+        ? this.#cookies.map((cookie) => [name, cookie])
+        : [[name, value]],
+    );
   }
 
-  entries() {
-    if (!(#list in this)) throw illegalInvocation();
-    return iteratorOver(this.#sorted());
-  }
-
-  forEach(callback, thisArg = undefined) {
-    if (!(#list in this)) throw illegalInvocation();
-    argumentsRequired(\"Headers.forEach\", 1, arguments.length);
-    if (typeof callback !== \"function\") {
-      throw new TypeError(
-        \"Failed to execute 'forEach' on 'Headers': parameter 1 is not of type 'Function'.\",
+  // in lower case by name, as scripts see them
+  sorted() {
+    this.#sorted ??= [...this.#entries.keys()]
+      .sort()
+      .flatMap((key) =>
+        key === \"set-cookie\"
+          ? this.#cookies.map((cookie) => [key, cookie])
+          : [[key, this.#entries.get(key).value]],
       );
+    return this.#sorted;
+  }
+
+  toObject() {
+    return Object.fromEntries(
+      [...this.#entries.values()].map(({ name, value }) => [name, value]),
+    );
+  }
+}
+
+let isHeaders;
+let listOf;
+let guardOf;
+let headersOver;
+
+class Headers {
+  #list;
+  // \"immutable\" for the headers of what came from the network
+  #guard = \"none\";
+
+  constructor(init = undefined) {
+    markTransferMode(this, false, false);
+    if (init === kMake) return;
+    this.#list = new HeaderList();
+    if (init !== undefined) {
+      fill(this.#list, headersInit(init, \"Headers constructor\", \"init\"));
     }
-    for (const [name, value] of this.#sorted()) {
-      callback.call(thisArg, value, name, this);
-    }
+  }
+
+  append(name, value) {
+    const list = listOf(this);
+    argumentsRequired(\"Headers.append\", 2, arguments.length);
+    name = byteString(name, \"Headers.append\", \"name\");
+    value = trimmed(byteString(value, \"Headers.append\", \"value\"));
+    checkedName(\"Headers.append\", name);
+    checkedValue(\"Headers.append\", value);
+    this.#writable();
+    list.append(name, value);
+  }
+
+  delete(name) {
+    const list = listOf(this);
+    argumentsRequired(\"Headers.delete\", 1, arguments.length);
+    name = checkedName(\"Headers.delete\", name);
+    this.#writable();
+    list.delete(name);
+  }
+
+  get(name) {
+    const list = listOf(this);
+    argumentsRequired(\"Headers.get\", 1, arguments.length);
+    return list.get(checkedName(\"Headers.get\", name));
+  }
+
+  has(name) {
+    const list = listOf(this);
+    argumentsRequired(\"Headers.has\", 1, arguments.length);
+    return list.has(checkedName(\"Headers.has\", name));
+  }
+
+  set(name, value) {
+    const list = listOf(this);
+    argumentsRequired(\"Headers.set\", 2, arguments.length);
+    name = byteString(name, \"Headers.set\", \"name\");
+    value = trimmed(byteString(value, \"Headers.set\", \"value\"));
+    checkedName(\"Headers.set\", name);
+    checkedValue(\"Headers.set\", value);
+    this.#writable();
+    list.set(name, value);
+  }
+
+  getSetCookie() {
+    return listOf(this).cookies;
   }
 
   [kInspect](depth, options, inspect) {
-    const shown = {};
-    for (const [name, value] of this.#list) {
-      shown[name] = name in shown ? `${shown[name]}, ${value}` : value;
+    const headers = this.#list.toObject();
+    return `Headers ${inspect(headers, { ...options, depth: options.depth ?? depth })}`;
+  }
+
+  #writable() {
+    if (this.#guard === \"immutable\") throw new TypeError(\"immutable\");
+  }
+
+  static {
+    isHeaders = (value) => isObject(value) && #list in value;
+    listOf = (headers) => {
+      if (!isHeaders(headers)) throw illegalInvocation();
+      return headers.#list;
+    };
+    guardOf = (headers) => headers.#guard;
+    headersOver = (list, guard) => {
+      const headers = new Headers(kMake);
+      headers.#list = list;
+      headers.#guard = guard;
+      return headers;
+    };
+  }
+}
+
+function fill(list, pairs) {
+  for (const pair of pairs) {
+    if (pair.length !== 2) {
+      throw new TypeError(
+        `Headers constructor: expected name/value pair to be length 2, found ${pair.length}.`,
+      );
     }
-    return `Headers ${inspect(shown, { ...options, depth: options.depth ?? depth })}`;
-  }
-
-  // for the classes below
-  static made(pairs, guard) {
-    const headers = new Headers(kMake);
-    for (const [name, value] of pairs) headers.#list.push([name.toLowerCase(), value]);
-    headers.#guard = guard;
-    return headers;
-  }
-
-  static guard(headers, guard) {
-    headers.#guard = guard;
-    return headers;
-  }
-
-  static fill(headers, init) {
-    Headers.#fill(headers, init);
-  }
-
-  static list(headers) {
-    return headers.#list;
+    const value = trimmed(pair[1]);
+    list.append(checkedName(\"Headers.append\", pair[0]), checkedValue(\"Headers.append\", value));
   }
 }
 
-Headers.prototype[Symbol.iterator] = Headers.prototype.entries;
-Object.defineProperty(Headers.prototype, Symbol.toStringTag, {
-  value: \"Headers\",
-  configurable: true,
-});
-enumerable(Headers.prototype, [
-  \"append\",
-  \"delete\",
-  \"get\",
-  \"has\",
-  \"set\",
-  \"getSetCookie\",
-  \"keys\",
-  \"values\",
-  \"entries\",
-  \"forEach\",
-]);
-
-const headersIteratorPrototype = Object.setPrototypeOf(
-  {
-    next() {
-      return this.inner.next();
-    },
-    [Symbol.toStringTag]: \"Headers Iterator\",
-  },
-  Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
-);
-
-function iteratorOver(items) {
-  const iterator = Object.create(headersIteratorPrototype);
-  Object.defineProperty(iterator, \"inner\", { value: items[Symbol.iterator]() });
-  return iterator;
-}
+iterable(\"Headers\", Headers, (headers) => listOf(headers).sorted());
+tagged(Headers.prototype, \"Headers\");
+enumerable(Headers.prototype, [\"append\", \"delete\", \"get\", \"has\", \"set\", \"getSetCookie\"]);
 
 // ---- FormData
 
-// replaces any lone surrogate, as the web does with its strings
-function scalar(value) {
-  return `${value}`.toWellFormed();
-}
+let entriesOf;
+let boundaryOf;
+let formOver;
 
 class FormData {
   // [name, text or File] pairs in the order they were added
   #entries = [];
+  #boundary;
 
   constructor(form = undefined) {
+    markTransferMode(this, false, false);
     if (form !== undefined) {
       throw new TypeError(
         \"FormData constructor: Argument 1 could not be converted to: undefined.\",
@@ -71731,335 +72188,247 @@ class FormData {
     }
   }
 
-  static #entry(context, name, value, filename) {
-    name = scalar(name);
-    if (value instanceof Blob) {
-      if (!(value instanceof File) || filename !== undefined) {
-        value = new File([value], filename === undefined ? \"blob\" : scalar(filename), {
-          type: value.type,
-          lastModified: value instanceof File ? value.lastModified : undefined,
-        });
-      }
-    } else {
-      if (filename !== undefined) {
-        const shown = typeof value === \"string\" ? `\"${value}\"` : String(value);
-        throw new TypeError(
-          `FormData.${context}: Expected value (\"${shown}\") to be an instance of Blob.`,
-        );
-      }
-      value = scalar(value);
-    }
-    return [name, value];
-  }
-
   append(name, value, filename = undefined) {
-    if (!(#entries in this)) throw illegalInvocation();
+    const entries = entriesOf(this);
     argumentsRequired(\"FormData.append\", 2, arguments.length);
-    this.#entries.push(FormData.#entry(\"append\", name, value, filename));
+    entries.push(formEntry(\"FormData.append\", arguments));
   }
 
   delete(name) {
-    if (!(#entries in this)) throw illegalInvocation();
+    const entries = entriesOf(this);
     argumentsRequired(\"FormData.delete\", 1, arguments.length);
-    name = scalar(name);
-    this.#entries = this.#entries.filter((entry) => entry[0] !== name);
+    name = scalarString(name);
+    this.#entries = entries.filter((entry) => entry[0] !== name);
   }
 
   get(name) {
-    if (!(#entries in this)) throw illegalInvocation();
+    const entries = entriesOf(this);
     argumentsRequired(\"FormData.get\", 1, arguments.length);
-    name = scalar(name);
-    const found = this.#entries.find((entry) => entry[0] === name);
-    return found === undefined ? null : found[1];
+    name = scalarString(name);
+    return entries.find((entry) => entry[0] === name)?.[1] ?? null;
   }
 
   getAll(name) {
-    if (!(#entries in this)) throw illegalInvocation();
+    const entries = entriesOf(this);
     argumentsRequired(\"FormData.getAll\", 1, arguments.length);
-    name = scalar(name);
-    return this.#entries.filter((entry) => entry[0] === name).map((entry) => entry[1]);
+    name = scalarString(name);
+    return entries.filter((entry) => entry[0] === name).map((entry) => entry[1]);
   }
 
   has(name) {
-    if (!(#entries in this)) throw illegalInvocation();
+    const entries = entriesOf(this);
     argumentsRequired(\"FormData.has\", 1, arguments.length);
-    name = scalar(name);
-    return this.#entries.some((entry) => entry[0] === name);
+    name = scalarString(name);
+    return entries.some((entry) => entry[0] === name);
   }
 
   set(name, value, filename = undefined) {
-    if (!(#entries in this)) throw illegalInvocation();
+    const entries = entriesOf(this);
     argumentsRequired(\"FormData.set\", 2, arguments.length);
-    const entry = FormData.#entry(\"set\", name, value, filename);
-    const at = this.#entries.findIndex((existing) => existing[0] === entry[0]);
+    const entry = formEntry(\"FormData.set\", arguments);
+    const at = entries.findIndex((existing) => existing[0] === entry[0]);
     if (at === -1) {
-      this.#entries.push(entry);
+      entries.push(entry);
     } else {
-      this.#entries[at] = entry;
-      this.#entries = this.#entries.filter(
+      entries[at] = entry;
+      this.#entries = entries.filter(
         (existing, i) => i <= at || existing[0] !== entry[0],
       );
     }
   }
 
-  entries() {
-    if (!(#entries in this)) throw illegalInvocation();
-    return formIteratorOver(this.#entries.map((entry) => [...entry]));
-  }
-
-  keys() {
-    if (!(#entries in this)) throw illegalInvocation();
-    return formIteratorOver(this.#entries.map((entry) => entry[0]));
-  }
-
-  values() {
-    if (!(#entries in this)) throw illegalInvocation();
-    return formIteratorOver(this.#entries.map((entry) => entry[1]));
-  }
-
-  forEach(callback, thisArg = undefined) {
-    if (!(#entries in this)) throw illegalInvocation();
-    argumentsRequired(\"FormData.forEach\", 1, arguments.length);
-    if (typeof callback !== \"function\") {
-      throw new TypeError(
-        \"Failed to execute 'forEach' on 'FormData': parameter 1 is not of type 'Function'.\",
-      );
-    }
-    for (const [name, value] of [...this.#entries]) {
-      callback.call(thisArg, value, name, this);
-    }
-  }
-
   [kInspect](depth, options, inspect) {
-    const shown = { __proto__: null };
+    const form = { __proto__: null };
     for (const [name, value] of this.#entries) {
-      shown[name] = name in shown ? [].concat(shown[name], value) : value;
+      form[name] = name in form ? [].concat(form[name], value) : value;
     }
-    const text = inspect(shown, { ...options, depth: options.depth ?? depth });
+    const text = inspect(form, { ...options, depth: options.depth ?? depth });
     return `FormData ${text.slice(text.indexOf(\"]\") + 2)}`;
   }
 
-  static entriesOf(form) {
-    return form.#entries;
-  }
-
-  static from(entries) {
-    const form = new FormData();
-    form.#entries = entries;
-    return form;
+  static {
+    entriesOf = (form) => {
+      if (!isObject(form) || !(#entries in form)) throw illegalInvocation();
+      return form.#entries;
+    };
+    // stays the same for a form, and can't be guessed, as a value that has it
+    // would end the part it's in
+    boundaryOf = (form) => {
+      const { randomInt } = internal.find(\"internal/crypto/random\");
+      form.#boundary ??= `----formdata-undici-0${`${randomInt(1e11)}`.padStart(11, \"0\")}`;
+      return form.#boundary;
+    };
+    formOver = (entries) => {
+      const form = new FormData();
+      form.#entries = entries;
+      return form;
+    };
   }
 }
 
-FormData.prototype[Symbol.iterator] = FormData.prototype.entries;
-Object.defineProperty(FormData.prototype, Symbol.toStringTag, {
-  value: \"FormData\",
-  configurable: true,
-});
-enumerable(FormData.prototype, [
-  \"append\",
-  \"delete\",
-  \"get\",
-  \"getAll\",
-  \"has\",
-  \"set\",
-  \"keys\",
-  \"values\",
-  \"entries\",
-  \"forEach\",
-]);
+iterable(\"FormData\", FormData, entriesOf);
+tagged(FormData.prototype, \"FormData\");
+enumerable(FormData.prototype, [\"append\", \"delete\", \"get\", \"getAll\", \"has\", \"set\"]);
 
-const formIteratorPrototype = Object.setPrototypeOf(
-  {
-    next() {
-      return this.inner.next();
-    },
-    [Symbol.toStringTag]: \"FormData Iterator\",
-  },
-  Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
-);
-
-function formIteratorOver(items) {
-  const iterator = Object.create(formIteratorPrototype);
-  Object.defineProperty(iterator, \"inner\", { value: items[Symbol.iterator]() });
-  return iterator;
+// the entry for the arguments of append or set. Giving a file's name, even
+// undefined, says that the value is a file
+function formEntry(where, given) {
+  const [name, value, filename] = given;
+  if (given.length < 3 && !(value instanceof Blob)) {
+    return [scalarString(name), scalarString(value)];
+  }
+  if (!(value instanceof Blob)) {
+    throw new TypeError(
+      `${where}: Expected value (\"${shown(value)}\") to be an instance of Blob.`,
+    );
+  }
+  return [scalarString(name), asFile(value, filename)];
 }
 
-// encodes a form as a multipart/form-data body, with the content type that
-// names the boundary between its parts
-function multipart(form) {
-  const boundary = `----formdata-undici-0${`${Math.floor(Math.random() * 1e11)}`.padStart(11, \"0\")}`;
+function asFile(blob, filename) {
+  const { type, lastModified } = blob;
+  if (filename !== undefined) {
+    return new File([blob], scalarString(filename), { type, lastModified });
+  }
+  return blob instanceof File ? blob : new File([blob], \"blob\", { type });
+}
+
+// a form as multipart/form-data. The parts go into a blob, which doesn't copy
+// the files
+function multipart(form, boundary) {
   const prefix = `--${boundary}\\r\\nContent-Disposition: form-data`;
-  const escape = (text) =>
+  const escaped = (text) =>
     text.replace(/\\n/g, \"%0A\").replace(/\\r/g, \"%0D\").replace(/\"/g, \"%22\");
   const lineFeeds = (text) => text.replace(/\\r?\\n|\\r/g, \"\\r\\n\");
   const parts = [];
-  for (const [name, value] of FormData.entriesOf(form)) {
+  for (const [name, value] of entriesOf(form)) {
+    const head = `${prefix}; name=\"${escaped(lineFeeds(name))}\"`;
     if (typeof value === \"string\") {
-      parts.push(
-        encoder.encode(
-          `${prefix}; name=\"${escape(lineFeeds(name))}\"\\r\\n\\r\\n${lineFeeds(value)}\\r\\n`,
-        ),
-      );
+      parts.push(`${head}\\r\\n\\r\\n${lineFeeds(value)}\\r\\n`);
     } else {
-      parts.push(
-        encoder.encode(
-          `${prefix}; name=\"${escape(lineFeeds(name))}\"` +
-            (value.name ? `; filename=\"${escape(value.name)}\"` : \"\") +
-            `\\r\\nContent-Type: ${value.type || \"application/octet-stream\"}\\r\\n\\r\\n`,
-        ),
-        blobs.bytesOf(value),
-        encoder.encode(\"\\r\\n\"),
-      );
+      const filename = value.name ? `; filename=\"${escaped(value.name)}\"` : \"\";
+      const type = value.type || \"application/octet-stream\";
+      parts.push(`${head}${filename}\\r\\nContent-Type: ${type}\\r\\n\\r\\n`, value, \"\\r\\n\");
     }
   }
-  parts.push(encoder.encode(`--${boundary}--\\r\\n`));
-  let size = 0;
-  for (const part of parts) size += part.byteLength;
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const part of parts) {
-    bytes.set(part, at);
-    at += part.byteLength;
-  }
-  return { bytes, type: `multipart/form-data; boundary=${boundary}` };
+  parts.push(`--${boundary}--\\r\\n`);
+  return new Blob(parts);
 }
 
-function indexOfBytes(bytes, needle, from) {
-  outer: for (let i = from; i <= bytes.length - needle.length; i++) {
-    for (let j = 0; j < needle.length; j++) {
-      if (bytes[i + j] !== needle[j]) continue outer;
-    }
-    return i;
-  }
-  return -1;
+function badForm(reason) {
+  return new TypeError(\"Failed to parse body as FormData.\", {
+    cause: new TypeError(reason),
+  });
 }
 
-// parses a body as a form, going by its content type
-function parsedForm(bytes, contentType) {
-  const failed = () => new TypeError(\"Failed to parse body as FormData.\");
-  const type = (contentType ?? \"\").trim();
-  if (/^application\\/x-www-form-urlencoded\\s*(;|$)/i.test(type)) {
-    const entries = [];
-    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
-      entries.push([name, value]);
-    }
-    return FormData.from(entries);
-  }
-  if (!/^multipart\\/form-data\\s*(;|$)/i.test(type)) {
-    throw new TypeError(
-      'Content-Type was not one of \"multipart/form-data\" or \"application/x-www-form-urlencoded\".',
-    );
-  }
-  const boundary = /;.*?boundary=(?:\"([^\"]+)\"|([^;\\s]+))/i.exec(type);
-  if (boundary === null) throw failed();
-  const line = encoder.encode(`--${boundary[1] ?? boundary[2]}`);
+// the entries of a multipart/form-data body, which is a Buffer
+function parsedParts(input, boundary) {
+  if (boundary === null) throw badForm(\"missing boundary in content-type header\");
+  const line = Buffer.from(`--${boundary}`);
+  const next = Buffer.from(`\\r\\n--${boundary}`);
   const entries = [];
-  let at = indexOfBytes(bytes, line, 0);
-  if (at === -1) throw failed();
+  let at = input.indexOf(line);
+  if (at === -1) throw badForm(\"no boundary found in multipart body\");
   for (;;) {
     at += line.length;
-    // the last boundary ends with two dashes
-    if (bytes[at] === 0x2d && bytes[at + 1] === 0x2d) break;
-    if (bytes[at] !== 0x0d || bytes[at + 1] !== 0x0a) throw failed();
-    at += 2;
-    const headEnd = indexOfBytes(bytes, encoder.encode(\"\\r\\n\\r\\n\"), at);
-    if (headEnd === -1) throw failed();
-    const head = new TextDecoder().decode(bytes.subarray(at, headEnd));
-    const next = indexOfBytes(bytes, encoder.encode(`\\r\\n--${boundary[1] ?? boundary[2]}`), headEnd + 4);
-    if (next === -1) throw failed();
-    const content = bytes.slice(headEnd + 4, next);
-    const disposition = /^content-disposition:\\s*form-data(.*)$/im.exec(head);
-    if (disposition === null) throw failed();
-    const name = /;\\s*name=\"([^\"]*)\"/i.exec(disposition[1]);
-    const filename = /;\\s*filename=\"([^\"]*)\"/i.exec(disposition[1]);
-    if (name === null) throw failed();
-    const unescape = (text) =>
-      text.replace(/%0A/g, \"\\n\").replace(/%0D/g, \"\\r\").replace(/%22/g, '\"');
-    if (filename === null) {
-      entries.push([unescape(name[1]), new TextDecoder().decode(content)]);
-    } else {
-      const partType = /^content-type:\\s*(.*)$/im.exec(head);
-      entries.push([
-        unescape(name[1]),
-        new File([content], unescape(filename[1]), {
-          type: partType === null ? \"\" : partType[1].trim(),
-        }),
-      ]);
-    }
-    at = next + 2;
+    // the last boundary has two dashes after it
+    if (input[at] === 0x2d && input[at + 1] === 0x2d) return entries;
+    if (input[at] !== 0x0d || input[at + 1] !== 0x0a) throw badForm(\"expected CRLF\");
+    const head = partHead(input, at + 2);
+    const end = input.indexOf(next, head.end);
+    if (end === -1) throw badForm(\"expected boundary after body\");
+    let content = input.subarray(head.end, end);
+    if (head.encoding === \"base64\") content = Buffer.from(content.toString(), \"base64\");
+    entries.push([head.name, partValue(head, content)]);
+    at = end + 2;
   }
-  return FormData.from(entries);
+}
+
+function partValue({ filename, type }, content) {
+  if (filename === null) return new TextDecoder(\"utf-8\", { ignoreBOM: true }).decode(content);
+  if (/[^\\0-\\x7f]/.test(type)) type = \"\";
+  return new File([content], filename, { type });
+}
+
+// reads the headers of a part, which starts at `at`, and where they end
+function partHead(input, at) {
+  const head = { name: null, filename: null, type: \"text/plain\", encoding: null, end: 0 };
+  for (;;) {
+    const end = input.indexOf(\"\\r\\n\", at);
+    if (end === -1) throw badForm(\"expected CRLF\");
+    const line = input.latin1Slice(at, end);
+    at = end + 2;
+    if (line === \"\") {
+      if (head.name === null) throw badForm(\"header name is null\");
+      head.end = at;
+      return head;
+    }
+    if (/[\\r\\n]/.test(line)) throw badForm(\"expected CRLF\");
+    const header = /^[ \\t]*([^: \\t]+)[ \\t]*:[ \\t]*(.*?)[ \\t]*$/.exec(line);
+    if (header === null || !TOKEN.test(header[1])) {
+      throw badForm(\"header name does not match the field-name token production\");
+    }
+    const name = header[1].toLowerCase();
+    if (name === \"content-disposition\") Object.assign(head, disposition(header[2]));
+    if (name === \"content-type\") head.type = header[2];
+    if (name === \"content-transfer-encoding\") head.encoding = header[2];
+  }
+}
+
+// one `; name=value` of a content-disposition header. The value is in utf-8 and
+// quoted, or a token, or has its encoding in front if there's a star
+const ATTRIBUTE =
+  /;?[ \\t]*([!#$%&'+\\-.0-9A-Z^_`a-z{|}~]+)(?:\\*=[ \\t]*([^ ;]*)|=[ \\t]*(?:\"([^\"]*)\"|([!#$%&'*+\\-.0-9A-Z^_`a-z{|}~]*)))/y;
+
+function disposition(text) {
+  if (!/^form-data(?![!#$%&'*+\\-.0-9A-Z^_`a-z{|}~])/i.test(text)) {
+    throw badForm(\"expected form-data for content-disposition header\");
+  }
+  const utf8 = (bytes) => decoder.decode(Buffer.from(bytes, \"latin1\"));
+  const found = { name: null, filename: null };
+  let extended = false;
+  let read = \"form-data\".length;
+  for (;;) {
+    ATTRIBUTE.lastIndex = read;
+    const attribute = ATTRIBUTE.exec(text);
+    if (attribute === null) break;
+    read = ATTRIBUTE.lastIndex;
+    const [, key, encoded, quoted, token] = attribute;
+    const name = key.toLowerCase();
+    let value;
+    if (encoded !== undefined) {
+      if (!/^utf-8/i.test(encoded)) throw badForm(\"unknown encoding, expected utf-8''\");
+      value = decodeURIComponent(utf8(encoded.slice(\"utf-8''\".length)));
+    } else if (quoted !== undefined) {
+      value = utf8(quoted)
+        .replace(/%0A/gi, \"\\n\")
+        .replace(/%0D/gi, \"\\r\")
+        .replace(/%22/g, '\"');
+    } else {
+      value = utf8(token);
+    }
+    if (name === \"name\") found.name = value;
+    // the encoded name of a file wins over the other
+    if (name === \"filename\" && (encoded !== undefined || !extended)) {
+      found.filename = value;
+      extended = encoded !== undefined;
+    }
+  }
+  if (!/^;?[ \\t]*$/.test(text.slice(read))) throw badForm(\"expected CRLF\");
+  if (found.name === null) {
+    throw badForm(\"name attribute is required in content-disposition header\");
+  }
+  return found;
 }
 
 // ---- bodies
 
-function bytesOf(view) {
-  return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
-}
+// A body has the stream to read it from, and its source if we can make that
+// stream again: bytes or a blob
 
-function streamOf(bytes) {
-  return new ReadableStream({
-    pull(controller) {
-      if (bytes.byteLength > 0) controller.enqueue(bytes);
-      controller.close();
-    },
-    type: \"bytes\",
-  });
-}
-
-// turns what a request or response is given as its body into the stream to
-// read it from, the bytes if we know them up front, and the implied content type
-function extractBody(object) {
-  if (object instanceof ReadableStream) {
-    if (isDisturbed(object) || object.locked) {
-      throw new TypeError(
-        \"Response body object should not be disturbed or locked\",
-      );
-    }
-    return { stream: object, source: null, type: null };
-  }
-  let source;
-  let type = null;
-  if (object instanceof Blob) {
-    source = blobs.bytesOf(object).slice();
-    type = object.type === \"\" ? null : object.type;
-  } else if (object instanceof FormData) {
-    ({ bytes: source, type } = multipart(object));
-  } else if (object instanceof URLSearchParams) {
-    source = encoder.encode(object.toString());
-    type = \"application/x-www-form-urlencoded;charset=UTF-8\";
-  } else if (object instanceof ArrayBuffer) {
-    source = new Uint8Array(object.slice(0));
-  } else if (ArrayBuffer.isView(object)) {
-    source = bytesOf(object);
-  } else {
-    source = encoder.encode(`${object}`);
-    type = \"text/plain;charset=UTF-8\";
-  }
-  return { stream: streamOf(source), source, type };
-}
-
-function unusable(body) {
-  return body !== null && (body.stream.locked || isDisturbed(body.stream));
-}
-
-async function allBytes(body) {
-  if (body === null) return new Uint8Array(0);
-  if (unusable(body)) {
-    throw new TypeError(\"Body is unusable: Body has already been read\");
-  }
-  const reader = body.stream.getReader();
-  const chunks = [];
+function joined(chunks) {
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!(value instanceof Uint8Array)) {
-      throw new TypeError(\"Received non-Uint8Array chunk\");
-    }
-    chunks.push(value);
-    size += value.byteLength;
-  }
+  for (const chunk of chunks) size += chunk.byteLength;
   const all = new Uint8Array(size);
   let at = 0;
   for (const chunk of chunks) {
@@ -72069,280 +72438,307 @@ async function allBytes(body) {
   return all;
 }
 
+// Every source object and strategy we give a stream has no prototype, so that
+// nothing a script puts on Object.prototype gets in
+function streamOf(bytes) {
+  return new ReadableStream({
+    __proto__: null,
+    type: \"bytes\",
+    pull(controller) {
+      // the stream takes the buffer with it, and the source has to stay
+      if (bytes.byteLength > 0) controller.enqueue(bytes.slice());
+      controller.close();
+      controller.byobRequest?.respond(0);
+    },
+  });
+}
+
+const bodyOver = (source) => ({
+  stream: source instanceof Blob ? source.stream() : streamOf(source),
+  source,
+});
+
+// turns what a request or response is given as its body into one, and into the
+// content type that goes with it
+function extractBody(object, keepalive = false) {
+  if (typeof object === \"string\") {
+    return [bodyOver(encoder.encode(object)), \"text/plain;charset=UTF-8\"];
+  }
+  if (object instanceof URLSearchParams) {
+    return [
+      bodyOver(encoder.encode(object.toString())),
+      \"application/x-www-form-urlencoded;charset=UTF-8\",
+    ];
+  }
+  if (object instanceof Blob) return [bodyOver(object), object.type || null];
+  if (object instanceof FormData) {
+    const boundary = boundaryOf(object);
+    return [
+      bodyOver(multipart(object, boundary)),
+      `multipart/form-data; boundary=${boundary}`,
+    ];
+  }
+  if (isArrayBuffer(object)) return [bodyOver(new Uint8Array(object).slice()), null];
+  if (ArrayBuffer.isView(object)) {
+    const { buffer, byteOffset, byteLength } = object;
+    return [bodyOver(new Uint8Array(buffer, byteOffset, byteLength).slice()), null];
+  }
+  if (keepalive) throw new TypeError(\"keepalive\");
+  if (nodeStream.isDisturbed(object) || object.locked) {
+    throw new TypeError(\"Response body object should not be disturbed or locked\");
+  }
+  const stream =
+    object instanceof ReadableStream
+      ? object
+      : ReadableStream.from(object).pipeThrough(
+          new TransformStream({
+            __proto__: null,
+            transform(chunk, controller) {
+              const bytes = isUint8Array(chunk) ? chunk : Buffer.from(chunk);
+              if (bytes.byteLength > 0) controller.enqueue(bytes);
+            },
+          }),
+        );
+  return [{ stream, source: null }, null];
+}
+
+const unusable = (body) =>
+  body !== null && (body.stream.locked || nodeStream.isDisturbed(body.stream));
+
 function clonedBody(body) {
   if (body === null) return null;
-  const [mine, theirs] = body.stream.tee();
+  const { readableStreamTee } = internal.find(\"internal/webstreams/readablestream\");
+  const [mine, theirs] = readableStreamTee(body.stream, true);
   body.stream = mine;
-  return { stream: theirs, source: body.source, type: body.type };
+  return { stream: theirs, source: body.source };
 }
 
-// the body as text, a piece at a time
-function textStream(body) {
-  if (unusable(body)) {
+async function readAll(reader) {
+  const chunks = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return joined(chunks);
+    if (!isUint8Array(value)) throw new TypeError(\"Received non-Uint8Array chunk\");
+    chunks.push(value);
+  }
+}
+
+// the type that the content-type headers come to, or null. The last one that
+// is a type counts, and the same type again keeps the charset it had
+function mimeTypeOf(headers) {
+  const value = headers.get(\"content-type\");
+  if (value === null) return null;
+  const { MIMEType } = internal.find(\"internal/mime\");
+  let last = null;
+  let charset = null;
+  for (const part of value.match(/(?:\"(?:\\\\[^]|[^\"\\\\])*(?:\"|\\\\?$)|[^\",])+/g) ?? []) {
+    const type = MIMEType.parse(part);
+    if (type === null || type.essence === \"*/*\") continue;
+    if (type.essence !== last?.essence) {
+      charset = type.params.get(\"charset\");
+    } else if (charset !== null && !type.params.has(\"charset\")) {
+      type.params.set(\"charset\", charset);
+    }
+    last = type;
+  }
+  return last;
+}
+
+function parsedForm(bytes, type) {
+  if (type?.essence === \"multipart/form-data\") {
+    return formOver(parsedParts(Buffer.from(bytes.buffer), type.params.get(\"boundary\")));
+  }
+  if (type?.essence === \"application/x-www-form-urlencoded\") {
+    const text = new TextDecoder(\"utf-8\", { ignoreBOM: true }).decode(bytes);
+    return formOver([...new URLSearchParams(text)]);
+  }
+  throw new TypeError(
+    'Content-Type was not one of \"multipart/form-data\" or \"application/x-www-form-urlencoded\".',
+  );
+}
+
+// reads a body to its end and turns its bytes into what was asked for
+async function consumed(object, stateOf, convert) {
+  const state = stateOf(object);
+  if (unusable(state.body)) {
     throw new TypeError(\"Body is unusable: Body has already been read\");
   }
-  const stream = body === null ? streamOf(new Uint8Array(0)) : body.stream;
-  return stream.pipeThrough(new TextDecoderStream());
+  const bytes =
+    state.body === null
+      ? new Uint8Array(0)
+      : await readAll(state.body.stream.getReader());
+  return convert(bytes, state);
 }
 
-// writes a content type out as the web does: the type in lower case, then
-// each parameter after a semicolon with no space. Gives \"\" if it isn't a type
-function mimeOf(contentType) {
-  if (contentType === null || contentType === undefined) return \"\";
-  const [essence, ...parameters] = contentType.split(\";\");
-  const kind = essence.trim().toLowerCase();
-  if (!/^[!#$%&'*+\\-.^_`|~0-9a-z]+\\/[!#$%&'*+\\-.^_`|~0-9a-z]+$/.test(kind)) return \"\";
-  let text = kind;
-  const seen = new Set();
-  for (const parameter of parameters) {
-    const at = parameter.indexOf(\"=\");
-    if (at === -1) continue;
-    const name = parameter.slice(0, at).trim().toLowerCase();
-    let value = parameter.slice(at + 1).trim();
-    if (name === \"\" || seen.has(name)) continue;
-    if (value.startsWith('\"')) value = value.slice(1, value.endsWith('\"') && value.length > 1 ? -1 : undefined);
-    if (value === \"\" && !parameter.slice(at + 1).trim().startsWith('\"')) continue;
-    seen.add(name);
-    text += /^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/.test(value)
-      ? `;${name}=${value}`
-      : `;${name}=\"${value.replace(/([\"\\\\])/g, \"\\\\$1\")}\"`;
-  }
-  return text;
-}
-
-const bodyMethods = {
-  async arrayBuffer(body) {
-    return (await allBytes(body)).buffer;
+// the methods that requests and responses share. `stateOf` gives an object's
+// state, and throws if it isn't one of theirs
+const bodyMethods = (stateOf) => ({
+  blob() {
+    return consumed(
+      this,
+      stateOf,
+      (bytes, { headers }) => new Blob([bytes], { type: mimeTypeOf(headers) ?? \"\" }),
+    );
   },
-  async bytes(body) {
-    return await allBytes(body);
+  arrayBuffer() {
+    return consumed(this, stateOf, (bytes) => bytes.buffer);
   },
-  async text(body) {
-    return new TextDecoder().decode(await allBytes(body));
+  text() {
+    return consumed(this, stateOf, (bytes) => decoder.decode(bytes));
   },
-  async json(body) {
-    return JSON.parse(new TextDecoder().decode(await allBytes(body)));
+  json() {
+    return consumed(this, stateOf, (bytes) => JSON.parse(decoder.decode(bytes)));
   },
-  async blob(body, contentType) {
-    return new Blob([await allBytes(body)], { type: mimeOf(contentType) });
+  formData() {
+    return consumed(this, stateOf, (bytes, { headers }) =>
+      parsedForm(bytes, mimeTypeOf(headers)),
+    );
   },
-  async formData(body, contentType) {
-    return parsedForm(await allBytes(body), contentType);
+  bytes() {
+    return consumed(this, stateOf, (bytes) => bytes);
   },
-};
+  textStream() {
+    const { body } = stateOf(this);
+    if (unusable(body)) {
+      throw new TypeError(\"Body is unusable: Body has already been read\");
+    }
+    if (body !== null) return body.stream.pipeThrough(new TextDecoderStream());
+    return new ReadableStream({
+      __proto__: null,
+      start(controller) {
+        controller.close();
+      },
+    });
+  },
+});
 
 // ---- Response
 
-const NULL_BODY_STATUS = [101, 103, 204, 205, 304];
+const NULL_BODY_STATUS = [101, 204, 205, 304];
 const REDIRECT_STATUS = [301, 302, 303, 307, 308];
 
-class Response {
-  #type = \"default\";
-  #status = 200;
-  #statusText = \"\";
-  #headers;
-  #urls = [];
-  #body = null;
+let responseOver;
+let responseState;
 
-  constructor(body = null, init = undefined) {
-    if (body === kMake) return;
-    if (init !== undefined && init !== null && typeof init !== \"object\" && typeof init !== \"function\") {
-      throw new TypeError(
-        `undefined: Expected ${String(init)} to be one of: Null, Undefined, Object.`,
-      );
-    }
-    init ??= {};
-    this.#headers = Headers.made([], \"response\");
-    let status = 200;
-    if (init.status !== undefined) {
-      status = Number(init.status) & 0xffff;
-      if (!Number.isFinite(Number(init.status))) status = 0;
-      if (status < 200 || status > 599) {
-        throw new RangeError(
-          'init[\"status\"] must be in the range of 200 to 599, inclusive.',
-        );
-      }
-    }
-    let statusText = \"\";
-    if (init.statusText !== undefined) {
-      statusText = byteString(init.statusText);
-      if (!/^[\\t\\x20-\\x7e\\x80-\\xff]*$/.test(statusText)) {
-        throw new TypeError(\"Invalid statusText\");
-      }
-    }
-    this.#status = status;
-    this.#statusText = statusText;
-    if (init.headers !== undefined && init.headers !== null) {
-      Headers.fill(this.#headers, init.headers);
-    }
-    if (body !== null && body !== undefined) {
-      if (NULL_BODY_STATUS.includes(status)) {
-        throw new TypeError(
-          `Response constructor: Invalid response status code ${status}`,
-        );
-      }
-      const extracted = extractBody(body);
-      this.#body = extracted;
-      if (extracted.type !== null && !this.#headers.has(\"content-type\")) {
-        this.#headers.append(\"content-type\", extracted.type);
-      }
-    }
-  }
+class Response {
+  #state;
+  #headers;
 
   static error() {
-    const response = new Response(kMake);
-    response.#type = \"error\";
-    response.#status = 0;
-    response.#headers = Headers.made([], \"immutable\");
+    return responseOver(newResponse({ type: \"error\", status: 0 }), \"immutable\");
+  }
+
+  static json(data, init = undefined) {
+    argumentsRequired(\"Response.json\", 1, arguments.length);
+    init = dictionary(responseInit, init);
+    const text = JSON.stringify(data);
+    if (text === undefined) throw new TypeError(\"Value is not JSON serializable\");
+    const response = responseOver(newResponse({}), \"response\");
+    const [body] = extractBody(text);
+    response.#begin(init, body, \"application/json\");
     return response;
   }
 
   static redirect(url, status = 302) {
     argumentsRequired(\"Response.redirect\", 1, arguments.length);
-    let parsed;
-    try {
-      parsed = parse(url);
-    } catch (cause) {
-      throw new TypeError(`Failed to parse URL from ${url}`, { cause });
-    }
-    status = Number(status) & 0xffff;
+    url = scalarString(url);
+    status = responseInit.status(status);
+    const { href } = parsedUrl(url);
     if (!REDIRECT_STATUS.includes(status)) {
       throw new RangeError(`Invalid status code ${status}`);
     }
-    const response = new Response(kMake);
-    response.#status = status;
-    response.#headers = Headers.made([[\"location\", parsed.href]], \"immutable\");
-    return response;
+    const state = newResponse({ status });
+    state.headers.append(\"location\", href);
+    return responseOver(state, \"immutable\");
   }
 
-  static json(data, init = undefined) {
-    argumentsRequired(\"Response.json\", 1, arguments.length);
-    const text = JSON.stringify(data);
-    if (text === undefined) {
-      throw new TypeError(\"Value is not JSON serializable\");
-    }
-    const response = new Response(text, init);
-    if (init?.headers === undefined || !new Headers(init.headers).has(\"content-type\")) {
-      response.#headers.set(\"content-type\", \"application/json\");
-    }
-    return response;
+  constructor(body = null, init = undefined) {
+    markTransferMode(this, false, false);
+    if (body === kMake) return;
+    if (body !== null) body = bodyInit(body, \"Response\", \"body\");
+    init = dictionary(responseInit, init);
+    this.#state = newResponse({});
+    this.#headers = headersOver(this.#state.headers, \"response\");
+    this.#begin(init, ...(body === null ? [null, null] : extractBody(body)));
   }
 
-  // a response that came from the network
-  static from(status, statusText, pairs, stream, urls) {
-    const response = new Response(kMake);
-    response.#type = \"basic\";
-    response.#status = status;
-    response.#statusText = statusText;
-    response.#headers = Headers.made(pairs, \"immutable\");
-    response.#urls = urls;
-    response.#body = stream === null ? null : { stream, source: null, type: null };
-    return response;
+  // what is left to do once the arguments are read
+  #begin(init, body, type) {
+    const state = this.#state;
+    const { status = 200, statusText = \"\", headers } = init;
+    if (status < 200 || status > 599) {
+      throw new RangeError(
+        'init[\"status\"] must be in the range of 200 to 599, inclusive.',
+      );
+    }
+    if (!/^[\\t\\x20-\\x7e\\x80-\\xff]*$/.test(statusText)) {
+      throw new TypeError(\"Invalid statusText\");
+    }
+    state.status = status;
+    state.statusText = statusText;
+    if (headers !== undefined) fill(state.headers, headers);
+    if (body === null) return;
+    if (NULL_BODY_STATUS.includes(status)) {
+      throw new TypeError(
+        `Response constructor: Invalid response status code ${status}`,
+      );
+    }
+    state.body = body;
+    if (type !== null) state.headers.add(\"content-type\", type);
   }
 
   get type() {
-    if (!(#status in this)) throw illegalInvocation();
-    return this.#type;
+    return responseState(this).type;
   }
 
   get url() {
-    if (!(#status in this)) throw illegalInvocation();
-    const last = this.#urls.at(-1);
-    if (last === undefined) return \"\";
-    const url = new URL(last);
-    url.hash = \"\";
-    return url.href;
+    const url = responseState(this).urls.at(-1);
+    return url === undefined ? \"\" : withoutHash(url);
   }
 
   get redirected() {
-    if (!(#status in this)) throw illegalInvocation();
-    return this.#urls.length > 1;
+    return responseState(this).urls.length > 1;
   }
 
   get status() {
-    if (!(#status in this)) throw illegalInvocation();
-    return this.#status;
+    return responseState(this).status;
   }
 
   get ok() {
-    if (!(#status in this)) throw illegalInvocation();
-    return this.#status >= 200 && this.#status <= 299;
+    const { status } = responseState(this);
+    return status >= 200 && status <= 299;
   }
 
   get statusText() {
-    if (!(#status in this)) throw illegalInvocation();
-    return this.#statusText;
+    return responseState(this).statusText;
   }
 
   get headers() {
-    if (!(#status in this)) throw illegalInvocation();
+    responseState(this);
     return this.#headers;
   }
 
   get body() {
-    if (!(#status in this)) throw illegalInvocation();
-    return this.#body === null ? null : this.#body.stream;
+    return responseState(this).body?.stream ?? null;
   }
 
   get bodyUsed() {
-    if (!(#status in this)) throw illegalInvocation();
-    return this.#body !== null && isDisturbed(this.#body.stream);
+    const { body } = responseState(this);
+    return body !== null && nodeStream.isDisturbed(body.stream);
   }
 
   clone() {
-    if (!(#status in this)) throw illegalInvocation();
-    if (unusable(this.#body)) {
+    const state = responseState(this);
+    if (unusable(state.body)) {
       throw new TypeError(\"Response.clone: Body has already been consumed.\");
     }
-    const response = new Response(kMake);
-    response.#type = this.#type;
-    response.#status = this.#status;
-    response.#statusText = this.#statusText;
-    response.#headers = Headers.made(Headers.list(this.#headers), \"immutable\");
-    Headers.guard(response.#headers, this.#type === \"default\" ? \"response\" : \"immutable\");
-    response.#urls = [...this.#urls];
-    response.#body = clonedBody(this.#body);
-    return response;
-  }
-
-  arrayBuffer() {
-    if (!(#status in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.arrayBuffer(this.#body);
-  }
-
-  blob() {
-    if (!(#status in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.blob(this.#body, this.#headers.get(\"content-type\"));
-  }
-
-  bytes() {
-    if (!(#status in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.bytes(this.#body);
-  }
-
-  formData() {
-    if (!(#status in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.formData(this.#body, this.#headers.get(\"content-type\"));
-  }
-
-  json() {
-    if (!(#status in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.json(this.#body);
-  }
-
-  text() {
-    if (!(#status in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.text(this.#body);
-  }
-
-  textStream() {
-    if (!(#status in this)) throw illegalInvocation();
-    return textStream(this.#body);
+    const copy = { ...state, headers: state.headers.copy(), body: clonedBody(state.body) };
+    return responseOver(copy, guardOf(this.#headers));
   }
 
   [kInspect](depth, options, inspect) {
     if (options.depth === null) options = { ...options, depth: 2 };
-    const shown = {
+    const fields = {
       status: this.status,
       statusText: this.statusText,
       headers: this.headers,
@@ -72353,14 +72749,50 @@ class Response {
       type: this.type,
       url: this.url,
     };
-    return `Response ${inspect(shown, { ...options, depth: options.depth ?? depth })}`;
+    return `Response ${inspect(fields, { ...options, depth: options.depth ?? depth })}`;
+  }
+
+  static {
+    responseState = (response) => {
+      if (!isObject(response) || !(#state in response)) throw illegalInvocation();
+      return response.#state;
+    };
+    responseOver = (state, guard) => {
+      const response = new Response(kMake);
+      response.#state = state;
+      response.#headers = headersOver(state.headers, guard);
+      return response;
+    };
   }
 }
 
-Object.defineProperty(Response.prototype, Symbol.toStringTag, {
-  value: \"Response\",
-  configurable: true,
+const newResponse = (state) => ({
+  type: \"default\",
+  status: 200,
+  statusText: \"\",
+  headers: new HeaderList(),
+  urls: [],
+  body: null,
+  ...state,
 });
+
+function parsedUrl(url) {
+  try {
+    return new URL(url, globalThis[kGlobalOrigin]);
+  } catch (cause) {
+    throw new TypeError(`Failed to parse URL from ${url}`, { cause });
+  }
+}
+
+function withoutHash(url) {
+  const { href, hash } = url;
+  // a lone \"#\" at the end isn't in `hash`
+  if (hash === \"\") return href.replace(/#$/, \"\");
+  return href.slice(0, -hash.length);
+}
+
+Object.assign(Response.prototype, bodyMethods(responseState));
+tagged(Response.prototype, \"Response\");
 enumerable(Response.prototype, [
   \"type\",
   \"url\",
@@ -72372,13 +72804,6 @@ enumerable(Response.prototype, [
   \"body\",
   \"bodyUsed\",
   \"clone\",
-  \"blob\",
-  \"arrayBuffer\",
-  \"text\",
-  \"json\",
-  \"formData\",
-  \"bytes\",
-  \"textStream\",
 ]);
 enumerable(Response, [\"error\", \"json\", \"redirect\"]);
 
@@ -72386,353 +72811,246 @@ enumerable(Response, [\"error\", \"json\", \"redirect\"]);
 
 const NORMALIZED_METHODS = [\"DELETE\", \"GET\", \"HEAD\", \"OPTIONS\", \"POST\", \"PUT\"];
 const FORBIDDEN_METHODS = [\"CONNECT\", \"TRACE\", \"TRACK\"];
+let warnedOfPatch = false;
 
-function oneOf(value, allowed) {
-  value = `${value}`;
-  if (!allowed.includes(value)) {
-    throw new TypeError(
-      `undefined: ${value} is not an accepted type. Expected one of ${allowed.join(\", \")}.`,
+function checkedMethod(method) {
+  if (!TOKEN.test(method)) {
+    throw new TypeError(`'${method}' is not a valid HTTP method.`);
+  }
+  const upper = method.toUpperCase();
+  if (FORBIDDEN_METHODS.includes(upper)) {
+    throw new TypeError(`'${method}' HTTP method is unsupported.`);
+  }
+  if (method === \"patch\" && !warnedOfPatch) {
+    warnedOfPatch = true;
+    internal.process().emitWarning(
+      \"Using `patch` is highly likely to result in a `405 Method Not Allowed`. `PATCH` is much more likely to succeed.\",
+      { code: \"UNDICI-FETCH-patch\" },
     );
   }
-  return value;
+  return NORMALIZED_METHODS.includes(upper) ? upper : method;
 }
 
+// \"no-referrer\", \"client\" for the page that fetches, or a url
+function checkedReferrer(referrer) {
+  if (referrer === \"\") return \"no-referrer\";
+  const page = globalThis[kGlobalOrigin];
+  let url;
+  try {
+    url = new URL(referrer, page);
+  } catch (cause) {
+    throw new TypeError(`Referrer \"${referrer}\" is not a valid URL.`, { cause });
+  }
+  const client = url.protocol === \"about:\" && url.hostname === \"client\";
+  return client || (page && !sameOrigin(url, page)) ? \"client\" : url;
+}
+
+let isRequest;
+let requestState;
+let stopFollowing;
+
 class Request {
-  #url;
-  #method = \"GET\";
+  #state;
   #headers;
-  #body = null;
   #signal;
-  #mode = \"cors\";
-  #credentials = \"same-origin\";
-  #cache = \"default\";
-  #redirect = \"follow\";
-  #referrer = \"about:client\";
-  #referrerPolicy = \"\";
-  #integrity = \"\";
-  #keepalive = false;
+  // the signal that ours aborts with, and how to stop that
+  #source = null;
+  #stop;
 
   constructor(input, init = undefined) {
+    markTransferMode(this, false, false);
     if (input === kMake) return;
     argumentsRequired(\"Request constructor\", 1, arguments.length);
-    if (init !== undefined && init !== null && typeof init !== \"object\" && typeof init !== \"function\") {
-      throw new TypeError(
-        `undefined: Expected ${String(init)} to be one of: Null, Undefined, Object.`,
-      );
-    }
-    init ??= {};
+    const from = isRequest(input) ? input.#state : null;
+    if (from === null) input = scalarString(input);
+    init = dictionary(requestInit, init);
 
-    let signal = null;
-    let inputBody = null;
-    let headers = [];
-    if (input instanceof Request) {
-      this.#url = input.#url;
-      this.#method = input.#method;
-      headers = Headers.list(input.#headers).map((entry) => [...entry]);
-      inputBody = input.#body;
-      signal = input.#signal;
-      this.#mode = input.#mode;
-      this.#credentials = input.#credentials;
-      this.#cache = input.#cache;
-      this.#redirect = input.#redirect;
-      this.#referrer = input.#referrer;
-      this.#referrerPolicy = input.#referrerPolicy;
-      this.#integrity = input.#integrity;
-      this.#keepalive = input.#keepalive;
-    } else {
-      let parsed;
-      try {
-        parsed = parse(input);
-      } catch (cause) {
-        throw new TypeError(`Failed to parse URL from ${input}`, { cause });
-      }
-      if (parsed.username !== \"\" || parsed.password !== \"\") {
-        throw new TypeError(
-          `Request cannot be constructed from a URL that includes credentials: ${input}`,
-        );
-      }
-      this.#url = parsed.href;
-    }
-
+    const state =
+      from === null
+        ? newRequest(input)
+        : { ...from, urls: [...from.urls], headers: from.headers.copy() };
     if (init.window !== undefined && init.window !== null) {
       throw new TypeError(\"'window' option 'client' must be null\");
     }
-    if (init.referrer !== undefined) {
-      const referrer = `${init.referrer}`;
-      if (referrer === \"\") {
-        this.#referrer = \"no-referrer\";
-      } else {
-        try {
-          this.#referrer = new URL(referrer).href;
-        } catch (cause) {
-          throw new TypeError(`Referrer \"${referrer}\" is not a valid URL.`, {
-            cause,
-          });
-        }
-      }
+    if (Object.keys(init).length > 0) {
+      state.referrer = \"client\";
+      state.referrerPolicy = \"\";
+      state.urls = [state.urls.at(-1)];
     }
-    if (init.referrerPolicy !== undefined) {
-      this.#referrerPolicy = oneOf(init.referrerPolicy, [
-        \"\",
-        \"no-referrer\",
-        \"no-referrer-when-downgrade\",
-        \"same-origin\",
-        \"origin\",
-        \"strict-origin\",
-        \"origin-when-cross-origin\",
-        \"strict-origin-when-cross-origin\",
-        \"unsafe-url\",
-      ]);
+    if (init.referrer !== undefined) state.referrer = checkedReferrer(init.referrer);
+    if (init.mode === \"navigate\") {
+      throw new TypeError(\"Request constructor: invalid request mode navigate.\");
     }
-    if (init.mode !== undefined) {
-      const mode = oneOf(init.mode, [\"navigate\", \"same-origin\", \"no-cors\", \"cors\"]);
-      if (mode === \"navigate\") {
-        throw new TypeError(
-          \"Request constructor: invalid request mode navigate.\",
-        );
-      }
-      this.#mode = mode;
+    for (const key of [\"referrerPolicy\", \"mode\", \"credentials\", \"cache\"]) {
+      if (init[key] !== undefined) state[key] = init[key];
     }
-    if (init.credentials !== undefined) {
-      this.#credentials = oneOf(init.credentials, [\"omit\", \"same-origin\", \"include\"]);
+    if (state.cache === \"only-if-cached\" && state.mode !== \"same-origin\") {
+      throw new TypeError(\"'only-if-cached' can be set only with 'same-origin' mode\");
     }
-    if (init.cache !== undefined) {
-      this.#cache = oneOf(init.cache, [
-        \"default\",
-        \"no-store\",
-        \"reload\",
-        \"no-cache\",
-        \"force-cache\",
-        \"only-if-cached\",
-      ]);
+    for (const key of [\"redirect\", \"integrity\", \"keepalive\"]) {
+      if (init[key] !== undefined) state[key] = init[key];
     }
-    if (init.redirect !== undefined) {
-      this.#redirect = oneOf(init.redirect, [\"follow\", \"manual\", \"error\"]);
-    }
-    if (init.integrity != null) this.#integrity = `${init.integrity}`;
-    if (init.keepalive !== undefined) this.#keepalive = Boolean(init.keepalive);
-    if (init.method !== undefined) {
-      const method = byteString(init.method);
-      if (!TOKEN.test(method)) {
-        throw new TypeError(`'${method}' is not a valid HTTP method.`);
-      }
-      const upper = method.toUpperCase();
-      if (FORBIDDEN_METHODS.includes(upper)) {
-        throw new TypeError(`'${method}' HTTP method is unsupported.`);
-      }
-      this.#method = NORMALIZED_METHODS.includes(upper) ? upper : method;
-    }
-    if (init.signal !== undefined) signal = init.signal;
-    if (
-      signal != null &&
-      (typeof signal !== \"object\" ||
-        typeof signal.aborted !== \"boolean\" ||
-        typeof signal.addEventListener !== \"function\")
-    ) {
-      throw new TypeError(
-        `RequestInit: Expected signal (\"${String(signal)}\") to be an instance of AbortSignal.`,
-      );
-    }
+    if (init.method !== undefined) state.method = checkedMethod(init.method);
 
-    // the request gets its own signal, which follows the one given
-    const controller = new AbortController();
-    this.#signal = controller.signal;
-    if (signal != null) {
-      if (signal.aborted) {
-        controller.abort(signal.reason);
-      } else {
-        signal.addEventListener(\"abort\", () => controller.abort(signal.reason), {
-          once: true,
-        });
-      }
+    this.#state = state;
+    this.#follow(init.signal === undefined && from !== null ? input.#signal : init.signal ?? null);
+    if (init.mode === \"no-cors\" && ![\"GET\", \"HEAD\", \"POST\"].includes(state.method)) {
+      throw new TypeError(`'${state.method} is unsupported in no-cors mode.`);
     }
-
-    this.#headers = Headers.made(headers, \"request\");
-    if (init.headers !== undefined && init.headers !== null) {
-      this.#headers = Headers.made([], \"request\");
-      Headers.fill(this.#headers, init.headers);
+    if (init.headers !== undefined) {
+      state.headers = new HeaderList();
+      fill(state.headers, init.headers);
     }
+    this.#headers = headersOver(state.headers, \"request\");
+    this.#takeBody(init, from?.body ?? null);
+  }
 
-    const givesBody = init.body !== undefined && init.body !== null;
-    if (
-      (givesBody || inputBody !== null) &&
-      (this.#method === \"GET\" || this.#method === \"HEAD\")
-    ) {
+  #takeBody(init, old) {
+    const state = this.#state;
+    const given = init.body ?? null;
+    if ((given ?? old) !== null && (state.method === \"GET\" || state.method === \"HEAD\")) {
       throw new TypeError(\"Request with GET/HEAD method cannot have body.\");
     }
-    if (givesBody) {
-      const extracted = extractBody(init.body);
-      if (extracted.source === null && init.duplex == null) {
-        throw new TypeError(
-          \"RequestInit: duplex option is required when sending a body.\",
-        );
+    state.body = old;
+    if (given !== null) {
+      const [body, type] = extractBody(given, state.keepalive);
+      state.body = body;
+      if (type !== null) state.headers.add(\"content-type\", type);
+      if (body.source === null && init.duplex === undefined) {
+        throw new TypeError(\"RequestInit: duplex option is required when sending a body.\");
       }
-      this.#body = extracted;
-      if (extracted.type !== null && !this.#headers.has(\"content-type\")) {
-        this.#headers.append(\"content-type\", extracted.type);
-      }
-    } else if (inputBody !== null) {
-      if (unusable(inputBody)) {
+    }
+    if (state.body?.source === null && ![\"same-origin\", \"cors\"].includes(state.mode)) {
+      throw new TypeError(
+        'If request is made from ReadableStream, mode should be \"same-origin\" or \"cors\"',
+      );
+    }
+    if (given === null && old !== null) {
+      if (unusable(old)) {
         throw new TypeError(
           \"Cannot construct a Request with a Request object that has already been used.\",
         );
       }
       // the body moves to this request and leaves the old one used
-      const passed = inputBody.stream.pipeThrough(new TransformStream());
-      this.#body = { stream: passed, source: inputBody.source, type: inputBody.type };
+      const stream = old.stream.pipeThrough(new TransformStream());
+      state.body = { stream, source: old.source };
     }
   }
 
+  // gives us a signal of our own, which aborts with `source`
+  #follow(source) {
+    const controller = new AbortController();
+    this.#signal = controller.signal;
+    this.#source = source;
+    if (source === null) return;
+    const abort = () => controller.abort(source.reason);
+    if (source.aborted) {
+      abort();
+      return;
+    }
+    source.addEventListener(\"abort\", abort, { __proto__: null, once: true });
+    this.#stop = () => source.removeEventListener(\"abort\", abort);
+  }
+
   get method() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#method;
+    return requestState(this).method;
   }
 
   get url() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#url;
+    return requestState(this).urls.at(-1).href;
   }
 
   get headers() {
-    if (!(#url in this)) throw illegalInvocation();
+    requestState(this);
     return this.#headers;
   }
 
   get destination() {
-    if (!(#url in this)) throw illegalInvocation();
+    requestState(this);
     return \"\";
   }
 
   get referrer() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#referrer === \"no-referrer\" ? \"\" : this.#referrer;
+    const { referrer } = requestState(this);
+    if (referrer === \"no-referrer\") return \"\";
+    return referrer === \"client\" ? \"about:client\" : referrer.href;
   }
 
   get referrerPolicy() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#referrerPolicy;
+    return requestState(this).referrerPolicy;
   }
 
   get mode() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#mode;
+    return requestState(this).mode;
   }
 
   get credentials() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#credentials;
+    return requestState(this).credentials;
   }
 
   get cache() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#cache;
+    return requestState(this).cache;
   }
 
   get redirect() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#redirect;
+    return requestState(this).redirect;
   }
 
   get integrity() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#integrity;
+    return requestState(this).integrity;
   }
 
   get keepalive() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#keepalive;
+    return requestState(this).keepalive;
   }
 
   get isReloadNavigation() {
-    if (!(#url in this)) throw illegalInvocation();
+    requestState(this);
     return false;
   }
 
   get isHistoryNavigation() {
-    if (!(#url in this)) throw illegalInvocation();
+    requestState(this);
     return false;
   }
 
   get signal() {
-    if (!(#url in this)) throw illegalInvocation();
+    requestState(this);
     return this.#signal;
   }
 
   get body() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#body === null ? null : this.#body.stream;
+    return requestState(this).body?.stream ?? null;
   }
 
   get bodyUsed() {
-    if (!(#url in this)) throw illegalInvocation();
-    return this.#body !== null && isDisturbed(this.#body.stream);
+    const { body } = requestState(this);
+    return body !== null && nodeStream.isDisturbed(body.stream);
   }
 
   get duplex() {
-    if (!(#url in this)) throw illegalInvocation();
+    requestState(this);
     return \"half\";
   }
 
   clone() {
-    if (!(#url in this)) throw illegalInvocation();
-    if (unusable(this.#body)) {
-      throw new TypeError(\"unusable\");
-    }
-    const request = new Request(this.#url, {
-      method: this.#method,
-      signal: this.#signal,
-    });
-    request.#headers = Headers.made(Headers.list(this.#headers), \"request\");
-    request.#mode = this.#mode;
-    request.#credentials = this.#credentials;
-    request.#cache = this.#cache;
-    request.#redirect = this.#redirect;
-    request.#referrer = this.#referrer;
-    request.#referrerPolicy = this.#referrerPolicy;
-    request.#integrity = this.#integrity;
-    request.#keepalive = this.#keepalive;
-    request.#body = clonedBody(this.#body);
+    const state = requestState(this);
+    if (unusable(state.body)) throw new TypeError(\"unusable\");
+    const request = new Request(kMake);
+    request.#state = {
+      ...state,
+      headers: state.headers.copy(),
+      body: clonedBody(state.body),
+    };
+    request.#headers = headersOver(request.#state.headers, guardOf(this.#headers));
+    // both follow the same signal, so they abort in the order they were made
+    request.#follow(this.#source);
     return request;
-  }
-
-  arrayBuffer() {
-    if (!(#url in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.arrayBuffer(this.#body);
-  }
-
-  blob() {
-    if (!(#url in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.blob(this.#body, this.#headers.get(\"content-type\"));
-  }
-
-  bytes() {
-    if (!(#url in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.bytes(this.#body);
-  }
-
-  formData() {
-    if (!(#url in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.formData(this.#body, this.#headers.get(\"content-type\"));
-  }
-
-  json() {
-    if (!(#url in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.json(this.#body);
-  }
-
-  text() {
-    if (!(#url in this)) return Promise.reject(illegalInvocation());
-    return bodyMethods.text(this.#body);
-  }
-
-  textStream() {
-    if (!(#url in this)) throw illegalInvocation();
-    return textStream(this.#body);
   }
 
   [kInspect](depth, options, inspect) {
     if (options.depth === null) options = { ...options, depth: 2 };
-    const shown = {
+    const fields = {
       method: this.method,
       url: this.url,
       headers: this.headers,
@@ -72749,19 +73067,45 @@ class Request {
       isHistoryNavigation: this.isHistoryNavigation,
       signal: this.signal,
     };
-    return `Request ${inspect(shown, { ...options, depth: options.depth ?? depth })}`;
+    return `Request ${inspect(fields, { ...options, depth: options.depth ?? depth })}`;
   }
 
-  // for fetch
-  static sent(request) {
-    return { body: request.#body, headers: Headers.list(request.#headers) };
+  static {
+    isRequest = (value) => isObject(value) && #state in value;
+    requestState = (request) => {
+      if (!isRequest(request)) throw illegalInvocation();
+      return request.#state;
+    };
+    stopFollowing = (request) => request.#stop?.();
   }
 }
 
-Object.defineProperty(Request.prototype, Symbol.toStringTag, {
-  value: \"Request\",
-  configurable: true,
-});
+function newRequest(input) {
+  const url = parsedUrl(input);
+  if (url.username !== \"\" || url.password !== \"\") {
+    throw new TypeError(
+      `Request cannot be constructed from a URL that includes credentials: ${input}`,
+    );
+  }
+  return {
+    method: \"GET\",
+    // every url so far, as a redirect adds one
+    urls: [url],
+    headers: new HeaderList(),
+    body: null,
+    referrer: \"client\",
+    referrerPolicy: \"\",
+    mode: \"cors\",
+    credentials: \"same-origin\",
+    cache: \"default\",
+    redirect: \"follow\",
+    integrity: \"\",
+    keepalive: false,
+  };
+}
+
+Object.assign(Request.prototype, bodyMethods(requestState));
+tagged(Request.prototype, \"Request\");
 enumerable(Request.prototype, [
   \"method\",
   \"url\",
@@ -72782,23 +73126,11 @@ enumerable(Request.prototype, [
   \"bodyUsed\",
   \"duplex\",
   \"clone\",
-  \"blob\",
-  \"arrayBuffer\",
-  \"text\",
-  \"json\",
-  \"formData\",
-  \"bytes\",
-  \"textStream\",
 ]);
 // node has this name on the prototype, set to undefined
-Object.defineProperty(Request.prototype, \"attribute\", {
-  value: undefined,
-  writable: false,
-  enumerable: true,
-  configurable: false,
-});
+Object.defineProperty(Request.prototype, \"attribute\", { enumerable: true });
 
-// ---- fetch
+// ---- where a request goes and what it says about itself
 
 // ports a fetch may not go to, from the fetch standard
 const BAD_PORTS = new Set([
@@ -72810,247 +73142,1488 @@ const BAD_PORTS = new Set([
   6668, 6669, 6679, 6697, 10080,
 ]);
 
-function failed(message, properties) {
-  const cause = Object.assign(new Error(message), properties);
-  return new TypeError(\"fetch failed\", { cause });
+const isHttp = ({ protocol }) => protocol === \"http:\" || protocol === \"https:\";
+
+const sameOrigin = (a, b) =>
+  a.protocol === b.protocol && a.hostname === b.hostname && a.port === b.port;
+
+// whether nobody between us and the url can listen in
+function isTrustworthy({ protocol, hostname }) {
+  return (
+    [\"https:\", \"wss:\", \"file:\", \"data:\", \"blob:\"].includes(protocol) ||
+    /^(127\\.\\d+\\.\\d+\\.\\d+|\\[::1\\]|(.*\\.)?localhost\\.?)$/.test(hostname)
+  );
 }
 
-// answers a `data:` url here without asking the embedder
-function dataResponse(url) {
-  const text = url.href.slice(5);
-  const comma = text.indexOf(\",\");
-  if (comma === -1) throw failed(\"malformed data: URI\");
-  let type = text.slice(0, comma).trim();
-  let body = decodeURIComponent(text.slice(comma + 1).replace(/#.*$/, \"\"));
-  let bytes;
-  if (/;\\s*base64$/i.test(type)) {
-    type = type.replace(/;\\s*base64$/i, \"\");
-    const { Buffer } = require(\"node:buffer\");
-    bytes = new Uint8Array(Buffer.from(body, \"base64\"));
-  } else {
-    bytes = Uint8Array.from(body, (c) => c.charCodeAt(0) & 0xff);
+// what a response may be used for, going by where the request has got to.
+// Without a page, the first url stands for the origin that fetches
+function taintingOf(request, url) {
+  if (!isHttp(url)) return \"basic\";
+  const home = globalThis[kGlobalOrigin] ?? request.urls[0];
+  if (request.tainting === \"basic\" && sameOrigin(url, home)) return \"basic\";
+  if (request.mode === \"same-origin\") {
+    throw new Error('request mode cannot be \"same-origin\"');
   }
-  if (type === \"\" || type.startsWith(\";\")) type = `text/plain${type || \";charset=US-ASCII\"}`;
-  return Response.from(200, \"OK\", [[\"content-type\", type]], streamOf(bytes), [url.href]);
+  if (request.mode !== \"no-cors\") return \"cors\";
+  if (request.redirect === \"follow\") return \"opaque\";
+  throw new Error('redirect mode cannot be \"follow\" for \"no-cors\" request');
 }
 
-// tells the embedder we won't read any more of a body, without waiting for it
-function drop(handle) {
-  native.dropBody(handle).then(undefined, () => {});
+// the referrer to send to `url`, as much of it as the policy lets out
+function referrerFor(request, url) {
+  const page = globalThis[kGlobalOrigin];
+  const source = request.referrer === \"client\" ? page : request.referrer;
+  if (source === undefined || source === \"no-referrer\") return \"no-referrer\";
+  let full = new URL(source);
+  if (!isHttp(full)) return \"no-referrer\";
+  full.username = \"\";
+  full.password = \"\";
+  full.hash = \"\";
+  const origin = new URL(\"/\", full);
+  if (full.href.length > 4096) full = origin;
+  const same = sameOrigin(full, url);
+  const downgrade = isTrustworthy(full) && !isTrustworthy(url);
+  switch (request.referrerPolicy) {
+    case \"no-referrer\":
+      return \"no-referrer\";
+    case \"unsafe-url\":
+      return full;
+    case \"origin\":
+      return origin;
+    case \"strict-origin\":
+      return downgrade ? \"no-referrer\" : origin;
+    case \"no-referrer-when-downgrade\":
+      return downgrade ? \"no-referrer\" : full;
+    case \"same-origin\":
+      return same ? full : \"no-referrer\";
+    case \"origin-when-cross-origin\":
+      return same ? full : origin;
+    default:
+      if (same) return full;
+      return downgrade ? \"no-referrer\" : origin;
+  }
+}
+
+// adds the origin of the page that fetches, if there is one
+function addOrigin(headers, request, url) {
+  const page = globalThis[kGlobalOrigin];
+  if (page === undefined) return;
+  let { origin } = page;
+  if (request.tainting !== \"cors\") {
+    if (request.method === \"GET\" || request.method === \"HEAD\") return;
+    const downgrade = page.protocol === \"https:\" && url.protocol !== \"https:\";
+    const hidden = {
+      \"no-referrer\": true,
+      \"no-referrer-when-downgrade\": downgrade,
+      \"strict-origin\": downgrade,
+      \"strict-origin-when-cross-origin\": downgrade,
+      \"same-origin\": !sameOrigin(page, url),
+    };
+    if (hidden[request.referrerPolicy]) origin = \"null\";
+  }
+  headers.append(\"origin\", origin);
+}
+
+// the headers that go out, which are the caller's and our own
+function sentHeaders(request, url, body) {
+  const headers = request.headers.copy();
+  if (request.referrer !== \"no-referrer\") headers.append(\"referer\", request.referrer.href);
+  addOrigin(headers, request, url);
+  if (isTrustworthy(url)) headers.set(\"sec-fetch-mode\", request.mode);
+  headers.add(\"user-agent\", \"node\");
+  const conditional = [
+    \"if-modified-since\",
+    \"if-none-match\",
+    \"if-unmodified-since\",
+    \"if-match\",
+    \"if-range\",
+  ].some((name) => headers.has(name));
+  const cache = request.cache === \"default\" && conditional ? \"no-store\" : request.cache;
+  if (cache === \"no-cache\") headers.add(\"cache-control\", \"max-age=0\");
+  if (cache === \"no-store\" || cache === \"reload\") {
+    headers.add(\"pragma\", \"no-cache\");
+    headers.add(\"cache-control\", \"no-cache\");
+  }
+  if (headers.has(\"range\")) headers.append(\"accept-encoding\", \"identity\");
+  const packings = url.protocol === \"https:\" ? \"br, gzip, deflate, zstd\" : \"gzip, deflate\";
+  headers.add(\"accept-encoding\", packings);
+  return connectionHeaders(headers, body);
+}
+
+const refusal = (name, code, message) =>
+  Object.assign(new Error(message), { name, code });
+
+// takes out the headers that are the connection's own, once it's clear that
+// the caller's don't get in its way
+function connectionHeaders(headers, body) {
+  const invalid = (name) =>
+    refusal(\"InvalidArgumentError\", \"UND_ERR_INVALID_ARG\", `invalid ${name} header`);
+  for (const name of [\"transfer-encoding\", \"keep-alive\", \"upgrade\"]) {
+    if (headers.has(name)) throw invalid(name);
+  }
+  if (headers.has(\"expect\")) {
+    throw refusal(\"NotSupportedError\", \"UND_ERR_NOT_SUPPORTED\", \"expect header not supported\");
+  }
+  const connection = headers.get(\"connection\");
+  if (connection !== null && !connection.split(\",\").every((part) => TOKEN.test(part.trim()))) {
+    throw invalid(\"connection\");
+  }
+  const length = headers.get(\"content-length\");
+  if (length !== null && !/^\\d+$/.test(length)) throw invalid(\"content-length\");
+  if (length !== null && body.byteLength > 0 && Number(length) !== body.byteLength) {
+    throw refusal(
+      \"RequestContentLengthMismatchError\",
+      \"UND_ERR_REQ_CONTENT_LENGTH_MISMATCH\",
+      \"Request body length does not match content-length header\",
+    );
+  }
+  for (const name of [\"host\", \"connection\", \"content-length\"]) headers.delete(name);
+  return headers.pairs();
+}
+
+// ---- the network
+
+let requests = 0;
+
+// a request the embedder has, whose id is undefined once there's nothing more to
+// ask of it. This tells the embedder that there won't be, without waiting for it
+function drop(request) {
+  if (request.id !== undefined) native.dropBody(request.id).catch(() => {});
+  request.id = undefined;
 }
 
 // a program may let go of a response without reading it
-const forgotten = new FinalizationRegistry((body) => {
-  if (!body.finished) drop(body.handle);
-});
+const forgotten = new FinalizationRegistry(drop);
 
-// pulls a response's body from the embedder one piece at a time
-function networkBody(handle, signal) {
-  const body = { handle, finished: false };
-  let cancel;
-  const stream = new ReadableStream({
-    start(controller) {
-      cancel = () => {
-        if (body.finished) return;
-        body.finished = true;
-        drop(handle);
-        try {
-          controller.error(signal.reason);
-        } catch {
-          // already closed or errored
-        }
-      };
-      signal.addEventListener(\"abort\", cancel, { once: true });
-    },
-    // an empty piece isn't the end. Enqueuing nothing would leave a reader
-    // waiting for a pull that never comes, so we ask again
-    async pull(controller) {
-      for (;;) {
+const networkError = (thrown) =>
+  typeof thrown === \"string\" ? Object.assign(new Error(thrown), { code: thrown }) : thrown;
+
+// what a call of fetch has going on, for an abort to end wherever it has got to
+class Transfer {
+  // what we're in the middle of
+  #request = { id: undefined };
+  #controller;
+  // reads the body we're about to send
+  #upload;
+  #over;
+  #aborted = false;
+
+  // `over` is called when there is nothing left to abort
+  constructor(over) {
+    this.#over = over;
+  }
+
+  async ask(method, url, headers, body) {
+    // what was going on when the abort came may still get here
+    if (this.#aborted) throw new Error(\"aborted\");
+    this.#request.id = ++requests;
+    try {
+      return await native.fetchLater(this.#request.id, method, url, body, ...headers.flat());
+    } catch (thrown) {
+      this.#request.id = undefined;
+      throw networkError(thrown);
+    }
+  }
+
+  // the next piece of the body, or undefined after the last
+  async #read() {
+    for (;;) {
+      let piece;
+      try {
+        piece = await native.readBodyLater(this.#request.id);
+      } catch (thrown) {
+        this.#request.id = undefined;
+        throw networkError(thrown);
+      }
+      if (piece === undefined) this.#request.id = undefined;
+      // an empty piece isn't the end
+      if (piece?.byteLength !== 0) return piece && new Uint8Array(piece);
+    }
+  }
+
+  drop() {
+    drop(this.#request);
+  }
+
+  abort(reason) {
+    this.#aborted = true;
+    this.drop();
+    this.#controller?.error(reason);
+    this.#upload?.cancel(reason).catch(() => {});
+  }
+
+  // all the bytes of a body to send
+  async collect({ stream, source }) {
+    if (source !== null) return source instanceof Blob ? bytesOf(source) : source;
+    this.#upload = stream.getReader();
+    const bytes = await readAll(this.#upload);
+    this.#upload = undefined;
+    return bytes;
+  }
+
+  // the response's body, unpacked by `decoders`. It's read one piece ahead of
+  // the script, which so hears of an error even if it reads no further
+  stream(decoders) {
+    const next = decoders.length === 0 ? () => this.#read() : this.#unpacked(decoders);
+    const source = {
+      __proto__: null,
+      type: \"bytes\",
+      start: (controller) => {
+        this.#controller = controller;
+      },
+      pull: async (controller) => {
         let piece;
         try {
-          piece = await native.readBodyLater(handle);
-        } catch (thrown) {
-          if (body.finished) return;
-          body.finished = true;
-          signal.removeEventListener(\"abort\", cancel);
-          controller.error(
-            typeof thrown === \"string\"
-              ? new TypeError(\"terminated\", {
-                  cause: Object.assign(new Error(thrown), { code: thrown }),
-                })
-              : thrown,
-          );
+          piece = await next();
+        } catch (cause) {
+          this.#end();
+          controller.error(new TypeError(\"terminated\", { cause }));
           return;
         }
-        if (body.finished) return;
-        if (piece === undefined) {
-          body.finished = true;
-          signal.removeEventListener(\"abort\", cancel);
-          controller.close();
-          return;
-        }
-        if (piece.byteLength > 0) {
+        if (piece !== undefined) {
           controller.enqueue(new Uint8Array(piece));
           return;
         }
+        this.#end();
+        controller.close();
+        controller.byobRequest?.respond(0);
+      },
+      cancel: () => this.#end(),
+    };
+    const stream = new ReadableStream(source, { __proto__: null, highWaterMark: 1 });
+    forgotten.register(stream, this.#request);
+    return stream;
+  }
+
+  #end() {
+    this.drop();
+    this.#controller = undefined;
+    this.#over();
+  }
+
+  #unpacked(decoders) {
+    const packed = new nodeStream.Readable({
+      read: () => {
+        this.#read().then(
+          (piece) => packed.push(piece ?? null),
+          (error) => packed.destroy(error),
+        );
+      },
+    });
+    // whoever reads the last stream gets the error too
+    const pieces = nodeStream.pipeline(packed, ...decoders, () => {})[Symbol.asyncIterator]();
+    return async () => (await pieces.next()).value;
+  }
+}
+
+// the streams that undo a response's content-encoding, or none if there is one
+// we don't know
+function decodersFor(headers) {
+  const codings = headers.get(\"content-encoding\")?.toLowerCase().split(\",\") ?? [];
+  if (codings.length > 5) {
+    throw new Error(
+      `too many content-encodings in response: ${codings.length}, maximum allowed is 5`,
+    );
+  }
+  if (codings.length === 0) return [];
+  const zlib = require(\"node:zlib\");
+  const { constants } = zlib;
+  // a bigger piece than zlib's own, as each costs the same to hand on
+  const chunkSize = 65536;
+  // takes a body that stops before its end for whole, as browsers do
+  const lenient = {
+    chunkSize,
+    flush: constants.Z_SYNC_FLUSH,
+    finishFlush: constants.Z_SYNC_FLUSH,
+  };
+  const makers = {
+    __proto__: null,
+    gzip: () => zlib.createGunzip(lenient),
+    \"x-gzip\": () => zlib.createGunzip(lenient),
+    deflate: () => inflater(zlib, lenient),
+    br: () => zlib.createBrotliDecompress({ chunkSize }),
+    zstd: () => zlib.createZstdDecompress({ chunkSize }),
+  };
+  const known = codings.reverse().map((coding) => makers[coding.trim()]);
+  return known.includes(undefined) ? [] : known.map((make) => make());
+}
+
+// some servers send deflate without the header it should have. The first byte
+// tells
+function inflater(zlib, options) {
+  let inner;
+  return new nodeStream.Transform({
+    transform(chunk, encoding, callback) {
+      if (inner === undefined) {
+        const make = (chunk[0] & 0x0f) === 8 ? zlib.createInflate : zlib.createInflateRaw;
+        inner = make(options);
+        inner.on(\"data\", (piece) => this.push(piece));
+        inner.on(\"error\", (error) => this.destroy(error));
       }
+      inner.write(chunk, encoding, callback);
     },
-    cancel() {
-      if (body.finished) return;
-      body.finished = true;
-      signal.removeEventListener(\"abort\", cancel);
-      drop(handle);
+    flush(callback) {
+      if (inner === undefined) {
+        callback();
+        return;
+      }
+      inner.on(\"end\", () => callback());
+      inner.end();
     },
-    type: \"bytes\",
   });
-  forgotten.register(stream, body);
-  return stream;
 }
 
-// decompresses a body as its content-encoding headers say
-function unpacked(stream, pairs) {
-  const packings = pairs
-    .filter((pair) => pair[0].toLowerCase() === \"content-encoding\")
-    .flatMap((pair) => pair[1].split(\",\"))
-    .map((name) => name.trim().toLowerCase())
-    .filter((name) => name !== \"\" && name !== \"identity\");
-  for (const packing of packings.reverse()) {
-    if (packing === \"gzip\" || packing === \"x-gzip\") {
-      stream = stream.pipeThrough(new DecompressionStream(\"gzip\"));
-    } else if (packing === \"deflate\") {
-      stream = stream.pipeThrough(new DecompressionStream(\"deflate\"));
-    } else {
-      // we don't know this encoding, so pass the bytes on as they are
-      return stream;
+// ---- fetch
+
+// the response to a url that we can answer ourselves
+function localResponse(request, url) {
+  switch (url.protocol) {
+    case \"data:\": {
+      const { dataURLProcessor } = internal.find(\"internal/data_url\");
+      const data = dataURLProcessor(url);
+      if (data === \"failure\") throw new Error(\"failed to fetch the data URL\");
+      const headers = new HeaderList();
+      headers.append(\"Content-Type\", `${data.mimeType}`);
+      return { status: 200, statusText: \"OK\", headers, body: bodyOver(data.body) };
     }
+    case \"blob:\":
+      return blobResponse(request, url);
+    case \"about:\":
+      throw new Error(\"about scheme is not supported\");
+    case \"file:\":
+      throw new Error(\"not implemented... yet...\");
+    default:
+      throw new Error(\"unknown scheme\");
   }
-  return stream;
 }
 
-const DEFAULT_HEADERS = [
-  [\"accept\", \"*/*\"],
-  [\"accept-language\", \"*\"],
-  [\"sec-fetch-mode\", \"cors\"],
-  [\"user-agent\", \"node\"],
-  [\"accept-encoding\", \"gzip, deflate\"],
-];
-
-async function fetched(request) {
-  const signal = request.signal;
-  const sent = Request.sent(request);
-  let url = new URL(request.url);
-  let method = request.method;
-  let headers = sent.headers.map((entry) => [...entry]);
-  let body = null;
-  if (sent.body !== null) {
-    body = sent.body.source ?? (await allBytes(sent.body));
+function blobResponse(request, url) {
+  if (url.search !== \"\") {
+    throw new Error(\"NetworkError when attempting to fetch resource.\");
   }
-  const urls = [url.href];
+  const blob = resolveObjectURL(url.href);
+  if (request.method !== \"GET\" || blob === undefined) throw new Error(\"invalid method\");
+  const headers = new HeaderList();
+  const range = request.headers.get(\"range\");
+  if (range === null) {
+    headers.append(\"content-length\", `${blob.size}`);
+    headers.append(\"content-type\", blob.type);
+    return { status: 200, statusText: \"OK\", headers, body: bodyOver(blob) };
+  }
+  const [start, end] = rangeWithin(range, blob.size);
+  const part = blob.slice(start, end + 1, blob.type);
+  headers.append(\"content-length\", `${part.size}`);
+  headers.append(\"content-type\", blob.type);
+  headers.append(\"content-range\", `bytes ${start}-${end}/${blob.size}`);
+  return { status: 206, statusText: \"Partial Content\", headers, body: bodyOver(part) };
+}
 
-  for (let redirects = 0; ; redirects++) {
-    if (url.protocol === \"about:\") throw failed(\"about scheme is not supported\");
-    if (url.protocol === \"data:\") return dataResponse(url);
-    if (url.protocol !== \"http:\" && url.protocol !== \"https:\") {
-      throw failed(\"unknown scheme\");
-    }
-    if (url.port !== \"\" && BAD_PORTS.has(Number(url.port))) throw failed(\"bad port\");
+// the first and the last byte that a range header asks for
+function rangeWithin(header, size) {
+  const [, first, last] = /^bytes[\\t ]*=[\\t ]*(\\d*)[\\t ]*-[\\t ]*(\\d*)$/.exec(header) ?? [];
+  if ((!first && !last) || (first && last && Number(first) > Number(last))) {
+    throw new Error(\"failed to fetch the data URL\");
+  }
+  // without a first byte it's how many to take from the end
+  if (!first) return [Math.max(size - Number(last), 0), size - 1];
+  if (Number(first) >= size) throw new Error(\"Range start is greater than the blob's size.\");
+  return [Number(first), last ? Math.min(Number(last), size - 1) : size - 1];
+}
 
-    const sending = headers.map((entry) => [...entry]);
-    for (const [name, value] of DEFAULT_HEADERS) {
-      if (!sending.some((entry) => entry[0] === name)) sending.push([name, value]);
+// asks the server, and once more if it says that the connection was the wrong
+// one for the url
+async function networkResponse(request, url, transfer) {
+  const body =
+    request.body === null ? new Uint8Array(0) : await transfer.collect(request.body);
+  const headers = sentHeaders(request, url, body);
+  const lone = url.search === \"\" && url.href.replace(/#.*/s, \"\").endsWith(\"?\");
+  const target = `${url.origin}${url.pathname}${lone ? \"?\" : url.search}`;
+  for (let tries = 1; ; tries++) {
+    const [status, statusText, received] = await transfer.ask(
+      request.method,
+      target,
+      headers,
+      body,
+    );
+    if (status === 407) throw new Error();
+    if (status === 421 && tries === 1 && request.body?.source !== null) {
+      transfer.drop();
+      continue;
     }
-    const target = new URL(url.href);
-    target.hash = \"\";
+    const list = new HeaderList();
+    for (let i = 0; i < received.length; i += 2) {
+      list.append(received[i].toLowerCase(), received[i + 1]);
+    }
+    return { status, statusText, headers: list, body: null };
+  }
+}
 
-    let head;
-    try {
-      head = await native.fetchLater(
-        method,
-        target.href,
-        body === null ? undefined : body,
-        ...sending.flat(),
-      );
-    } catch (thrown) {
-      if (typeof thrown !== \"string\") throw thrown;
-      if (signal.aborted) throw signal.reason;
-      throw failed(thrown, { code: thrown });
-    }
-    const [status, statusText, flat, handle] = head;
-    if (signal.aborted) {
-      drop(handle);
-      throw signal.reason;
-    }
-    const pairs = [];
-    for (let i = 0; i < flat.length; i += 2) pairs.push([flat[i], flat[i + 1]]);
+// where a redirect goes, or null if the response isn't one
+function locationOf({ status, headers }, url) {
+  const location = headers.get(\"location\");
+  if (!REDIRECT_STATUS.includes(status) || location === null) return null;
+  // the header's characters are the bytes of a url in utf-8
+  const next = new URL(Buffer.from(location, \"latin1\").toString(), url);
+  if (next.hash === \"\") next.hash = url.hash;
+  return next;
+}
 
-    const location = pairs.find((pair) => pair[0].toLowerCase() === \"location\");
-    if (
-      REDIRECT_STATUS.includes(status) &&
-      request.redirect !== \"manual\" &&
-      (location !== undefined || request.redirect === \"error\")
-    ) {
-      drop(handle);
-      if (request.redirect === \"error\") throw failed(\"unexpected redirect\");
-      {
-        if (redirects >= 20) throw failed(\"redirect count exceeded\");
-        const next = new URL(location[1], url);
-        if (next.protocol !== \"http:\" && next.protocol !== \"https:\") {
-          throw failed(\"URL scheme must be a HTTP(S) scheme\");
-        }
-        if (
-          ((status === 301 || status === 302) && method === \"POST\") ||
-          (status === 303 && method !== \"GET\" && method !== \"HEAD\")
-        ) {
-          method = \"GET\";
-          body = null;
-          headers = headers.filter((entry) => !entry[0].startsWith(\"content-\"));
-        }
-        if (next.origin !== url.origin) {
-          headers = headers.filter(
-            (entry) =>
-              ![\"authorization\", \"proxy-authorization\", \"cookie\", \"host\"].includes(
-                entry[0],
-              ),
-          );
-        }
-        url = next;
-        urls.push(url.href);
+// turns the request into the one to make after a redirect
+function redirect(request, { status, headers }, url) {
+  const from = request.urls.at(-1);
+  if (!isHttp(url)) throw new Error(\"URL scheme must be a HTTP(S) scheme\");
+  if (request.urls.length > 20) throw new Error(\"redirect count exceeded\");
+  if (url.username !== \"\" || url.password !== \"\") {
+    const page = globalThis[kGlobalOrigin];
+    if (request.mode === \"cors\" && !(page && sameOrigin(page, url))) {
+      throw new Error('cross origin not allowed for request mode \"cors\"');
+    }
+    if (request.tainting === \"cors\") {
+      throw new Error('URL cannot contain credentials for request mode \"cors\"');
+    }
+  }
+  // what came from a stream can't be sent again
+  if (status !== 303 && request.body?.source === null) throw new Error();
+  const { method } = request;
+  if (
+    ((status === 301 || status === 302) && method === \"POST\") ||
+    (status === 303 && method !== \"GET\" && method !== \"HEAD\")
+  ) {
+    request.method = \"GET\";
+    request.body = null;
+    for (const name of [\"encoding\", \"language\", \"location\", \"type\", \"length\"]) {
+      request.headers.delete(`content-${name}`);
+    }
+  }
+  if (!sameOrigin(from, url)) {
+    for (const name of [\"authorization\", \"proxy-authorization\", \"cookie\", \"host\"]) {
+      request.headers.delete(name);
+    }
+  }
+  const policies = headers.get(\"referrer-policy\")?.split(\",\").map((policy) => policy.trim());
+  request.referrerPolicy =
+    policies?.findLast((policy) => REFERRER_POLICIES.includes(policy)) ?? request.referrerPolicy;
+  request.urls.push(url);
+}
+
+// makes a request, and those that its redirects ask for. Gives the state of the
+// response, or throws why there is none
+async function respond(request, transfer) {
+  request.headers.add(\"accept\", \"*/*\");
+  request.headers.add(\"accept-language\", \"*\");
+  request.referrerPolicy ||= \"strict-origin-when-cross-origin\";
+  request.tainting = \"basic\";
+  for (;;) {
+    const url = request.urls.at(-1);
+    const remote = isHttp(url);
+    if (remote && BAD_PORTS.has(Number(url.port))) throw new Error(\"bad port\");
+    request.referrer = referrerFor(request, url);
+    request.tainting = taintingOf(request, url);
+    const response = remote
+      ? await networkResponse(request, url, transfer)
+      : localResponse(request, url);
+    if (remote && REDIRECT_STATUS.includes(response.status) && request.redirect !== \"manual\") {
+      if (request.redirect === \"error\") throw new Error(\"unexpected redirect\");
+      const next = locationOf(response, url);
+      if (next !== null) {
+        transfer.drop();
+        redirect(request, response, next);
         continue;
       }
     }
-
-    const hasBody = method !== \"HEAD\" && !NULL_BODY_STATUS.includes(status);
-    if (!hasBody) drop(handle);
-    const stream = hasBody ? unpacked(networkBody(handle, signal), pairs) : null;
-    return Response.from(status, statusText, pairs, stream, urls);
+    if (request.method === \"HEAD\" || NULL_BODY_STATUS.includes(response.status)) {
+      response.body = null;
+    } else if (remote && request.tainting !== \"opaque\") {
+      response.body = {
+        stream: transfer.stream(decodersFor(response.headers)),
+        source: null,
+      };
+    }
+    if (request.integrity !== \"\") await checkIntegrity(response, request.integrity);
+    if (request.tainting === \"opaque\") return newResponse({ type: \"opaque\", status: 0 });
+    return { type: request.tainting, urls: request.urls, ...response };
   }
 }
 
+// reads the whole body, and throws unless it has one of the hashes. Only those
+// of the strongest kind in the list count, and kinds we don't know don't
+async function checkIntegrity(response, integrity) {
+  const hashes = integrity
+    .split(\" \")
+    .map((item) => /^(sha256|sha384|sha512).([^?]*)/.exec(item))
+    .filter((hash) => hash !== null);
+  if (response.body === null) throw new Error();
+  const bytes = await readAll(response.body.stream.getReader());
+  const kind = hashes.map((hash) => hash[1]).sort().at(-1);
+  if (kind !== undefined) {
+    const { hash } = require(\"node:crypto\");
+    const found = hash(kind, bytes, \"base64url\");
+    // either alphabet will do, with or without padding
+    const plain = (text) => text.replace(/={1,2}$/, \"\").replace(/\\+/g, \"-\").replace(/\\//g, \"_\");
+    if (!hashes.some((item) => item[1] === kind && plain(item[2]) === found)) {
+      throw new Error(\"integrity mismatch\");
+    }
+  }
+  response.body = bodyOver(bytes);
+}
+
+// tells the stream that a request's body comes from that nobody will read it
+function cancelBody(body, reason) {
+  if (body !== null && nodeStream.isReadable(body.stream)) body.stream.cancel(reason).catch(() => {});
+}
+
 function fetch(input, init = undefined) {
+  const { promise, resolve, reject } = Promise.withResolvers();
   let request;
   try {
     request = new Request(input, init);
   } catch (error) {
-    return Promise.reject(error);
+    reject(error);
+    return promise;
   }
-  if (request.signal.aborted) return Promise.reject(request.signal.reason);
-  return new Promise((resolve, reject) => {
-    const aborted = () => reject(request.signal.reason);
-    request.signal.addEventListener(\"abort\", aborted, { once: true });
-    fetched(request).then(
-      (response) => {
-        request.signal.removeEventListener(\"abort\", aborted);
-        resolve(response);
-      },
-      (error) => {
-        request.signal.removeEventListener(\"abort\", aborted);
-        reject(error);
-      },
+  const { signal } = request;
+  const state = requestState(request);
+  const { body } = state;
+  if (signal.aborted) {
+    reject(signal.reason);
+    cancelBody(body, signal.reason);
+    return promise;
+  }
+  const over = () => {
+    signal.removeEventListener(\"abort\", abort);
+    stopFollowing(request);
+  };
+  const transfer = new Transfer(over);
+  const abort = () => {
+    transfer.abort(signal.reason);
+    reject(signal.reason);
+    cancelBody(body, signal.reason);
+  };
+  signal.addEventListener(\"abort\", abort, { __proto__: null, once: true });
+  respond(state, transfer).then(
+    (response) => {
+      // there is nothing to abort once the body isn't the network's
+      if (response.body === null || response.body.source !== null) {
+        transfer.drop();
+        over();
+      }
+      resolve(responseOver(response, \"immutable\"));
+    },
+    (cause) => {
+      transfer.drop();
+      over();
+      if (!(cause instanceof Error)) cause = new Error(cause);
+      reject(new TypeError(\"fetch failed\", { cause }));
+    },
+  );
+  return promise;
+}
+
+module.exports = {
+  fetch,
+  Headers,
+  Request,
+  Response,
+  FormData,
+  // for WebSocket and EventSource
+  shared: {
+    BAD_PORTS,
+    argumentsRequired,
+    enumerable,
+    illegalInvocation,
+    parsedUrl,
+    scalarString,
+  },
+};
+"
+}
+
+pub fn websocket() -> String {
+  "\"use strict\";
+
+// WebSocket, and the CloseEvent and ErrorEvent that come with it, to the
+// websockets standard and with errors worded the way node words them. A
+// connection is a socket of node:net. The natives take frames apart and put them
+// together, so no byte of a message passes through here by itself
+
+const internal = require(\"spark:internal\");
+const { Event, EventTarget, createFastMessageEvent, internals } = require(\"spark:dom_events\");
+const { DOMException } = require(\"spark:domexception\");
+const { TextDecoder } = require(\"spark:encoding\");
+const blobs = require(\"spark:blob\");
+const { Headers, shared } = require(\"spark:fetch\");
+const { Buffer } = require(\"node:buffer\");
+const { setImmediate } = require(\"node:timers\");
+
+const { Blob } = blobs;
+const { argumentsRequired, enumerable, illegalInvocation, parsedUrl, scalarString } = shared;
+const { isArrayBuffer } = internal.load(\"internal/util/types\");
+const { transferable } = internal;
+const process = internal.process();
+
+const isObject = (value) =>
+  value !== null && (typeof value === \"object\" || typeof value === \"function\");
+
+const uncloneable = (object) => transferable.modes.set(object, 0);
+
+function string(value, context, name) {
+  if (typeof value === \"symbol\") {
+    throw new TypeError(
+      `${context}: ${name} is a symbol, which cannot be converted to a DOMString.`,
     );
+  }
+  return String(value);
+}
+
+// ---- events
+
+// what an event is given: the members that all have, then those in `members`,
+// each with its default and what turns a value into the right type
+function eventInit(init, members) {
+  if (init !== undefined && init !== null && !isObject(init)) {
+    throw new TypeError(`undefined: Expected ${init} to be one of: Null, Undefined, Object.`);
+  }
+  const made = {};
+  for (const name of [\"bubbles\", \"cancelable\", \"composed\"]) made[name] = Boolean(init?.[name]);
+  for (const [name, [initial, convert]] of Object.entries(members)) {
+    const value = init?.[name];
+    made[name] = value === undefined ? initial : convert(value, \"undefined\", `undefined.${name}`);
+  }
+  return made;
+}
+
+const closeMembers = {
+  code: [0, (value) => value & 0xffff],
+  reason: [\"\", scalarString],
+  wasClean: [false, Boolean],
+};
+
+class CloseEvent extends Event {
+  #given;
+
+  constructor(type, init = {}) {
+    argumentsRequired(\"CloseEvent constructor\", 1, arguments.length);
+    type = string(type, \"CloseEvent constructor\", \"type\");
+    const given = eventInit(init, closeMembers);
+    super(type, given);
+    this.#given = given;
+    uncloneable(this);
+  }
+
+  get wasClean() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.wasClean;
+  }
+
+  get code() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.code;
+  }
+
+  get reason() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.reason;
+  }
+}
+
+enumerable(CloseEvent.prototype, [\"wasClean\", \"code\", \"reason\"]);
+Object.defineProperty(CloseEvent.prototype, Symbol.toStringTag, {
+  value: \"CloseEvent\",
+  configurable: true,
+});
+
+const errorMembers = {
+  colno: [0, (value) => value >>> 0],
+  error: [undefined, (value) => value],
+  filename: [\"\", scalarString],
+  lineno: [0, (value) => value >>> 0],
+  message: [\"\", string],
+};
+
+class ErrorEvent extends Event {
+  #given;
+
+  constructor(type, init) {
+    argumentsRequired(\"ErrorEvent constructor\", 1, arguments.length);
+    super(type, init);
+    uncloneable(this);
+    this.#given = eventInit(init, errorMembers);
+  }
+
+  get message() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.message;
+  }
+
+  get filename() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.filename;
+  }
+
+  get lineno() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.lineno;
+  }
+
+  get colno() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.colno;
+  }
+
+  get error() {
+    if (!(#given in this)) throw illegalInvocation();
+    return this.#given.error;
+  }
+}
+
+enumerable(ErrorEvent.prototype, [\"message\", \"filename\", \"lineno\", \"colno\", \"error\"]);
+Object.defineProperty(ErrorEvent.prototype, Symbol.toStringTag, {
+  value: \"ErrorEvent\",
+  configurable: true,
+});
+
+// ---- WebSocket
+
+const CONNECTING = 0;
+const OPEN = 1;
+const CLOSING = 2;
+const CLOSED = 3;
+
+const CONTINUATION = 0;
+const TEXT = 1;
+const BINARY = 2;
+const CLOSE = 8;
+const PING = 9;
+const PONG = 10;
+
+// in the first two bytes of a frame
+const FIN = 0x8000;
+const PACKED = 0x4000;
+const RESERVED = 0x3000;
+const MASKED = 0x80;
+
+// the limits that undici has
+const MAX_MESSAGE = 128 * 1024 * 1024;
+const MAX_PIECES = 131_072;
+const MAX_HEAD = 16 * 1024;
+const CONNECT_TIMEOUT = 10_000;
+
+const DEFAULT_HEADERS = [
+  [\"accept\", \"*/*\"],
+  [\"accept-language\", \"*\"],
+  [\"sec-fetch-mode\", \"websocket\"],
+  [\"user-agent\", \"node\"],
+  [\"pragma\", \"no-cache\"],
+  [\"cache-control\", \"no-cache\"],
+  [\"accept-encoding\", \"gzip, deflate\"],
+];
+
+const EMPTY = new Uint8Array(0);
+const utf8 = new TextDecoder(\"utf-8\", { fatal: true });
+
+const PROTOCOL = /^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/;
+
+// the second argument is a protocol, several, or an object that has headers for
+// the handshake too
+function readOptions(given) {
+  let protocols = given;
+  let headers;
+  if (isObject(given) && !(Symbol.iterator in given)) {
+    ({ protocols = [], headers } = given);
+  }
+  protocols =
+    isObject(protocols) && Symbol.iterator in protocols
+      ? Array.from(protocols, (protocol, i) => string(protocol, \"undefined\", `undefined[${i}]`))
+      : [string(protocols, \"undefined\", \"undefined\")];
+  return { protocols, headers: headers == null ? [] : [...new Headers(headers)] };
+}
+
+function readUrl(url) {
+  let parsed;
+  try {
+    parsed = parsedUrl(url);
+  } catch (error) {
+    throw new DOMException(error, \"SyntaxError\");
+  }
+  if (parsed.protocol === \"http:\") parsed.protocol = \"ws:\";
+  if (parsed.protocol === \"https:\") parsed.protocol = \"wss:\";
+  if (parsed.protocol !== \"ws:\" && parsed.protocol !== \"wss:\") {
+    throw new DOMException(\"expected a ws: or wss: url\", \"SyntaxError\");
+  }
+  if (parsed.href.includes(\"#\")) throw new DOMException(\"hash\", \"SyntaxError\");
+  return parsed;
+}
+
+// to the nearest whole number from 0 to 65535, and to the even one of two
+function clampedShort(value) {
+  const number = Math.min(Math.max(Number(value), 0), 65535);
+  const floor = Math.floor(number);
+  const over = number - floor;
+  return (over > 0.5 || (over === 0.5 && floor % 2 === 1) ? floor + 1 : floor) || 0;
+}
+
+const isCloseCode = (code) =>
+  (code >= 1000 && code < 1015 && ![1004, 1005, 1006].includes(code)) ||
+  (code >= 3000 && code <= 4999);
+
+// the status and headers at the start of a server's answer, or undefined if it
+// isn't http
+function readHead(text) {
+  const [first, ...lines] = text.split(\"\\r\\n\");
+  const status = /^HTTP\\/1\\.[01] (\\d{3})(?: |$)/.exec(first)?.[1];
+  const pairs = lines.map((line) => /^([^:]+):(.*)$/.exec(line)?.slice(1));
+  if (status === undefined || pairs.includes(undefined)) return undefined;
+  try {
+    return { status: Number(status), headers: new Headers(pairs) };
+  } catch {
+    return undefined;
+  }
+}
+
+// whether the server takes up what we offer for packed messages, as an object
+// that says if each can point back into the ones before. It's undefined if the
+// server answers with anything else
+function readExtension(header) {
+  const [name, ...parameters] = header.split(\";\").map((part) => part.trim());
+  if (name !== \"permessage-deflate\") return undefined;
+  const bits = parameters.find((parameter) => /^server_max_window_bits\\b/.test(parameter));
+  if (bits !== undefined && !/=\\s*\"?(?:[89]|1[0-5])\"?$/.test(bits)) return undefined;
+  return { looksBack: !parameters.includes(\"server_no_context_takeover\") };
+}
+
+class WebSocket extends EventTarget {
+  #url;
+  #protocols;
+  #headers;
+  #state = CONNECTING;
+  #socket;
+  #refed = true;
+  #binaryType = \"blob\";
+  #bufferedAmount = 0;
+  #protocol = \"\";
+  #extensions = \"\";
+  // what arrived and isn't a whole frame yet, and how much it takes to go on
+  #arrived = [];
+  #size = 0;
+  #needed = 0;
+  // the message whose first frames are here
+  #message;
+  #packing;
+  // the end of the last messages, for packed ones that point back into them
+  #window = EMPTY;
+  // what the server's close frame said
+  #farewell;
+
+  constructor(url, protocols = []) {
+    super();
+    uncloneable(this);
+    argumentsRequired(\"WebSocket constructor\", 1, arguments.length);
+    const options = readOptions(protocols);
+    this.#url = readUrl(scalarString(url));
+    this.#protocols = options.protocols;
+    this.#headers = options.headers;
+    const names = this.#protocols.map((protocol) => protocol.toLowerCase());
+    if (
+      new Set(names).size !== names.length ||
+      !names.every((name) => PROTOCOL.test(name))
+    ) {
+      throw new DOMException(\"Invalid Sec-WebSocket-Protocol value\", \"SyntaxError\");
+    }
+    this.#connect();
+  }
+
+  close(code = undefined, reason = undefined) {
+    if (!(#url in this)) throw illegalInvocation();
+    if (code !== undefined) code = clampedShort(code);
+    reason = reason === undefined ? \"\" : scalarString(reason);
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException(\"invalid code\", \"InvalidAccessError\");
+    }
+    const size = Buffer.byteLength(reason);
+    if (size > 123) {
+      throw new DOMException(
+        `Reason must be less than 123 bytes; received ${size}`,
+        \"SyntaxError\",
+      );
+    }
+    if (this.#state === CONNECTING) this.#fail();
+    if (this.#state === OPEN) this.#sayClose(code ?? (size > 0 ? 1000 : undefined), reason);
+  }
+
+  send(data) {
+    if (!(#url in this)) throw illegalInvocation();
+    argumentsRequired(\"WebSocket.send\", 1, arguments.length);
+    const isBlob = data instanceof Blob;
+    const isBytes =
+      isBlob || isArrayBuffer(data) || (ArrayBuffer.isView(data) && isArrayBuffer(data.buffer));
+    if (!isBytes) data = scalarString(data);
+    if (this.#state === CONNECTING) {
+      throw new DOMException(\"Sent before connected.\", \"InvalidStateError\");
+    }
+    if (this.#state !== OPEN) return;
+    if (isBlob) data = blobs.bytesOf(data);
+    if (!isBytes) data = Buffer.from(data);
+    const size = data.byteLength;
+    this.#bufferedAmount += size;
+    this.#write(isBytes ? BINARY : TEXT, data, () => {
+      this.#bufferedAmount -= size;
+    });
+  }
+
+  get readyState() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#state;
+  }
+
+  get bufferedAmount() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#bufferedAmount;
+  }
+
+  get url() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#url.href;
+  }
+
+  get extensions() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#extensions;
+  }
+
+  get protocol() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#protocol;
+  }
+
+  get binaryType() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#binaryType;
+  }
+
+  set binaryType(type) {
+    if (!(#url in this)) throw illegalInvocation();
+    this.#binaryType = type === \"arraybuffer\" ? type : \"blob\";
+  }
+
+  [Symbol.for(\"nodejs.ref\")]() {
+    this.#refed = true;
+    this.#socket?.ref();
+  }
+
+  [Symbol.for(\"nodejs.unref\")]() {
+    this.#refed = false;
+    this.#socket?.unref();
+  }
+
+  // ---- the handshake
+
+  #connect(authorization) {
+    const { protocol, hostname, port, host, pathname, search } = this.#url;
+    const isSecure = protocol === \"wss:\";
+    const to = {
+      host: hostname.replace(/^\\[|\\]$/g, \"\"),
+      port: port === \"\" ? (isSecure ? 443 : 80) : Number(port),
+    };
+    let socket;
+    if (!shared.BAD_PORTS.has(to.port)) {
+      try {
+        socket = isSecure
+          ? require(\"node:tls\").connect({ ...to, servername: to.host, ALPNProtocols: [\"http/1.1\"] })
+          : require(\"node:net\").connect(to);
+      } catch (error) {
+        // node:tls can't connect yet
+        if (error.code !== \"ERR_METHOD_NOT_IMPLEMENTED\") throw error;
+      }
+    }
+    this.#socket = socket;
+    if (socket === undefined) {
+      process.nextTick(() => this.#closed());
+      return;
+    }
+
+    const [key, accept] = native.key();
+    // of two with the same name the last one counts
+    const headers = new Map([
+      [\"host\", host],
+      ...this.#headers,
+      [\"connection\", \"upgrade\"],
+      [\"upgrade\", \"websocket\"],
+      [\"sec-websocket-key\", key],
+      [\"sec-websocket-version\", \"13\"],
+    ]);
+    if (this.#protocols.length > 0) {
+      headers.set(\"sec-websocket-protocol\", this.#protocols.join(\", \"));
+    }
+    headers.set(\"sec-websocket-extensions\", \"permessage-deflate; client_max_window_bits\");
+    for (const [name, value] of DEFAULT_HEADERS) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
+    if (authorization !== undefined) headers.set(\"authorization\", authorization);
+    const lines = Array.from(headers, ([name, value]) => `${name}: ${value}\\r\\n`);
+
+    if (!this.#refed) socket.unref();
+    socket.setNoDelay(true);
+    socket.setTimeout(CONNECT_TIMEOUT, () => socket.destroy());
+    socket.once(isSecure ? \"secureConnect\" : \"connect\", () => socket.setTimeout(0));
+    socket.on(\"error\", () => {
+      if (this.#socket === socket) this.#state = CLOSING;
+    });
+    socket.on(\"close\", () => {
+      if (this.#socket === socket) this.#closed();
+    });
+    let head = Buffer.alloc(0);
+    const onAnswer = (bytes) => {
+      head = Buffer.concat([head, bytes]);
+      const end = head.indexOf(\"\\r\\n\\r\\n\");
+      if (end === -1) {
+        if (head.length > MAX_HEAD) socket.destroy();
+        return;
+      }
+      socket.off(\"data\", onAnswer);
+      const answer = readHead(head.toString(\"latin1\", 0, end));
+      if (answer !== undefined && this.#accepts(answer, accept)) {
+        socket.pause();
+        socket.unshift(head.subarray(end + 4));
+        this.#open(answer.headers);
+        // what waits for the connection to open gets to listen before anything
+        // that came along with the answer is heard
+        setImmediate(() => {
+          socket.on(\"data\", (more) => this.#receive(more));
+          socket.resume();
+        });
+        return;
+      }
+      const { username, password } = this.#url;
+      if (answer?.status === 401 && authorization === undefined && (username || password)) {
+        const credentials = Buffer.from(`${username}:${password}`).toString(\"base64\");
+        this.#connect(`Basic ${credentials}`);
+      }
+      socket.destroy();
+    };
+    socket.on(\"data\", onAnswer);
+    socket.write(`GET ${pathname}${search} HTTP/1.1\\r\\n${lines.join(\"\")}\\r\\n`, \"latin1\");
+  }
+
+  #accepts({ status, headers }, accept) {
+    const protocol = headers.get(\"sec-websocket-protocol\");
+    const extensions = headers.get(\"sec-websocket-extensions\");
+    if (extensions !== null) this.#packing = readExtension(extensions);
+    return (
+      status === 101 &&
+      headers.get(\"upgrade\")?.toLowerCase() === \"websocket\" &&
+      /(?:^|,)\\s*upgrade\\s*(?:,|$)/i.test(headers.get(\"connection\")) &&
+      headers.get(\"sec-websocket-accept\") === accept &&
+      (protocol === null
+        ? this.#protocols.length === 0
+        : this.#protocols.includes(protocol)) &&
+      (extensions === null || this.#packing !== undefined)
+    );
+  }
+
+  #open(headers) {
+    this.#state = OPEN;
+    this.#extensions = headers.get(\"sec-websocket-extensions\") ?? \"\";
+    this.#protocol = headers.get(\"sec-websocket-protocol\") ?? \"\";
+    this.dispatchEvent(new Event(\"open\"));
+  }
+
+  // ---- what the server sends
+
+  #receive(bytes) {
+    if (this.#farewell !== undefined) return;
+    this.#arrived.push(bytes);
+    this.#size += bytes.byteLength;
+    if (this.#size < this.#needed) return;
+    const all = this.#arrived.length === 1 ? bytes : native.join(...this.#arrived);
+    const [rest, needed, head, length, ...frames] = native.frames(all);
+    this.#arrived = [rest];
+    this.#size = rest.byteLength;
+    this.#needed = needed;
+    for (let i = 0; i < frames.length; i += 2) {
+      if (!this.#allows(frames[i], frames[i + 1].byteLength)) return;
+      this.#take(frames[i], frames[i + 1]);
+      if (this.#socket.destroyed || this.#farewell !== undefined) return;
+    }
+    // what's wrong with a frame shows before it's all here
+    if (head !== -1) this.#allows(head, length);
+  }
+
+  // whether a frame that starts like this can come now. Fails if it can't
+  #allows(head, length) {
+    const opcode = (head >> 8) & 15;
+    const isControl = opcode >= CLOSE;
+    if (opcode > PONG || (opcode > BINARY && !isControl)) {
+      return this.#refuse(1002, \"Invalid opcode received\");
+    }
+    if (head & MASKED) return this.#refuse(1002, \"Frame cannot be masked\");
+    if (head & PACKED && (this.#packing === undefined || isControl || opcode === CONTINUATION)) {
+      return this.#refuse(1002, \"Expected RSV1 to be clear.\");
+    }
+    if (head & RESERVED) return this.#refuse(1002, \"RSV1, RSV2, RSV3 must be clear\");
+    if (isControl) {
+      if (!(head & FIN)) return this.#refuse(1002, \"Invalid frame type was fragmented.\");
+      return (
+        length <= 125 || this.#refuse(1002, \"Control frame either too large or fragmented\")
+      );
+    }
+    const message = this.#message;
+    if (opcode === CONTINUATION && message === undefined) {
+      return this.#refuse(1002, \"Unexpected continuation frame\");
+    }
+    if (opcode !== CONTINUATION && message !== undefined) {
+      return this.#refuse(1002, \"Expected continuation frame\");
+    }
+    if (length + (message?.size ?? 0) > MAX_MESSAGE) {
+      return this.#refuse(1009, \"Payload size exceeds maximum allowed size\");
+    }
+    return (
+      message?.pieces.length !== MAX_PIECES ||
+      this.#refuse(1008, \"Too many message fragments\")
+    );
+  }
+
+  #refuse(code, reason) {
+    this.#fail(code, reason);
+    return false;
+  }
+
+  #take(head, bytes) {
+    const opcode = (head >> 8) & 15;
+    if (opcode === CLOSE) return this.#hearClose(Buffer.from(bytes));
+    if (opcode === PING) return this.#write(PONG, bytes);
+    if (opcode === PONG) return;
+    this.#message ??= { isText: opcode === TEXT, isPacked: head & PACKED, pieces: [], size: 0 };
+    const message = this.#message;
+    message.pieces.push(bytes);
+    message.size += bytes.byteLength;
+    if (!(head & FIN)) return;
+    this.#message = undefined;
+    bytes = message.pieces.length === 1 ? bytes : native.join(...message.pieces);
+    if (message.isPacked) {
+      const unpacked = native.inflate(bytes, this.#window, MAX_MESSAGE);
+      if (unpacked === 1007) return this.#fail(1007, \"Invalid compressed data\");
+      if (unpacked === 1009) return this.#fail(1009, \"Max decompressed message size exceeded\");
+      bytes = unpacked[0];
+      if (this.#packing.looksBack) this.#window = unpacked[1];
+    }
+    if (this.#state === OPEN) this.#deliver(message.isText, bytes);
+  }
+
+  #deliver(isText, bytes) {
+    let data = bytes;
+    if (isText) {
+      try {
+        data = utf8.decode(bytes);
+      } catch {
+        return this.#fail(1007, \"Received invalid UTF-8 in text frame.\");
+      }
+    } else if (this.#binaryType === \"blob\") {
+      data = new Blob([bytes]);
+    }
+    this.dispatchEvent(
+      createFastMessageEvent(\"message\", { data, origin: this.#url.origin }),
+    );
+  }
+
+  #hearClose(bytes) {
+    if (bytes.length === 1) {
+      return this.#fail(1002, \"Received close frame with a 1-byte body.\");
+    }
+    const code = bytes.length > 0 ? bytes.readUInt16BE(0) : undefined;
+    if (code !== undefined && !isCloseCode(code)) {
+      return this.#fail(1002, \"Invalid status code\");
+    }
+    let reason;
+    try {
+      reason = utf8.decode(bytes.subarray(2));
+    } catch {
+      return this.#fail(1007, \"Invalid UTF-8\");
+    }
+    if (this.#state === OPEN) this.#sayClose(code);
+    this.#farewell = { code, reason };
+  }
+
+  // ---- what we send
+
+  #write(opcode, bytes, done) {
+    this.#socket.write(Buffer.from(native.frame(opcode, bytes)), done);
+  }
+
+  #sayClose(code, reason = \"\") {
+    const bytes = Buffer.from(code === undefined ? \"\" : `\\0\\0${reason}`);
+    if (code !== undefined) bytes.writeUInt16BE(code, 0);
+    this.#write(CLOSE, bytes);
+    this.#state = CLOSING;
+  }
+
+  // gives up on the connection, and tells the server why if it's open
+  #fail(code, reason) {
+    if (this.#state === OPEN) this.#sayClose(code, reason);
+    this.#state = CLOSING;
+    this.#socket?.destroy();
+  }
+
+  #closed() {
+    this.#state = CLOSED;
+    const wasClean = this.#farewell !== undefined;
+    const { code = 1005, reason = \"\" } = this.#farewell ?? { code: 1006 };
+    if (!wasClean) {
+      this.dispatchEvent(new ErrorEvent(\"error\", { error: new TypeError(reason) }));
+    }
+    this.dispatchEvent(new CloseEvent(\"close\", { wasClean, code, reason }));
+  }
+}
+
+for (const name of [\"open\", \"error\", \"close\", \"message\"]) {
+  internals.defineEventHandler(WebSocket.prototype, name);
+}
+enumerable(WebSocket.prototype, [
+  \"close\",
+  \"send\",
+  \"readyState\",
+  \"bufferedAmount\",
+  \"url\",
+  \"extensions\",
+  \"protocol\",
+  \"onopen\",
+  \"onerror\",
+  \"onclose\",
+  \"onmessage\",
+  \"binaryType\",
+]);
+for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSING, CLOSED })) {
+  Object.defineProperty(WebSocket, name, { value, enumerable: true });
+  Object.defineProperty(WebSocket.prototype, name, { value, enumerable: true });
+}
+Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, {
+  value: \"WebSocket\",
+  configurable: true,
+});
+
+module.exports = { WebSocket, CloseEvent, ErrorEvent };
+"
+}
+
+pub fn eventsource() -> String {
+  "\"use strict\";
+
+// EventSource, to the html standard and with errors worded the way node words
+// them. A stream of events is the body of a fetch that doesn't end
+
+const internal = require(\"spark:internal\");
+const {
+  AbortController,
+  Event,
+  EventTarget,
+  createFastMessageEvent,
+  internals,
+} = require(\"spark:dom_events\");
+const { DOMException } = require(\"spark:domexception\");
+const { TextDecoder } = require(\"spark:encoding\");
+const { fetch, shared } = require(\"spark:fetch\");
+const { Buffer } = require(\"node:buffer\");
+const { setTimeout } = require(\"node:timers\");
+const { URL } = require(\"node:url\");
+
+const { argumentsRequired, enumerable, illegalInvocation, parsedUrl, scalarString } = shared;
+const { transferable } = internal;
+const process = internal.process();
+
+const CONNECTING = 0;
+const OPEN = 1;
+const CLOSED = 2;
+
+const RECONNECTION_TIME = 3000;
+const LONGEST_TIMER = 2 ** 31 - 1;
+
+let isWarned = false;
+
+function warnOnce() {
+  if (isWarned) return;
+  isWarned = true;
+  process.emitWarning(\"EventSource is experimental, expect them to change at any time.\", {
+    code: \"UNDICI-ES\",
   });
 }
 
-module.exports = { fetch, Headers, Request, Response, FormData };
+function dictionary(value, context) {
+  if (value === undefined || value === null) return {};
+  if (typeof value === \"object\" || typeof value === \"function\") return value;
+  throw new TypeError(
+    `${context}: Expected ${String(value)} to be one of: Null, Undefined, Object.`,
+  );
+}
+
+// calls `take` with each line of a body, without what ends it: \\r\\n, \\n or \\r
+async function readLines(body, take) {
+  const decoder = new TextDecoder();
+  // the start of a line that isn't all here yet
+  let pieces = [];
+  let isAfterReturn = false;
+  for await (const bytes of body) {
+    let text = decoder.decode(bytes, { stream: true });
+    if (text === \"\") continue;
+    if (isAfterReturn && text[0] === \"\\n\") text = text.slice(1);
+    isAfterReturn = text.endsWith(\"\\r\");
+    const lines = text.split(/\\r\\n|\\n|\\r/);
+    const rest = lines.pop();
+    for (const line of lines) {
+      pieces.push(line);
+      take(pieces.join(\"\"));
+      pieces = [];
+    }
+    pieces.push(rest);
+  }
+}
+
+class EventSource extends EventTarget {
+  #url;
+  #withCredentials;
+  #state = CONNECTING;
+  #controller = new AbortController();
+  #reconnectionTime;
+  // where the stream comes from, after any redirects
+  #origin;
+  #lastEventId = \"\";
+  // the event whose first lines are here
+  #data = [];
+  #type = \"\";
+  #id = \"\";
+
+  constructor(url, init = {}) {
+    super();
+    transferable.modes.set(this, 0);
+    const context = \"EventSource constructor\";
+    argumentsRequired(context, 1, arguments.length);
+    warnOnce();
+    url = scalarString(url);
+    const { withCredentials, node } = dictionary(init, context);
+    const { reconnectionTime = RECONNECTION_TIME } = dictionary(node, context);
+    this.#withCredentials = Boolean(withCredentials);
+    this.#reconnectionTime = reconnectionTime >>> 0;
+    try {
+      this.#url = parsedUrl(url);
+    } catch (error) {
+      throw new DOMException(error, \"SyntaxError\");
+    }
+    this.#connect();
+  }
+
+  get readyState() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#state;
+  }
+
+  get url() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#url.href;
+  }
+
+  get withCredentials() {
+    if (!(#url in this)) throw illegalInvocation();
+    return this.#withCredentials;
+  }
+
+  close() {
+    if (!(#url in this)) throw illegalInvocation();
+    this.#state = CLOSED;
+    this.#controller.abort();
+  }
+
+  async #connect() {
+    let isStream = false;
+    try {
+      const response = await this.#ask();
+      if (this.#state === CLOSED) return;
+      const type = response.headers.get(\"content-type\") ?? \"\";
+      isStream = response.status === 200 && /^\\s*text\\/event-stream\\s*(?:;|$)/i.test(type);
+      if (isStream) {
+        this.#state = OPEN;
+        this.#origin = new URL(response.url).origin;
+        this.#data = [];
+        this.#type = \"\";
+        this.#id = this.#lastEventId;
+        this.dispatchEvent(new Event(\"open\"));
+        await readLines(response.body, (line) => this.#take(line));
+      }
+    } catch {
+      // the server isn't there, or went away
+      isStream = true;
+    }
+    if (this.#state === CLOSED) return;
+    if (isStream) {
+      this.#state = CONNECTING;
+      const time = Math.min(this.#reconnectionTime, LONGEST_TIMER);
+      setTimeout(() => {
+        if (this.#state !== CLOSED) this.#connect();
+      }, time).unref();
+    } else {
+      this.close();
+    }
+    this.dispatchEvent(new Event(\"error\"));
+  }
+
+  // fetches the url. A name and password in it go along once the server asks
+  async #ask() {
+    const url = new URL(this.#url);
+    const { username, password } = url;
+    url.username = \"\";
+    url.password = \"\";
+    const headers = {
+      accept: \"text/event-stream\",
+      pragma: \"no-cache\",
+      \"cache-control\": \"no-cache\",
+    };
+    if (this.#lastEventId !== \"\") {
+      headers[\"last-event-id\"] = Buffer.from(this.#lastEventId).toString(\"latin1\");
+    }
+    const init = { headers, cache: \"no-store\", signal: this.#controller.signal };
+    const response = await fetch(url, init);
+    if (response.status !== 401 || (username === \"\" && password === \"\")) return response;
+    await response.body.cancel();
+    const credentials = Buffer.from(`${username}:${password}`).toString(\"base64\");
+    headers.authorization = `Basic ${credentials}`;
+    return fetch(url, init);
+  }
+
+  #take(line) {
+    if (line === \"\") return this.#dispatch();
+    const colon = line.indexOf(\":\");
+    const name = colon === -1 ? line : line.slice(0, colon);
+    const value = colon === -1 ? \"\" : line.slice(colon + (line[colon + 1] === \" \" ? 2 : 1));
+    if (name === \"data\") this.#data.push(value);
+    if (name === \"event\") this.#type = value;
+    if (name === \"id\" && !value.includes(\"\\0\")) this.#id = value;
+    if (name === \"retry\" && /^[0-9]+$/.test(value)) this.#reconnectionTime = Number(value);
+  }
+
+  #dispatch() {
+    const data = this.#data;
+    const type = this.#type || \"message\";
+    this.#lastEventId = this.#id;
+    this.#data = [];
+    this.#type = \"\";
+    if (data.length === 0 || this.#state === CLOSED) return;
+    this.dispatchEvent(
+      createFastMessageEvent(type, {
+        data: data.join(\"\\n\"),
+        origin: this.#origin,
+        lastEventId: this.#lastEventId,
+      }),
+    );
+  }
+}
+
+enumerable(EventSource.prototype, [\"readyState\", \"url\", \"withCredentials\", \"close\"]);
+for (const name of [\"open\", \"message\", \"error\"]) {
+  internals.defineEventHandler(EventSource.prototype, name);
+}
+for (const [name, value] of Object.entries({ CONNECTING, OPEN, CLOSED })) {
+  Object.defineProperty(EventSource, name, { value, enumerable: true });
+  Object.defineProperty(EventSource.prototype, name, { value, enumerable: true });
+}
+
+module.exports = { EventSource };
 "
 }
 
@@ -75783,12 +77356,16 @@ const files = {
       setFips,
       webcrypto,
       subtle,
-      // the web's crypto global is the same object as webcrypto
+      // these are for the web's globals. The crypto one is the same as webcrypto
       crypto: webcrypto,
+      Crypto,
+      SubtleCrypto,
     };
 
     Object.defineProperties(module.exports, {
       crypto: { enumerable: false },
+      Crypto: { enumerable: false },
+      SubtleCrypto: { enumerable: false },
       prng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       pseudoRandomBytes: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       rng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
@@ -77138,6 +78715,43 @@ pub fn console() -> String {
 
 const internal = require(\"spark:internal\");
 
+// v8 has a console too, which a debugger shows. Node makes one of the two: what
+// both have gets v8's name and length, and these are only in v8's. They do
+// nothing here, where there's no debugger
+const consoleOfV8 = {
+  profile() {},
+  profileEnd() {},
+  timeStamp() {},
+  context(_name) {
+    const methods = [
+      \"dir\", \"dirXml\", \"table\", \"groupEnd\", \"clear\", \"count\", \"countReset\",
+      \"profile\", \"profileEnd\", \"debug\", \"error\", \"info\", \"log\", \"warn\", \"trace\",
+      \"group\", \"groupCollapsed\", \"assert\", \"time\", \"timeLog\", \"timeEnd\",
+      \"timeStamp\",
+    ];
+    const made = { __proto__: {} };
+    for (const name of methods) {
+      made[name] = Object.defineProperty(() => {}, \"name\", { value: name });
+    }
+    return made;
+  },
+  createTask(...[name]) {
+    if (typeof name !== \"string\" || name === \"\") {
+      throw new Error(\"First argument must be a non-empty string.\");
+    }
+    const task = {
+      run(...[work]) {
+        if (this !== task) throw new Error(\"'run' called with illegal receiver.\");
+        if (typeof work !== \"function\") {
+          throw new Error(\"First argument must be a function.\");
+        }
+        return work();
+      },
+    };
+    return task;
+  },
+};
+
 const load = internal.port(require, {
   \"console\": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
@@ -77835,6 +79449,7 @@ const load = internal.port(require, {
 
     const {
       FunctionPrototypeBind,
+      ObjectAssign,
       ReflectDefineProperty,
       ReflectGetOwnPropertyDescriptor,
       ReflectOwnKeys,
@@ -77851,9 +79466,11 @@ const load = internal.port(require, {
       if (prop === 'constructor') { continue; }
       const desc = ReflectGetOwnPropertyDescriptor(Console.prototype, prop);
       if (typeof desc.value === 'function') {
-        const name = desc.value.name;
+        const ofV8 = typeof prop === 'string';
+        const name = ofV8 ? prop : desc.value.name;
         desc.value = FunctionPrototypeBind(desc.value, globalConsole);
         ReflectDefineProperty(desc.value, 'name', { __proto__: null, value: name });
+        if (ofV8) ReflectDefineProperty(desc.value, 'length', { __proto__: null, value: 0 });
       }
       ReflectDefineProperty(globalConsole, prop, desc);
     }
@@ -77861,6 +79478,7 @@ const load = internal.port(require, {
     globalConsole[kBindProperties](true, 'auto');
 
     globalConsole.Console = Console;
+    ObjectAssign(globalConsole, consoleOfV8);
 
     module.exports = globalConsole;
   },
@@ -84268,7 +85886,6 @@ import.meta.done();
     const {
       getPromiseDetails,
       privateSymbols: {
-        entry_point_module_private_symbol,
         module_source_private_symbol: kModuleSource,
       },
     } = internalBinding('util');
@@ -84682,7 +86299,7 @@ import.meta.done();
         assert(this.shouldRunModule(this.phase));
         await this.#instantiate();
         if (isEntryPoint) {
-          globalThis[entry_point_module_private_symbol] = this.module;
+          entryPoint.module = this.module;
         }
         const timeout = -1;
         const breakOnSigint = false;
@@ -85735,11 +87352,6 @@ import.meta.done();
     const {
       triggerUncaughtException,
     } = internalBinding('errors');
-    const {
-      privateSymbols: {
-        entry_point_promise_private_symbol,
-      },
-    } = internalBinding('util');
 
     function resolveMainPath(main) {
 
@@ -85813,7 +87425,7 @@ import.meta.done();
     function runEntryPointWithESMLoader(callback) {
       const promise = asyncRunEntryPointWithESMLoader(callback);
 
-      globalThis[entry_point_promise_private_symbol] = promise;
+      entryPoint.promise = promise;
       return promise;
     }
 
@@ -85854,248 +87466,6 @@ import.meta.done();
     module.exports = {
       executeUserEntryPoint,
       runEntryPointWithESMLoader,
-    };
-  },
-
-  \"internal/data_url\": function (module, exports, require, process, primordials, internalBinding) {
-    'use strict';
-
-    const {
-      RegExpPrototypeExec,
-      RegExpPrototypeSymbolReplace,
-      StringFromCharCodeApply,
-      StringPrototypeCharCodeAt,
-      StringPrototypeIndexOf,
-      StringPrototypeSlice,
-      TypedArrayPrototypeSubarray,
-      Uint8Array,
-    } = primordials;
-
-    const assert = require('internal/assert');
-    const { Buffer } = require('buffer');
-    const { MIMEType } = require('internal/mime');
-
-    let encoder;
-    function lazyEncoder() {
-      if (encoder === undefined) {
-        const { TextEncoder } = require('internal/encoding');
-        encoder = new TextEncoder();
-      }
-
-      return encoder;
-    }
-
-    const ASCII_WHITESPACE_REPLACE_REGEX = /[\\u0009\\u000A\\u000C\\u000D\\u0020]/g
-
-    function dataURLProcessor(dataURL) {
-
-      assert(dataURL.protocol === 'data:');
-
-      let input = URLSerializer(dataURL, true);
-
-      input = StringPrototypeSlice(input, 5);
-
-      const position = { position: 0 };
-
-      let mimeType = collectASequenceOfCodePointsFast(
-        ',',
-        input,
-        position,
-      );
-
-      const mimeTypeLength = mimeType.length;
-      mimeType = removeASCIIWhitespace(mimeType, true, true);
-
-      if (position.position >= input.length) {
-        return 'failure';
-      }
-
-      position.position++;
-
-      const encodedBody = StringPrototypeSlice(input, mimeTypeLength + 1);
-
-      let body = stringPercentDecode(encodedBody);
-
-      if (RegExpPrototypeExec(/;(\\u0020){0,}base64$/i, mimeType) !== null) {
-
-        const stringBody = isomorphicDecode(body);
-
-        body = forgivingBase64(stringBody);
-
-        if (body === 'failure') {
-          return 'failure';
-        }
-
-        mimeType = StringPrototypeSlice(mimeType, 0, -6);
-
-        mimeType = RegExpPrototypeSymbolReplace(/(\\u0020)+$/, mimeType, '');
-
-        mimeType = StringPrototypeSlice(mimeType, 0, -1);
-      }
-
-      if (mimeType[0] === ';') {
-        mimeType = 'text/plain' + mimeType;
-      }
-
-      const mimeTypeRecord = MIMEType.parse(mimeType) ||
-          new MIMEType('text/plain;charset=US-ASCII');
-
-      return { mimeType: mimeTypeRecord, body };
-    }
-
-    function URLSerializer(url, excludeFragment = false) {
-      const { href } = url;
-
-      if (!excludeFragment) {
-        return href;
-      }
-
-      const hashLength = url.hash.length;
-      const serialized = hashLength === 0 ? href : StringPrototypeSlice(href, 0, href.length - hashLength);
-
-      if (!hashLength && href[href.length - 1] === '#') {
-        return StringPrototypeSlice(serialized, 0, -1);
-      }
-
-      return serialized;
-    }
-
-    function collectASequenceOfCodePointsFast(char, input, position) {
-      const idx = StringPrototypeIndexOf(input, char, position.position);
-      const start = position.position;
-
-      if (idx === -1) {
-        position.position = input.length;
-        return StringPrototypeSlice(input, start);
-      }
-
-      position.position = idx;
-      return StringPrototypeSlice(input, start, position.position);
-    }
-
-    function stringPercentDecode(input) {
-
-      const bytes = lazyEncoder().encode(input);
-
-      return percentDecode(bytes);
-    }
-
-    function isHexCharByte(byte) {
-
-      return (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66);
-    }
-
-    function hexByteToNumber(byte) {
-      return (
-
-        byte >= 0x30 && byte <= 0x39 ?
-          (byte - 48) :
-
-          ((byte & 0xDF) - 55)
-      );
-    }
-
-    function percentDecode(input) {
-      const length = input.length;
-
-      const output = new Uint8Array(length);
-      let j = 0;
-
-      for (let i = 0; i < length; ++i) {
-        const byte = input[i];
-
-        if (byte !== 0x25) {
-          output[j++] = byte;
-
-        } else if (
-          byte === 0x25 &&
-          !(isHexCharByte(input[i + 1]) && isHexCharByte(input[i + 2]))
-        ) {
-          output[j++] = 0x25;
-
-        } else {
-
-          output[j++] = (hexByteToNumber(input[i + 1]) << 4) | hexByteToNumber(input[i + 2]);
-
-          i += 2;
-        }
-      }
-
-      return length === j ? output : TypedArrayPrototypeSubarray(output, 0, j);
-    }
-
-    function forgivingBase64(data) {
-
-      data = RegExpPrototypeSymbolReplace(ASCII_WHITESPACE_REPLACE_REGEX, data, '');
-
-      let dataLength = data.length;
-
-      if (dataLength % 4 === 0) {
-
-        if (data[dataLength - 1] === '=') {
-          --dataLength;
-          if (data[dataLength - 1] === '=') {
-            --dataLength;
-          }
-        }
-      }
-
-      if (dataLength % 4 === 1) {
-        return 'failure';
-      }
-
-      if (RegExpPrototypeExec(/[^+/0-9A-Za-z]/, data.length === dataLength ? data : StringPrototypeSlice(data, 0, dataLength)) !== null) {
-        return 'failure';
-      }
-
-      const buffer = Buffer.from(data, 'base64');
-      return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    }
-
-    function isASCIIWhitespace(char) {
-
-      return char === 0x00d || char === 0x00a || char === 0x009 || char === 0x00c || char === 0x020;
-    }
-
-    function removeASCIIWhitespace(str, leading = true, trailing = true) {
-      return removeChars(str, leading, trailing, isASCIIWhitespace);
-    }
-
-    function removeChars(str, leading, trailing, predicate) {
-      let lead = 0;
-      let trail = str.length - 1;
-
-      if (leading) {
-        while (lead < str.length && predicate(StringPrototypeCharCodeAt(str, lead))) lead++;
-      }
-
-      if (trailing) {
-        while (trail > 0 && predicate(StringPrototypeCharCodeAt(str, trail))) trail--;
-      }
-
-      return lead === 0 && trail === str.length - 1 ? str : StringPrototypeSlice(str, lead, trail + 1);
-    }
-
-    function isomorphicDecode(input) {
-
-      const length = input.length;
-      if ((2 << 15) - 1 > length) {
-        return StringFromCharCodeApply(input);
-      }
-      let result = ''; let i = 0;
-      let addition = (2 << 15) - 1;
-      while (i < length) {
-        if (i + addition > length) {
-          addition = length - i;
-        }
-        result += StringFromCharCodeApply(TypedArrayPrototypeSubarray(input, i, i += addition));
-      }
-      return result;
-    }
-
-    module.exports = {
-      dataURLProcessor,
-      percentDecode,
     };
   },
 }, {
@@ -86160,17 +87530,12 @@ function runSource(filename, source) {
 
 loop.runSource = runSource;
 
-const {
-  entry_point_module_private_symbol: entryModule,
-  entry_point_promise_private_symbol: entryPromise,
-} = privateSymbols;
-for (const symbol of [entryModule, entryPromise]) {
-  Object.defineProperty(globalThis, symbol, { configurable: true, writable: true });
-}
+// node has these on the global object, where no script can see them
+const entryPoint = { module: undefined, promise: undefined };
 
 // where the program's own module still waits, if that's why it is ending
 loop.unsettled = () => {
-  const { [entryModule]: wrap, [entryPromise]: promise } = globalThis;
+  const { module: wrap, promise } = entryPoint;
   if (wrap === undefined || promise === undefined) return undefined;
   const [state] = internal.internalBinding(\"util\").getPromiseDetails(promise);
   return state === 0 ? wraps.waiting(wrap) : undefined;
@@ -86253,6 +87618,23 @@ function addGc() {
   Object.defineProperty(globalThis, \"gc\", { value: gc, writable: true, configurable: true });
 }
 
+// the command line has a say in some of the globals
+function settleGlobals() {
+  if (!getOptionValue(\"--experimental-websocket\")) {
+    for (const name of [\"WebSocket\", \"CloseEvent\"]) delete globalThis[name];
+  }
+  if (!getOptionValue(\"--experimental-eventsource\")) delete globalThis.EventSource;
+  if (!getOptionValue(\"--experimental-shadow-realm\")) delete globalThis.ShadowRealm;
+  if (!getOptionValue(\"--webstorage\")) {
+    for (const name of [\"Storage\", \"localStorage\", \"sessionStorage\"]) delete globalThis[name];
+  } else if (getOptionValue(\"--localstorage-file\") !== \"\") {
+    Object.defineProperty(globalThis, \"localStorage\", { enumerable: true });
+  }
+  if (!getOptionValue(\"--experimental-global-navigator\")) {
+    for (const name of [\"Navigator\", \"navigator\"]) delete globalThis[name];
+  }
+}
+
 // runs what the command line asks for
 loop.runMain = () => {
   openChannel();
@@ -86263,6 +87645,7 @@ loop.runMain = () => {
   }
   if (getOptionValue(\"--version\")) return log(process.version);
   if (getOptionValue(\"--expose-gc\")) addGc();
+  settleGlobals();
   const { argv } = process;
   const code = getOptionValue(\"--eval\");
   if (getOptionValue(\"--test\")) {
@@ -104194,7 +105577,7 @@ pub fn serdes() -> String {
 
 const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
-const { described } = require(\"spark:structured_clone\");
+const { described, inBounds } = require(\"spark:structured_clone\");
 
 const { kind, tracksLength, plainBytes, plainValue } = native;
 
@@ -104362,8 +105745,7 @@ class Writer {
   }
 
   refuseValue(value) {
-    const itsKind = typeof value === \"object\" ? kind(value) : undefined;
-    this.refuse(`${described(value, itsKind)} could not be cloned.`);
+    this.refuse(`${described(value)} could not be cloned.`);
   }
 
   string(value) {
@@ -104556,6 +105938,7 @@ class Writer {
 
   view(view) {
     if (this.hostViews) return this.host(view);
+    if (!inBounds(view)) return this.refuseValue(view);
     const name = viewName(view);
     this.byte(tags.view);
     this.varint(views.find(([, Kind]) => Kind.name === name)[0]);
@@ -121631,5 +123014,951 @@ module.exports = {
   setEnvironmentData,
   getEnvironmentData,
 };
+"
+}
+
+pub fn webstorage() -> String {
+  "\"use strict\";
+
+// node's Storage, sessionStorage and localStorage, as lib/internal/webstorage.js
+// and src/node_webstorage.cc have them
+
+const { Buffer } = require(\"node:buffer\");
+const internal = require(\"spark:internal\");
+const { QuotaExceededError } = require(\"spark:domexception\");
+
+const location = internal.load(\"internal/options\").getOptionValue(\"--localstorage-file\");
+const inMemory = \":memory:\";
+const kConstructorKey = Symbol(\"kConstructorKey\");
+// what one storage may hold, in bytes of utf-16
+const quota = 10 * 1024 * 1024;
+
+const bytesOf = (key, value) => 2 * (key.length + value.length);
+
+function coded(Base, code, message) {
+  return Object.assign(new Base(message), { code });
+}
+
+// a line may be cut short if the program that wrote it had to stop
+function changeOn(line) {
+  try {
+    return [JSON.parse(line)];
+  } catch {
+    return [];
+  }
+}
+
+// keeps localStorage in a file. Node's is an sqlite database, which we have no way
+// to read, so node and spark can't share one. Ours has a line that says what it is
+// and then one of json for each change: [key, value], or [key] for an item that's
+// gone. A change is added at once, and every use looks for those that others made,
+// so that programs may share a file as in node
+class File {
+  static #opening = \"spark localStorage 1\";
+  #fs = require(\"node:fs\");
+  #path;
+  // which file it was when we last used it, and how long
+  #inode;
+  #size;
+
+  constructor(path) {
+    this.#path = require(\"node:path\").resolve(path);
+  }
+
+  // the changes that make up the file, unless it's just as we left it
+  read() {
+    const stats = this.#try((fs, path) => fs.statSync(path, { throwIfNoEntry: false }));
+    if (stats !== undefined && stats.ino === this.#inode && stats.size === this.#size) {
+      return undefined;
+    }
+    if (!stats?.size) {
+      this.#inode = this.#try((fs, path) => {
+        fs.appendFileSync(path, File.#opening);
+        return fs.statSync(path).ino;
+      });
+      this.#size = File.#opening.length;
+      return [];
+    }
+    const text = this.#try((fs, path) => fs.readFileSync(path, \"utf8\"));
+    const [opening, ...lines] = text.split(\"\\n\");
+    if (opening !== File.#opening) {
+      const message = opening.startsWith(\"SQLite\")
+        ? \"the --localstorage-file is a database that node made, and spark can't read those\"
+        : \"file is not a database\";
+      throw coded(Error, \"ERR_INVALID_STATE\", message);
+    }
+    this.#inode = stats.ino;
+    this.#size = Buffer.byteLength(text);
+    return lines.flatMap(changeOn);
+  }
+
+  add(change) {
+    const line = `\\n${JSON.stringify(change)}`;
+    this.#try((fs, path) => fs.appendFileSync(path, line));
+    this.#size += Buffer.byteLength(line);
+  }
+
+  // whether most of it can only be changes that no longer count, when `size` bytes
+  // of items are left
+  isStale(size) {
+    return this.#size > 4 * size + 65536;
+  }
+
+  // a new file takes the old one's place in a single step, so there's always a
+  // whole one. The next use reads it again
+  replace(items) {
+    const lines = Array.from(items, (item) => JSON.stringify(item));
+    this.#try((fs, path) => {
+      const real = fs.realpathSync(path);
+      const next = `${real}.${internal.process().pid}`;
+      const { mode } = fs.statSync(real);
+      fs.writeFileSync(next, [File.#opening, ...lines].join(\"\\n\"), { mode });
+      fs.renameSync(next, real);
+    });
+    this.#inode = undefined;
+  }
+
+  #try(step) {
+    try {
+      return step(this.#fs, this.#path);
+    } catch {
+      this.#inode = undefined;
+      // node says no more than this either
+      throw coded(Error, \"ERR_INVALID_STATE\", \"unable to open database file\");
+    }
+  }
+}
+
+// sqlite puts the keys in the order of their bytes, which are utf-16's with the
+// low one first
+function inOrder(keys) {
+  return Array.from(keys, (key) => [Buffer.from(key, \"utf16le\"), key])
+    .sort(([a], [b]) => Buffer.compare(a, b))
+    .map(([, key]) => key);
+}
+
+// what one storage holds
+class Items {
+  #items = new Map();
+  #size = 0;
+  #keys;
+  #file;
+
+  constructor(location) {
+    if (location !== inMemory) this.#file = new File(location);
+  }
+
+  get count() {
+    return this.#now().size;
+  }
+
+  get keys() {
+    const items = this.#now();
+    return (this.#keys ??= inOrder(items.keys()));
+  }
+
+  get(key) {
+    return this.#now().get(key) ?? null;
+  }
+
+  set(key, value) {
+    const old = this.get(key);
+    if (old === value) return;
+    const freed = old === null ? 0 : bytesOf(key, old);
+    if (this.#size - freed + bytesOf(key, value) > quota) {
+      throw new QuotaExceededError(\"Setting the value exceeded the quota\");
+    }
+    this.#save([key, value]);
+  }
+
+  delete(key) {
+    if (this.get(key) !== null) this.#save([key]);
+  }
+
+  clear() {
+    if (this.count === 0) return;
+    this.#file?.replace([]);
+    this.#empty();
+  }
+
+  #save(change) {
+    this.#file?.add(change);
+    this.#change(change);
+    if (this.#file?.isStale(this.#size)) this.#file.replace(this.#items);
+  }
+
+  #change([key, value]) {
+    const old = this.#items.get(key);
+    if (old !== undefined) this.#size -= bytesOf(key, old);
+    if (value === undefined) {
+      this.#items.delete(key);
+    } else {
+      this.#items.set(key, value);
+      this.#size += bytesOf(key, value);
+    }
+    if (old === undefined || value === undefined) this.#keys = undefined;
+  }
+
+  #empty() {
+    this.#items.clear();
+    this.#size = 0;
+    this.#keys = undefined;
+  }
+
+  #now() {
+    const changes = this.#file?.read();
+    if (changes !== undefined) {
+      this.#empty();
+      for (const change of changes) this.#change(change);
+    }
+    return this.#items;
+  }
+}
+
+// each storage's items, and what was set on it under a symbol, which doesn't
+// count as an item. Both are found by the proxy and by its target
+const insides = new WeakMap();
+
+function load(storage, name) {
+  const { items, symbols } = insides.get(storage);
+  return typeof name === \"symbol\" ? symbols.get(name) : (items.get(name) ?? undefined);
+}
+
+function store(storage, name, value) {
+  const { items, symbols } = insides.get(storage);
+  if (typeof name === \"symbol\") symbols.set(name, value);
+  else items.set(name, `${value}`);
+  return true;
+}
+
+// an item shows up as a property, unless the prototype has one of that name. The
+// target has no properties of its own
+const traps = {
+  get: (target, name, receiver) =>
+    name in target ? Reflect.get(target, name, receiver) : load(target, name),
+  has: (target, name) => name in target || load(target, name) !== undefined,
+  set(target, name, value, receiver) {
+    if (insides.get(receiver) !== insides.get(target)) {
+      return Reflect.set(target, name, value, receiver);
+    }
+    return store(target, name, value);
+  },
+  defineProperty: (target, name, change) =>
+    \"value\" in change ? store(target, name, change.value) : true,
+  deleteProperty(target, name) {
+    const { items, symbols } = insides.get(target);
+    (typeof name === \"symbol\" ? symbols : items).delete(name);
+    return true;
+  },
+  getOwnPropertyDescriptor(target, name) {
+    const value = name in target ? undefined : load(target, name);
+    if (value === undefined) return undefined;
+    return { value, writable: true, enumerable: true, configurable: true };
+  },
+  ownKeys: (target) => insides.get(target).items.keys,
+  preventExtensions() {
+    throw new TypeError(\"Cannot prevent extensions\");
+  },
+};
+
+function Storage() {
+  if (arguments[0] !== kConstructorKey) {
+    throw coded(Error, \"ERR_ILLEGAL_CONSTRUCTOR\", \"Illegal constructor\");
+  }
+  const storage = new Proxy(this, traps);
+  const inside = { items: new Items(arguments[1]), symbols: new Map() };
+  insides.set(this, inside);
+  insides.set(storage, inside);
+  internal.exotics.add(storage);
+  internal.transferable.markTransferMode(storage);
+  return storage;
+}
+
+function itemsOf(storage) {
+  const inside = insides.get(storage);
+  if (inside === undefined) throw new TypeError(\"Illegal invocation\");
+  return inside.items;
+}
+
+function need(given, count, method) {
+  if (given.length >= count) return;
+  const what = count === 1 ? \"1 argument\" : `${count} arguments`;
+  const message = `Failed to execute '${method}' on 'Storage': ${what} required`;
+  throw coded(TypeError, \"ERR_MISSING_ARGS\", message);
+}
+
+// node's functions say that they take no arguments, so these do too
+const methods = Object.getOwnPropertyDescriptors({
+  get length() {
+    return itemsOf(this).count;
+  },
+  clear() {
+    itemsOf(this).clear();
+  },
+  getItem() {
+    const items = itemsOf(this);
+    need(arguments, 1, \"getItem\");
+    return items.get(`${arguments[0]}`);
+  },
+  key() {
+    const items = itemsOf(this);
+    need(arguments, 1, \"key\");
+    return items.keys[arguments[0] | 0] ?? null;
+  },
+  removeItem() {
+    const items = itemsOf(this);
+    need(arguments, 1, \"removeItem\");
+    items.delete(`${arguments[0]}`);
+  },
+  setItem() {
+    const items = itemsOf(this);
+    need(arguments, 2, \"setItem\");
+    items.set(`${arguments[0]}`, `${arguments[1]}`);
+  },
+});
+methods.length.configurable = false;
+Object.defineProperties(Storage.prototype, methods);
+
+let session;
+let local;
+
+module.exports = {
+  Storage,
+  get sessionStorage() {
+    return (session ??= new Storage(kConstructorKey, inMemory));
+  },
+  get localStorage() {
+    if (location === \"\") {
+      internal.process().emitWarning(
+        \"localStorage is not available because --localstorage-file was not provided.\",
+        \"ExperimentalWarning\",
+      );
+      return undefined;
+    }
+    return (local ??= new Storage(kConstructorKey, location));
+  },
+};
+"
+}
+
+pub fn navigator() -> String {
+  "\"use strict\";
+
+// node's navigator and the web locks in it, from lib/internal/navigator.js and
+// lib/internal/locks.js, over what src/node_locks.cc does
+
+const internal = require(\"spark:internal\");
+
+// those that hold a lock together are all sharing it
+const admits = (held, { mode }) =>
+  held.size === 0 || (mode === \"shared\" && held.values().next().value.mode === \"shared\");
+
+// who holds which locks and who waits for one. It knows nothing of the callbacks
+// and promises behind a request, only how to tell whoever made it what came of it,
+// so that one table can come to serve many programs. Node's worker threads all
+// share theirs
+class LockTable {
+  #locks = new Map();
+
+  request(request) {
+    const { name, steal, ifAvailable } = request;
+    if (!this.#locks.has(name)) this.#locks.set(name, { held: new Set(), waiting: new Set() });
+    const { held, waiting } = this.#locks.get(name);
+    if (steal) {
+      const robbed = [...held];
+      held.clear();
+      held.add(request);
+      for (const old of robbed) old.tell(\"stolen\");
+      request.tell(\"granted\");
+    } else if (ifAvailable && (waiting.size > 0 || !admits(held, request))) {
+      request.tell(\"missed\");
+    } else {
+      waiting.add(request);
+      this.#grant(name);
+    }
+  }
+
+  // changes nothing for one that was stolen, or never granted
+  release(request) {
+    const { name } = request;
+    const held = this.#locks.get(name)?.held;
+    if (!held?.delete(request)) return;
+    this.#grant(name);
+    if (held.size === 0) this.#locks.delete(name);
+  }
+
+  // in the order they came. Whoever gets a lock may ask for more at once
+  #grant(name) {
+    const { held, waiting } = this.#locks.get(name);
+    for (const request of waiting) {
+      if (!admits(held, request)) return;
+      waiting.delete(request);
+      held.add(request);
+      request.tell(\"granted\");
+    }
+  }
+
+  query() {
+    const locks = [...this.#locks.values()];
+    const shown = (requests) =>
+      Array.from(requests, ({ name, mode, clientId }) => ({ name, mode, clientId }));
+    return {
+      held: locks.flatMap(({ held }) => shown(held)),
+      pending: locks.flatMap(({ waiting }) => shown(waiting)),
+    };
+  }
+}
+
+const table = new LockTable();
+const LOCK_STOLEN_ERROR = \"LOCK_STOLEN\";
+
+// the promise settles as what the callback gives does, and the lock is held until
+// then. Node never lets go of one whose callback throws before it returns, which
+// would leave everyone after it waiting
+function request(name, clientId, mode, steal, ifAvailable, callback) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const asked = { name, clientId, mode, steal, ifAvailable, tell };
+  const finish = (settle) => (result) => {
+    settle(result);
+    table.release(asked);
+  };
+  function tell(news) {
+    if (news === \"stolen\") return reject(new Error(LOCK_STOLEN_ERROR));
+    let result;
+    try {
+      result = Promise.resolve(callback(news === \"granted\" ? { name, mode, clientId } : null));
+    } catch (error) {
+      result = Promise.reject(error);
+    }
+    result.then(finish(resolve), finish(reject));
+  }
+  table.request(asked);
+  return promise;
+}
+
+internal.addBinding(\"locks\", () => ({
+  LOCK_MODE_SHARED: \"shared\",
+  LOCK_MODE_EXCLUSIVE: \"exclusive\",
+  LOCK_STOLEN_ERROR,
+  request,
+  query: async () => table.query(),
+}));
+
+const load = internal.port(require, {
+  \"internal/navigator\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectDefineProperties,
+      ObjectFreeze,
+      StringPrototypeIndexOf,
+      StringPrototypeSlice,
+      StringPrototypeToUpperCase,
+      Symbol,
+    } = primordials;
+
+    const {
+      ERR_ILLEGAL_CONSTRUCTOR,
+    } = require('internal/errors').codes;
+
+    const {
+      kEnumerableProperty,
+    } = require('internal/util');
+
+    const {
+      getAvailableParallelism,
+    } = internalBinding('os');
+
+    const kInitialize = Symbol('kInitialize');
+
+    const {
+      platform,
+      arch,
+      version: nodeVersion,
+    } = require('internal/process/per_thread');
+
+    const {
+      getDefaultLocale,
+    } = internalBinding('config');
+
+    /**
+     * @param {string} arch
+     * @param {string} platform
+     * @returns {string}
+     */
+    function getNavigatorPlatform(arch, platform) {
+      if (platform === 'darwin') {
+        // On macOS, modern browsers return 'MacIntel' even if running on Apple Silicon.
+        return 'MacIntel';
+      } else if (platform === 'win32') {
+        // On Windows, modern browsers return 'Win32' even if running on a 64-bit version of Windows.
+        // https://developer.mozilla.org/en-US/docs/Web/API/Navigator/platform#usage_notes
+        return 'Win32';
+      } else if (platform === 'linux') {
+        if (arch === 'ia32') {
+          return 'Linux i686';
+        } else if (arch === 'x64') {
+          return 'Linux x86_64';
+        }
+        return `Linux ${arch}`;
+      } else if (platform === 'freebsd') {
+        if (arch === 'ia32') {
+          return 'FreeBSD i386';
+        } else if (arch === 'x64') {
+          return 'FreeBSD amd64';
+        }
+        return `FreeBSD ${arch}`;
+      } else if (platform === 'openbsd') {
+        if (arch === 'ia32') {
+          return 'OpenBSD i386';
+        } else if (arch === 'x64') {
+          return 'OpenBSD amd64';
+        }
+        return `OpenBSD ${arch}`;
+      } else if (platform === 'sunos') {
+        if (arch === 'ia32') {
+          return 'SunOS i86pc';
+        }
+        return `SunOS ${arch}`;
+      } else if (platform === 'aix') {
+        return 'AIX';
+      }
+      return `${StringPrototypeToUpperCase(platform[0])}${StringPrototypeSlice(platform, 1)} ${arch}`;
+    }
+
+    class Navigator {
+      // Private properties are used to avoid brand validations: reading a private
+      // field from a non-Navigator receiver throws a TypeError on its own.
+      #availableParallelism;
+      #locks;
+      #userAgent;
+      #platform;
+      #languages;
+
+      constructor() {
+        if (arguments[0] === kInitialize) {
+          return;
+        }
+        throw new ERR_ILLEGAL_CONSTRUCTOR();
+      }
+
+      /**
+       * @returns {number}
+       */
+      get hardwareConcurrency() {
+        this.#availableParallelism ??= getAvailableParallelism();
+        return this.#availableParallelism;
+      }
+
+      /**
+       * @returns {LockManager}
+       */
+      get locks() {
+        this.#locks ??= require('internal/locks').locks;
+        return this.#locks;
+      }
+
+      /**
+       * @returns {string}
+       */
+      get language() {
+        // `language` does not read a private field, so brand-check explicitly
+        // to keep parity with the other getters when called on a non-Navigator
+        // receiver (e.g. `Navigator.prototype.language`).
+        this.#languages; // eslint-disable-line no-unused-expressions
+        // The default locale might be changed dynamically, so always invoke the
+        // binding.
+        return getDefaultLocale() || 'en-US';
+      }
+
+      /**
+       * @returns {Array<string>}
+       */
+      get languages() {
+        this.#languages ??= ObjectFreeze([this.language]);
+        return this.#languages;
+      }
+
+      /**
+       * @returns {string}
+       */
+      get userAgent() {
+        this.#userAgent ??= `Node.js/${StringPrototypeSlice(nodeVersion, 1, StringPrototypeIndexOf(nodeVersion, '.'))}`;
+        return this.#userAgent;
+      }
+
+      /**
+       * @returns {string}
+       */
+      get platform() {
+        this.#platform ??= getNavigatorPlatform(arch, platform);
+        return this.#platform;
+      }
+    }
+
+    ObjectDefineProperties(Navigator.prototype, {
+      hardwareConcurrency: kEnumerableProperty,
+      language: kEnumerableProperty,
+      languages: kEnumerableProperty,
+      userAgent: kEnumerableProperty,
+      platform: kEnumerableProperty,
+      locks: kEnumerableProperty,
+    });
+
+    module.exports = {
+      getNavigatorPlatform,
+      kInitialize,
+      navigator: new Navigator(kInitialize),
+      Navigator,
+    };
+  },
+
+  \"internal/locks\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectDefineProperties,
+      Promise,
+      PromisePrototypeThen,
+      PromiseResolve,
+      SafePromisePrototypeFinally,
+      Symbol,
+      SymbolToStringTag,
+    } = primordials;
+
+    const {
+      ERR_ILLEGAL_CONSTRUCTOR,
+      ERR_INVALID_THIS,
+    } = require('internal/errors').codes;
+    const {
+      kEmptyObject,
+      lazyDOMException,
+      kEnumerableProperty,
+    } = require('internal/util');
+    const {
+      validateAbortSignal,
+      validateFunction,
+    } = require('internal/validators');
+    const { threadId } = require('internal/worker');
+    const {
+      converters,
+      createEnumConverter,
+      createDictionaryConverter,
+    } = require('internal/webidl');
+    const dc = require('diagnostics_channel');
+
+    const locks = internalBinding('locks');
+    const lockRequestStartChannel = dc.channel('locks.request.start');
+    const lockRequestGrantChannel = dc.channel('locks.request.grant');
+    const lockRequestMissChannel = dc.channel('locks.request.miss');
+    const lockRequestEndChannel = dc.channel('locks.request.end');
+
+    const kName = Symbol('kName');
+    const kMode = Symbol('kMode');
+    const kConstructLock = Symbol('kConstructLock');
+    const kConstructLockManager = Symbol('kConstructLockManager');
+
+    // WebIDL dictionary LockOptions
+    const convertLockOptions = createDictionaryConverter('LockOptions', [
+      {
+        key: 'mode',
+        converter: createEnumConverter('LockMode', [
+          'shared',
+          'exclusive',
+        ]),
+        defaultValue: () => 'exclusive',
+      },
+      {
+        key: 'ifAvailable',
+        converter: (value) => !!value,
+        defaultValue: () => false,
+      },
+      {
+        key: 'steal',
+        converter: (value) => !!value,
+        defaultValue: () => false,
+      },
+      {
+        key: 'signal',
+        converter: converters.object,
+      },
+    ]);
+
+    // https://w3c.github.io/web-locks/#api-lock
+    class Lock {
+      constructor(symbol = undefined, name, mode) {
+        if (symbol !== kConstructLock) {
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+        }
+        this[kName] = name;
+        this[kMode] = mode;
+      }
+
+      get name() {
+        if (this instanceof Lock) {
+          return this[kName];
+        }
+        throw new ERR_INVALID_THIS('Lock');
+      }
+
+      get mode() {
+        if (this instanceof Lock) {
+          return this[kMode];
+        }
+        throw new ERR_INVALID_THIS('Lock');
+      }
+    }
+
+    ObjectDefineProperties(Lock.prototype, {
+      name: kEnumerableProperty,
+      mode: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        value: 'Lock',
+        writable: false,
+        enumerable: false,
+        configurable: true,
+      },
+    });
+
+    // Helper to create Lock objects from internal C++ lock data
+    function createLock(internalLock) {
+      return internalLock === null ? null : new Lock(kConstructLock, internalLock.name, internalLock.mode);
+    }
+
+    // Convert LOCK_STOLEN_ERROR to AbortError DOMException
+    function convertLockError(error) {
+      if (error?.message === locks.LOCK_STOLEN_ERROR) {
+        return lazyDOMException('The operation was aborted', 'AbortError');
+      }
+      return error;
+    }
+
+    function publishLockRequestStart(name, mode) {
+      if (lockRequestStartChannel.hasSubscribers) {
+        lockRequestStartChannel.publish({ name, mode });
+      }
+    }
+
+    function publishLockRequestGrant(name, mode) {
+      if (lockRequestGrantChannel.hasSubscribers) {
+        lockRequestGrantChannel.publish({ name, mode });
+      }
+    }
+
+    function publishLockRequestMiss(name, mode, ifAvailable) {
+      if (ifAvailable && lockRequestMissChannel.hasSubscribers) {
+        lockRequestMissChannel.publish({ name, mode });
+      }
+    }
+
+    function publishLockRequestEnd(name, mode, ifAvailable, steal, error) {
+      if (lockRequestEndChannel.hasSubscribers) {
+        lockRequestEndChannel.publish({ name, mode, ifAvailable, steal, error });
+      }
+    }
+
+    // https://w3c.github.io/web-locks/#api-lock-manager
+    class LockManager {
+      constructor(symbol = undefined) {
+        if (symbol !== kConstructLockManager) {
+          throw new ERR_ILLEGAL_CONSTRUCTOR();
+        }
+      }
+
+      /**
+       * Request a Web Lock for a named resource.
+       * @param {string} name - The name of the lock resource
+       * @param {object} [options] - Lock options (optional)
+       * @param {string} [options.mode] - Lock mode: 'exclusive' or 'shared' default is exclusive
+       * @param {boolean} [options.ifAvailable] - Only grant if immediately available
+       * @param {boolean} [options.steal] - Steal existing locks with same name
+       * @param {AbortSignal} [options.signal] - Signal to abort pending lock request
+       * @param {Function} [callback] - Function called when lock is granted
+       * @returns {Promise} Promise that resolves when the lock is released
+       * @throws {TypeError} When name is not a string or callback is not a function
+       * @throws {DOMException} When validation fails or operation is not supported
+       */
+      // https://w3c.github.io/web-locks/#api-lock-manager-request
+      async request(name, options, callback = undefined) {
+        if (callback === undefined) {
+          callback = options;
+          options = undefined;
+        }
+
+        name = converters.DOMString(name);
+        validateFunction(callback, 'callback');
+
+        if (options === undefined || typeof options === 'function') {
+          options = kEmptyObject;
+        }
+
+        // Convert LockOptions dictionary
+        options = convertLockOptions(options);
+
+        const { mode, ifAvailable, steal, signal } = options;
+
+        validateAbortSignal(signal, 'options.signal');
+
+        if (signal) {
+          signal.throwIfAborted();
+        }
+
+        if (name[0] === '-') {
+          // If name starts with U+002D HYPHEN-MINUS (-), then reject promise with a
+          // \"NotSupportedError\" DOMException.
+          throw lazyDOMException('Lock name may not start with hyphen',
+                                 'NotSupportedError');
+        }
+
+        if (ifAvailable === true && steal === true) {
+          // If both options' steal dictionary member and option's
+          // ifAvailable dictionary member are true, then reject promise with a
+          // \"NotSupportedError\" DOMException.
+          throw lazyDOMException('ifAvailable and steal are mutually exclusive',
+                                 'NotSupportedError');
+        }
+
+        if (mode !== locks.LOCK_MODE_EXCLUSIVE && steal === true) {
+          // If options' steal dictionary member is true and options' mode
+          // dictionary member is not \"exclusive\", then return a promise rejected
+          // with a \"NotSupportedError\" DOMException.
+          throw lazyDOMException(`mode: \"${locks.LOCK_MODE_SHARED}\" and steal are mutually exclusive`,
+                                 'NotSupportedError');
+        }
+
+        if (signal && (steal === true || ifAvailable === true)) {
+          // If options' signal dictionary member is present, and either of
+          // options' steal dictionary member or options' ifAvailable dictionary
+          // member is true, then return a promise rejected with a
+          // \"NotSupportedError\" DOMException.
+          throw lazyDOMException('signal cannot be used with steal or ifAvailable',
+                                 'NotSupportedError');
+        }
+
+        const clientId = `node-${process.pid}-${threadId}`;
+        publishLockRequestStart(name, mode);
+
+        // Handle requests with AbortSignal
+        if (signal) {
+          return new Promise((resolve, reject) => {
+            let lockGranted = false;
+
+            const abortListener = () => {
+              if (!lockGranted) {
+                reject(signal.reason || lazyDOMException('The operation was aborted', 'AbortError'));
+              }
+            };
+
+            signal.addEventListener('abort', abortListener, { once: true });
+
+            const wrappedCallback = (lock) => {
+              return PromisePrototypeThen(PromiseResolve(), () => {
+                if (signal.aborted) {
+                  return undefined;
+                }
+                lockGranted = true;
+                publishLockRequestGrant(name, mode);
+
+                return callback(createLock(lock));
+              });
+            };
+
+            try {
+              const released = locks.request(
+                name,
+                clientId,
+                mode,
+                steal,
+                ifAvailable,
+                wrappedCallback,
+              );
+
+              // When released promise settles, clean up listener and resolve main promise
+              SafePromisePrototypeFinally(
+                PromisePrototypeThen(
+                  released,
+                  (result) => {
+                    publishLockRequestEnd(name, mode, ifAvailable, steal, undefined);
+                    resolve(result);
+                  },
+                  (error) => {
+                    const convertedError = convertLockError(error);
+                    publishLockRequestEnd(name, mode, ifAvailable, steal, convertedError);
+                    reject(convertedError);
+                  },
+                ),
+                () => signal.removeEventListener('abort', abortListener),
+              );
+            } catch (error) {
+              signal.removeEventListener('abort', abortListener);
+              const convertedError = convertLockError(error);
+              publishLockRequestEnd(name, mode, ifAvailable, steal, convertedError);
+              reject(convertedError);
+            }
+          });
+        }
+
+        // When ifAvailable: true and lock is not available, C++ passes null to indicate no lock granted
+        const wrapCallback = (internalLock) => {
+          if (internalLock === null) {
+            publishLockRequestMiss(name, mode, ifAvailable);
+          } else {
+            publishLockRequestGrant(name, mode);
+          }
+          const lock = createLock(internalLock);
+          return callback(lock);
+        };
+
+        // Standard request without signal
+        try {
+          const result = await locks.request(name, clientId, mode, steal, ifAvailable, wrapCallback);
+          publishLockRequestEnd(name, mode, ifAvailable, steal, undefined);
+
+          return result;
+        } catch (error) {
+          const convertedError = convertLockError(error);
+          publishLockRequestEnd(name, mode, ifAvailable, steal, convertedError);
+          throw convertedError;
+        }
+      }
+
+      /**
+       * Query the current state of locks for this environment.
+       * @returns {Promise<{held: Array<object>, pending: Array<object>}>} Promise resolving to lock manager snapshot
+       */
+      // https://w3c.github.io/web-locks/#api-lock-manager-query
+      async query() {
+        if (this instanceof LockManager) {
+          return locks.query();
+        }
+        throw new ERR_INVALID_THIS('LockManager');
+      }
+    }
+
+    ObjectDefineProperties(LockManager.prototype, {
+      request: kEnumerableProperty,
+      query: kEnumerableProperty,
+      [SymbolToStringTag]: {
+        __proto__: null,
+        value: 'LockManager',
+        writable: false,
+        enumerable: false,
+        configurable: true,
+      },
+    });
+
+    module.exports = {
+      Lock,
+      LockManager,
+      locks: new LockManager(kConstructLockManager),
+    };
+  },
+}, {
+  // the program's only thread, for now
+  \"internal/worker\": () => ({ threadId: 0 }),
+});
+
+module.exports = load(\"internal/navigator\");
 "
 }

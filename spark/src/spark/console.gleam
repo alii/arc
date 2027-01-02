@@ -37,6 +37,11 @@ pub fn builtin() -> Builtin(host) {
       "timeLog",
       "trace",
       "warn",
+      "profile",
+      "profileEnd",
+      "timeStamp",
+      "context",
+      "createTask",
     ],
     globals: ["console"],
   )

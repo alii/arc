@@ -2726,12 +2726,16 @@ const files = {
       setFips,
       webcrypto,
       subtle,
-      // the web's crypto global is the same object as webcrypto
+      // these are for the web's globals. The crypto one is the same as webcrypto
       crypto: webcrypto,
+      Crypto,
+      SubtleCrypto,
     };
 
     Object.defineProperties(module.exports, {
       crypto: { enumerable: false },
+      Crypto: { enumerable: false },
+      SubtleCrypto: { enumerable: false },
       prng: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       pseudoRandomBytes: { value: randomBytes, enumerable: false, configurable: true, writable: true },
       rng: { value: randomBytes, enumerable: false, configurable: true, writable: true },

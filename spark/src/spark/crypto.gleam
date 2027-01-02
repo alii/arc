@@ -95,7 +95,7 @@ pub fn builtin() -> Builtin(host) {
       "timingSafeEqual", "Hash", "Hmac", "getRandomValues", "webcrypto",
       "subtle",
     ],
-    globals: ["crypto"],
+    globals: ["crypto", "Crypto", "SubtleCrypto"],
   )
 }
 

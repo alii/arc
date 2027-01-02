@@ -199,10 +199,11 @@ pub fn builtin() -> Builtin(host) {
       ]
     },
     dependencies: ["spark:errors", "spark:domexception"],
-    optional: [],
+    optional: ["spark:blob"],
     exports: [
-      "Buffer", "INSPECT_MAX_BYTES", "atob", "btoa", "constants", "isAscii",
-      "isLatin1", "isUtf8", "kMaxLength", "kStringMaxLength",
+      "Blob", "Buffer", "File", "INSPECT_MAX_BYTES", "atob", "btoa", "constants",
+      "isAscii", "isLatin1", "isUtf8", "kMaxLength", "kStringMaxLength",
+      "resolveObjectURL",
     ],
     globals: ["Buffer", "atob", "btoa"],
   )

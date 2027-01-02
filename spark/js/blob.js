@@ -4,8 +4,7 @@
 // Node keeps their bytes in a c++ store, which we write out below
 
 const internal = require("spark:internal");
-// these files use the webidl helpers that come with the web streams
-require("node:stream/web");
+const { URL } = require("node:url");
 
 internal.addLoader(shared, own);
 
@@ -26,37 +25,57 @@ function joined(parts) {
   return all;
 }
 
-// holds a blob's bytes in one piece. Node reads them through a reader that
-// gives one piece and then says it's done
+const { kClone, kDeserialize, markTransferMode } = internal.transferable;
+
+// a blob's bytes, in the pieces it was made from. Node reads them through a
+// reader that gives a piece at a time and then says it's done
 class Stored {
-  constructor(bytes) {
-    this.bytes = bytes;
+  constructor(pieces) {
+    markTransferMode(this, true, false);
+    this.pieces = pieces;
+  }
+
+  [kClone]() {
+    return { data: this.pieces, deserializeInfo: "blob:Stored" };
+  }
+
+  [kDeserialize](pieces) {
+    this.pieces = pieces;
   }
 
   getReader() {
-    let given = false;
-    const bytes = this.bytes;
+    const { pieces } = this;
+    let at = 0;
     return {
       pull(callback) {
-        if (given || bytes.byteLength === 0) {
-          callback(0);
-          return;
-        }
-        given = true;
-        callback(1, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        if (at === pieces.length) callback(0);
+        else callback(1, pieces[at++].slice().buffer);
       },
       setWakeup() {},
     };
   }
 
   slice(start, end) {
-    return new Stored(this.bytes.subarray(start, end));
+    const pieces = [];
+    for (const piece of this.pieces) {
+      const part = piece.subarray(Math.max(start, 0), Math.max(end, 0));
+      if (part.byteLength > 0) pieces.push(part);
+      start -= piece.byteLength;
+      end -= piece.byteLength;
+    }
+    return new Stored(pieces);
   }
 }
 
+// what URL.createObjectURL has given out
+const dataObjects = new Map();
+
 const blob = {
   createBlob(sources) {
-    return new Stored(joined(sources.map((source) => (source instanceof Stored ? source.bytes : source))));
+    const pieces = sources.flatMap((source) =>
+      source instanceof Stored ? source.pieces : source.byteLength > 0 ? [source] : [],
+    );
+    return new Stored(pieces);
   },
   createBlobFromFilePath() {
     throw notHere("a blob backed by a file");
@@ -64,16 +83,23 @@ const blob = {
   concat(buffers) {
     return joined(buffers).buffer;
   },
-  getDataObject() {
-    return undefined;
+  storeDataObject(id, handle, size, type) {
+    dataObjects.set(id, [handle, size, type]);
+  },
+  getDataObject(id) {
+    return dataObjects.get(id);
+  },
+  revokeObjectURL(url) {
+    const [base, id, ...rest] = URL.parse(url)?.pathname.split(":") ?? [];
+    if (base === "nodedata" && rest.length === 0) dataObjects.delete(id);
   },
 };
+internal.addBinding("blob", () => blob);
 
 const shims = {
   process: internal.process,
   primordials: internal.primordials,
   internalBinding(name) {
-    if (name === "blob") return blob;
     if (name === "buffer") {
       return { ...internal.internalBinding("buffer"), kMaxLength: require("node:buffer").kMaxLength };
     }
@@ -81,7 +107,9 @@ const shims = {
   },
   fallback: internal.find,
   timers: () => require("node:timers"),
-  "internal/url": () => require("node:url"),
+  "internal/url": () => ({ URL }),
+  "internal/webstreams/encoding": () => require("node:stream/web"),
+  "internal/webstreams/readablestream": () => require("node:stream/web"),
 };
 
 const files = {
@@ -826,15 +854,16 @@ const files = {
   "blob": function (module, exports, require, process, primordials, internalBinding) {
     "use strict";
 
-    const { Blob, kHandle } = require("internal/blob");
+    const { Blob, kHandle, resolveObjectURL } = require("internal/blob");
     const { File } = require("internal/file");
 
-    module.exports = { Blob, File };
+    module.exports = { Blob, File, resolveObjectURL };
 
-    // fetch uses this to send a blob's bytes without waiting on a stream
-    Object.defineProperty(module.exports, "bytesOf", {
-      value: (blob) => blob[kHandle].bytes,
-      enumerable: false,
+    Object.defineProperties(module.exports, {
+      // fetch uses this to send a blob's bytes without waiting on a stream
+      bytesOf: { value: (blob) => joined(blob[kHandle].pieces) },
+      // and structuredClone this, to make a clone's
+      Stored: { value: Stored },
     });
   },
 };

@@ -2560,3 +2560,22 @@ Object.defineProperties(module.exports, {
     },
   },
 });
+
+// these load what's behind them when first read. Then they are plain values
+for (const name of ["Blob", "resolveObjectURL", "File"]) {
+  const settle = (value) =>
+    Object.defineProperty(module.exports, name, {
+      __proto__: null,
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  Object.defineProperty(module.exports, name, {
+    __proto__: null,
+    get: () => settle(require("spark:blob")[name])[name],
+    set: settle,
+    enumerable: true,
+    configurable: true,
+  });
+}

@@ -128,15 +128,32 @@ describe_slots([], St, Cells, Id, _, _, Made) ->
 
 describe_each(St, Id) ->
     {Keys, St1} = 'arc@rt@obj':own_keys(St, Id),
-    {Pairs, St2} = lists:mapfoldl(fun(K, Before) ->
-        {{?SOME, Property}, Read} = 'arc@rt@obj':get_own_property(Before, Id, K),
-        {Described, After} = describe(Read, Property),
-        {{K, Described}, After}
-    end, St1, Keys),
-    case arc_rt_copying_ffi:of_pairs(St2, Pairs) of
-        {made, Made, St3} -> {done, Made, St3};
-        not_plain -> miss
+    case describe_keys(Keys, St1, Id) of
+        miss -> miss;
+        {Pairs, St2} ->
+            case arc_rt_copying_ffi:of_pairs(St2, Pairs) of
+                {made, Made, St3} -> {done, Made, St3};
+                not_plain -> miss
+            end
     end.
+
+describe_keys([], St, _) -> {[], St};
+describe_keys([K | Keys], St, Id) ->
+    {{?SOME, Property}, Read} = 'arc@rt@obj':get_own_property(St, Id, K),
+    case has_no_value_yet(Read, Property) of
+        true -> miss;
+        false ->
+            {Described, St1} = describe(Read, Property),
+            case describe_keys(Keys, St1, Id) of
+                miss -> miss;
+                {Pairs, St2} -> {[{K, Described} | Pairs], St2}
+            end
+    end.
+
+%% a host's own code then has to give it one, see host.lazy_getter
+has_no_value_yet(St, {?ACCESSORPROPERTY_TAG, {?SOME, Get}, _, _, _, _}) ->
+    'arc@rt@obj':is_lazy_getter(St, Get);
+has_no_value_yet(_, _) -> false.
 
 object_proto(St) -> ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)).
 
@@ -318,8 +335,12 @@ described_in(St, Props, K) ->
     case Props of
         #{?KEY_ID(K) := [V | Meta]} -> described_data(St, V, Meta);
         #{?KEY_ID(K) := {T, V, Meta}} when ?IS_TEXT_OF(T, K) -> described_data(St, V, Meta);
-        #{?KEY_ID(K) := {T, {?ACCESSORPROPERTY_TAG, G, S, E, C, _}}} when ?IS_TEXT_OF(T, K) ->
-            described_as(St, ?OF_ACCESSOR, value(G, undefined), value(S, undefined), E, C);
+        #{?KEY_ID(K) := {T, {?ACCESSORPROPERTY_TAG, G, S, E, C, _} = Property}} when ?IS_TEXT_OF(T, K) ->
+            case has_no_value_yet(St, Property) of
+                true -> miss;
+                false ->
+                    described_as(St, ?OF_ACCESSOR, value(G, undefined), value(S, undefined), E, C)
+            end;
         #{?KEY_ID(K) := _} -> miss;
         _ -> {done, undefined, St}
     end.

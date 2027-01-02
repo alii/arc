@@ -5,7 +5,7 @@
 
 const internal = require("spark:internal");
 const { Buffer } = require("node:buffer");
-const { described } = require("spark:structured_clone");
+const { described, inBounds } = require("spark:structured_clone");
 
 const { kind, tracksLength, plainBytes, plainValue } = native;
 
@@ -173,8 +173,7 @@ class Writer {
   }
 
   refuseValue(value) {
-    const itsKind = typeof value === "object" ? kind(value) : undefined;
-    this.refuse(`${described(value, itsKind)} could not be cloned.`);
+    this.refuse(`${described(value)} could not be cloned.`);
   }
 
   string(value) {
@@ -367,6 +366,7 @@ class Writer {
 
   view(view) {
     if (this.hostViews) return this.host(view);
+    if (!inBounds(view)) return this.refuseValue(view);
     const name = viewName(view);
     this.byte(tags.view);
     this.varint(views.find(([, Kind]) => Kind.name === name)[0]);

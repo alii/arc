@@ -97,6 +97,17 @@ pub fn resize_transfer_and_detach_after_pieces_test() {
     == "'12000 5 6 7,6000 6 0,true,0,8000,6,0'"
 }
 
+pub fn transfer_without_a_new_length_keeps_the_pieces_test() {
+  assert eval_string(big <> "a[1023] = 1;
+      var moved = a.buffer.transfer();
+      var b = new Uint8Array(moved);
+      b[1024] = 2;
+      var grows = new ArrayBuffer(4, { maxByteLength: 8 });
+      new Uint8Array(grows)[3] = 3;
+      var fixed = grows.transfer().transferToFixedLength();
+      [a.length, b.length, b[1023], b[1024], grows.detached, fixed.resizable, new Uint8Array(fixed)[3]].join()") == "'0,100000,1,2,true,false,3'"
+}
+
 pub fn a_small_buffer_behaves_the_same_test() {
   assert eval_string(
       "var a = new Uint8Array(64);

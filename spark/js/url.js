@@ -1,8 +1,7 @@
 "use strict";
 
-// node's lib/internal/url.js and lib/url.js over a native parser. We don't
-// have URLPattern, URL.createObjectURL or URL.revokeObjectURL, and url.parse
-// gives no warning
+// node's lib/internal/url.js and lib/url.js over a native parser, where
+// url.parse gives no warning
 
 const {
   typeError,
@@ -17,7 +16,8 @@ const { Buffer } = require("node:buffer");
 const querystring = require("node:querystring");
 const { encodeStr, hexTable, isHexTable } = require("spark:querystring");
 const process = require("node:process");
-const { markTransferMode } = require("spark:internal").transferable;
+const internal = require("spark:internal");
+const { markTransferMode } = internal.transferable;
 
 const CHAR_TAB = 9;
 const CHAR_LINE_FEED = 10;
@@ -93,36 +93,6 @@ function validateObject(value, name, allowObjects = false) {
   if (!fine) throw invalidArgType(name, "Object", value);
 }
 
-function isHexByte(byte) {
-  return (
-    (byte >= 0x30 && byte <= 0x39) ||
-    (byte >= 0x41 && byte <= 0x46) ||
-    (byte >= 0x61 && byte <= 0x66)
-  );
-}
-
-// node's internal/data_url percentDecode
-function percentDecode(input) {
-  const length = input.length;
-  const output = new Uint8Array(length);
-  let j = 0;
-  for (let i = 0; i < length; ++i) {
-    const byte = input[i];
-    if (byte !== 0x25) {
-      output[j++] = byte;
-    } else if (!(isHexByte(input[i + 1]) && isHexByte(input[i + 2]))) {
-      output[j++] = 0x25;
-    } else {
-      output[j++] = Number.parseInt(
-        String.fromCharCode(input[i + 1], input[i + 2]),
-        16,
-      );
-      i += 2;
-    }
-  }
-  return length === j ? output : output.subarray(0, j);
-}
-
 // the code below calls these with `new`, like node's error classes
 function ERR_ARG_NOT_ITERABLE(name) {
   return typeError("ERR_ARG_NOT_ITERABLE", `${name} must be iterable`);
@@ -168,6 +138,8 @@ function ERR_INVALID_TUPLE(name, kind) {
 
 function ERR_INVALID_URL(input, base = null) {
   const error = typeError("ERR_INVALID_URL", "Invalid URL");
+  // node makes this one in c++, so as a string it goes without its code
+  delete error.toString;
   error.input = input;
   if (base != null) error.base = base;
   return error;
@@ -843,41 +815,7 @@ class URLSearchParams {
     if (typeof this !== "object" || this === null || !(#searchParams in this))
       throw new ERR_INVALID_THIS("URLSearchParams");
 
-    const a = this.#searchParams;
-    const len = a.length;
-
-    if (len <= 2) {
-    } else if (len < 100) {
-      for (let i = 2; i < len; i += 2) {
-        const curKey = a[i];
-        const curVal = a[i + 1];
-        let j;
-        for (j = i - 2; j >= 0; j -= 2) {
-          if (a[j] > curKey) {
-            a[j + 2] = a[j];
-            a[j + 3] = a[j + 1];
-          } else {
-            break;
-          }
-        }
-        a[j + 2] = curKey;
-        a[j + 3] = curVal;
-      }
-    } else {
-      const lBuffer = new Array(len);
-      const rBuffer = new Array(len);
-      for (let step = 2; step < len; step *= 2) {
-        for (let start = 0; start < len - 2; start += 2 * step) {
-          const mid = start + step;
-          let end = mid + step;
-          end = end < len ? end : len;
-          if (mid > end)
-            continue;
-          merge(a, start, mid, end, lBuffer, rBuffer);
-        }
-      }
-    }
-
+    this.#searchParams = native.sortPairs(...this.#searchParams);
     this.#markUpdated();
   }
 
@@ -1293,6 +1231,36 @@ class URL {
   }
 }
 
+function createObjectURL(obj) {
+  const { isBlob, kHandle } = internal.find("internal/blob");
+  if (!isBlob(obj)) throw new ERR_INVALID_ARG_TYPE("obj", "Blob", obj);
+  const id = internal.find("internal/crypto/random").randomUUID();
+  internal.internalBinding("blob").storeDataObject(id, obj[kHandle], obj.size, obj.type);
+  return `blob:nodedata:${id}`;
+}
+
+function revokeObjectURL(url) {
+  if (arguments.length === 0) throw new ERR_MISSING_ARGS("url");
+  internal.internalBinding("blob").revokeObjectURL(`${url}`);
+}
+
+Object.defineProperties(URL, {
+  createObjectURL: {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value: createObjectURL,
+  },
+  revokeObjectURL: {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value: revokeObjectURL,
+  },
+});
+
 Object.defineProperties(URL.prototype, {
   [Symbol.toStringTag]: { __proto__: null, configurable: true, value: "URL" },
   toString: kEnumerableProperty,
@@ -1434,34 +1402,6 @@ function serializeParams(array) {
   return pairs.join("&");
 }
 
-function merge(out, start, mid, end, lBuffer, rBuffer) {
-  const sizeLeft = mid - start;
-  const sizeRight = end - mid;
-  let l, r, o;
-
-  for (l = 0; l < sizeLeft; l++)
-    lBuffer[l] = out[start + l];
-  for (r = 0; r < sizeRight; r++)
-    rBuffer[r] = out[mid + r];
-
-  l = 0;
-  r = 0;
-  o = start;
-  while (l < sizeLeft && r < sizeRight) {
-    if (lBuffer[l] <= rBuffer[r]) {
-      out[o++] = lBuffer[l++];
-      out[o++] = lBuffer[l++];
-    } else {
-      out[o++] = rBuffer[r++];
-      out[o++] = rBuffer[r++];
-    }
-  }
-  while (l < sizeLeft)
-    out[o++] = lBuffer[l++];
-  while (r < sizeRight)
-    out[o++] = rBuffer[r++];
-}
-
 function domainToASCII(domain) {
   if (arguments.length < 1)
     throw new ERR_MISSING_ARGS("domain");
@@ -1537,10 +1477,7 @@ function getPathBufferFromURLWin32(url) {
 
   pathname = pathname.replace(FORWARD_SLASH, "\\");
 
-  const decodedu8 = percentDecode(Buffer.from(pathname, "utf8"));
-  const decodedPathname = Buffer.from(decodedu8.buffer,
-                                      decodedu8.byteOffset,
-                                      decodedu8.byteLength);
+  const decodedPathname = Buffer.from(native.percentDecode(pathname));
   if (hostname !== "") {
 
     const prefix = Buffer.from("\\\\", "ascii");
@@ -1583,12 +1520,7 @@ function getPathBufferFromURLPosix(url) {
   if (url.hostname !== "") {
     throw new ERR_INVALID_FILE_URL_HOST(platform);
   }
-  const pathname = url.pathname;
-
-  const u8 = percentDecode(Buffer.from(pathname, "utf8"));
-  return Buffer.from(u8.buffer,
-                     u8.byteOffset,
-                     u8.byteLength);
+  return Buffer.from(native.percentDecode(url.pathname));
 }
 
 function fileURLToPath(path, options = kEmptyObject) {
@@ -2418,6 +2350,27 @@ function pathToFileURL(path, options) {
   return _pathToFileURL(path, options);
 }
 
+// node's lib/internal/data_url.js, which gives "failure" or the type and the
+// bytes of a data: url
+function dataURLProcessor(url) {
+  const { MIMEType } = internal.find("internal/mime");
+  const end = url.href.indexOf("#");
+  const text = url.href.slice("data:".length, end === -1 ? undefined : end);
+  const comma = text.indexOf(",");
+  if (comma === -1) return "failure";
+  let type = text.slice(0, comma).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
+  let body = text.slice(comma + 1);
+  const plain = type.replace(/; *base64$/i, "");
+  body = plain === type ? native.percentDecode(body) : native.percentDecodeBase64(body);
+  if (body === undefined) return "failure";
+  type = plain;
+  if (type.startsWith(";")) type = `text/plain${type}`;
+  return {
+    mimeType: MIMEType.parse(type) ?? new MIMEType("text/plain;charset=US-ASCII"),
+    body: new Uint8Array(body),
+  };
+}
+
 // what node's own files ask of lib/internal/url.js
 const internalUrl = {
   fileURLToPath,
@@ -2439,8 +2392,12 @@ const internalUrl = {
   hostlessProtocol,
   slashedProtocol,
 };
-require("spark:internal").addLoader(
-  (id) => (id === "internal/url" ? internalUrl : undefined),
+internal.addLoader(
+  (id) => {
+    if (id === "internal/url") return internalUrl;
+    if (id === "internal/data_url") return { dataURLProcessor };
+    return undefined;
+  },
   (id) => {
     throw new Error("no module " + id + " here");
   },
@@ -2454,6 +2411,12 @@ module.exports = {
   format: urlFormat,
 
   URL,
+  get URLPattern() {
+    return (this.URLPattern = require("spark:url_pattern").URLPattern);
+  },
+  set URLPattern(value) {
+    Object.defineProperty(this, "URLPattern", { value, writable: true });
+  },
   URLSearchParams,
   domainToASCII,
   domainToUnicode,

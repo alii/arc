@@ -6,13 +6,9 @@
 
 const loop = require("spark:loop");
 const internal = require("spark:internal");
+const { transferable } = internal;
 const { validateObject } = internal.load("internal/validators");
 const { codes } = internal.load("internal/errors");
-
-let startedAt;
-loop.atStart(() => {
-  startedAt = native.now();
-});
 
 const load = internal.port(require, {
   "internal/event_target": function (module, exports, require, process, primordials, internalBinding) {
@@ -1639,7 +1635,7 @@ const load = internal.port(require, {
   },
 }, {
   util: () => internal.load("internal/util/inspect"),
-  "internal/perf/utils": () => ({ now: () => native.now() - startedAt }),
+  "internal/perf/utils": () => ({ now: () => native.now() - loop.startedAt.clock }),
   "internal/deps/undici/undici": () => ({ MessageEvent, createFastMessageEvent }),
 });
 
@@ -1654,6 +1650,7 @@ class MessageEvent extends Event {
   constructor(type, init = {}) {
     if (type === kFast) {
       super(init.type, init);
+      transferable.markTransferMode(this);
       this.#given = init;
       return;
     }
@@ -1662,6 +1659,7 @@ class MessageEvent extends Event {
     }
     validateObject(init, "eventInitDict");
     super(type, init);
+    transferable.markTransferMode(this);
     const {
       data = null,
       origin = "",
@@ -1678,12 +1676,12 @@ class MessageEvent extends Event {
     };
   }
 
-  static fast(type, { data = null, ports = [] }) {
+  static fast(type, { data = null, origin = "", lastEventId = "", ports = [] }) {
     return new MessageEvent(kFast, {
       type,
       data,
-      origin: "",
-      lastEventId: "",
+      origin,
+      lastEventId,
       source: null,
       ports,
     });
@@ -1729,5 +1727,6 @@ module.exports = {
   AbortController,
   AbortSignal,
   MessageEvent,
+  createFastMessageEvent,
   internals: load("internal/event_target"),
 };

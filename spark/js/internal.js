@@ -448,6 +448,10 @@ const fsConstants = fixed({
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
 
+// proxies that stand for objects node makes in c++, so they aren't to look like
+// proxies
+const exotics = new WeakSet();
+
 const bindings = {
   __proto__: null,
   types: () => ({
@@ -484,7 +488,7 @@ const bindings = {
     isArrayBuffer: kinds("array_buffer"),
     isSharedArrayBuffer: kinds("shared_array_buffer"),
     isAnyArrayBuffer: kinds("array_buffer", "shared_array_buffer"),
-    isProxy: kinds("proxy"),
+    isProxy: (value) => kind(value) === "proxy" && !exotics.has(value),
     isModuleNamespaceObject: kinds("module_namespace"),
   }),
   util: () => ({
@@ -515,7 +519,7 @@ const bindings = {
     markPromiseAsHandled: (promise) => native.markPromiseAsHandled(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
-      if (details === undefined) return undefined;
+      if (details === undefined || exotics.has(proxy)) return undefined;
       return both ? details : details[0];
     },
     previewEntries(object, isIterator) {
@@ -605,8 +609,6 @@ const bindings = {
           "arrow_message",
           "contextify_context",
           "decorated",
-          "entry_point_module",
-          "entry_point_promise",
           "exit_info",
           "module_circular_visited",
           "module_export",
@@ -621,12 +623,7 @@ const bindings = {
       ),
     },
   }),
-  uv: () => ({
-    errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
-    getErrorMap: () => uvErrors,
-    getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
-    ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
-  }),
+  uv: () => uv,
   buffer: () => ({
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
       new Uint8Array(destination, destinationOffset, count).set(
@@ -646,7 +643,9 @@ const bindings = {
       return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
     },
   }),
-  os: () => ({}),
+  os: () => ({
+    getAvailableParallelism: () => optional("node:os").availableParallelism(),
+  }),
   constants: () => ({
     os: optional("node:os")?.constants ?? { signals: {}, errno: {}, priority: {} },
     fs: fsConstants,
@@ -655,7 +654,12 @@ const bindings = {
     trace: {},
     internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
-  config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
+  config: () => ({
+    hasIntl: false,
+    hasInspector: false,
+    noBrowserGlobals: false,
+    getDefaultLocale: () => new Intl.NumberFormat().resolvedOptions().locale,
+  }),
   icu: () => ({}),
   messaging: () => ({
     get DOMException() {
@@ -776,6 +780,14 @@ const uvErrors = new Map([
   [-18, ["EXDEV", "cross-device link not permitted"]],
   [-4095, ["EOF", "end of file"]],
 ]);
+
+// each program asks for it while it starts, so it's made ahead
+const uv = {
+  errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
+  getErrorMap: () => uvErrors,
+  getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
+  ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
+};
 
 const uvNumbers = new Map([...uvErrors].map(([errno, [name]]) => [name, errno]));
 
@@ -904,9 +916,10 @@ const holders = new Map(
     "node:stream": [
       "stream", "stream/consumers", "stream/promises",
       ...[
-        "compose", "destroy", "duplex", "duplexify", "duplexpair", "from",
-        "lazy_transform", "legacy", "operators", "passthrough", "pipeline",
-        "readable", "state", "transform", "utils", "writable",
+        "add-abort-signal", "compose", "destroy", "duplex", "duplexify",
+        "duplexpair", "end-of-stream", "from", "lazy_transform", "legacy",
+        "operators", "passthrough", "pipeline", "readable", "state",
+        "transform", "utils", "writable",
       ].map((name) => `internal/streams/${name}`),
     ],
     "node:stream/web": [
@@ -921,7 +934,7 @@ const holders = new Map(
       "timers", "timers/promises", "internal/timers", "internal/linkedlist",
       "internal/priority_queue",
     ],
-    "node:url": ["internal/url"],
+    "node:url": ["internal/data_url", "internal/url"],
     "node:util": [
       "util", "internal/assert/myers_diff", "internal/mime",
       "internal/util/comparisons", "internal/util/debounce",
@@ -936,6 +949,7 @@ const holders = new Map(
     "node:zlib": ["zlib"],
     "spark:blob": ["blob", "internal/blob", "internal/file"],
     "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
+    "spark:navigator": ["internal/locks", "internal/navigator"],
     "node:stream/iter": [
       "internal/streams/iter/classic", "internal/streams/iter/pull",
       "internal/streams/iter/types", "internal/streams/iter/utils",
@@ -949,6 +963,7 @@ const madeBindings = new Map();
 // the builtins that add the bindings a test can ask for first
 const bindingHomes = {
   __proto__: null,
+  blob: "spark:blob",
   cares_wrap: "spark:handles",
   fs: "node:fs",
   js_stream: "spark:handles",
@@ -1037,6 +1052,7 @@ const shims = {
   primordials,
   internalBinding,
   buffer: () => optional("node:buffer") ?? {},
+  "internal/buffer": () => ({ FastBuffer: optional("node:buffer")?.Buffer[Symbol.species] }),
   path: () => optional("node:path") ?? {},
   vm: () => optional("node:vm"),
   util: () => ({
@@ -1050,10 +1066,13 @@ const shims = {
   }),
   "internal/encoding": () => {
     const has = loop.modules.has("spark:encoding");
-    const { TextEncoder, TextDecoder } = has ? loop.modules.load("spark:encoding") : {};
+    const { TextEncoder, TextDecoder, getEncodingFromLabel } = has
+      ? loop.modules.load("spark:encoding")
+      : {};
     return {
       TextEncoder,
       TextDecoder,
+      getEncodingFromLabel,
       getUtf8Decoder: () => new TextDecoder(),
     };
   },
@@ -1188,7 +1207,7 @@ for (const name of [
   "experimental-global-navigator", "experimental-repl-await",
   "experimental-websocket",
   "global-search-paths", "network-family-autoselection", "require-module",
-  "warnings",
+  "warnings", "webstorage",
 ]) {
   optionDefaults[`--${name}`] = true;
 }
@@ -1224,6 +1243,7 @@ const optionAliases = {
   "--es-module-specifier-resolution": "--experimental-specifier-resolution",
   "--experimental-require-module": "--require-module",
   "--experimental-test-isolation": "--test-isolation",
+  "--experimental-webstorage": "--webstorage",
   "--loader": "--experimental-loader",
 };
 
@@ -8920,6 +8940,7 @@ function addBinding(name, make) {
 
 module.exports = {
   transferable,
+  exotics,
   // the classes whose objects c++ would make in node
   hostKinds: [],
   load,

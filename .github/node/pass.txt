@@ -233,6 +233,8 @@ test-async-local-storage-snapshot.js
 test-atomics-wake.js
 test-bad-unicode.js
 test-beforeexit-event-exit.js
+test-blob-createobjecturl.js
+test-blob.js
 test-broadcastchannel-custom-inspect.js
 test-btoa-atob.js
 test-buffer-arraybuffer.js
@@ -634,6 +636,7 @@ test-diagnostics-channel-tracing-channel-sync-error.js
 test-diagnostics-channel-tracing-channel-sync-run-stores.js
 test-diagnostics-channel-tracing-channel-sync.js
 test-diagnostics-channel-udp.js
+test-diagnostics-channel-web-locks.js
 test-diff.js
 test-directory-import.js
 test-dns-cancel-reverse-lookup.js
@@ -737,6 +740,7 @@ test-events-once.js
 test-events-static-geteventlisteners.js
 test-events-uncaught-exception-stack.js
 test-eventsource-disabled.js
+test-eventsource.js
 test-eventtarget-brandcheck.js
 test-eventtarget-custom-inspect-does-not-throw.js
 test-eventtarget-once-twice.js
@@ -768,6 +772,7 @@ test-file-write-stream2.js
 test-file-write-stream3.js
 test-file-write-stream4.js
 test-file-write-stream5.js
+test-file.js
 test-filehandle-autoclose.mjs
 test-filehandle-close.js
 test-filehandle-readablestream.js
@@ -1095,7 +1100,9 @@ test-global-customevent.js
 test-global-domexception.js
 test-global-encoder.js
 test-global-setters.js
+test-global-webcrypto.js
 test-global-webstreams.js
+test-global.js
 test-handle-wrap-close-abort.js
 test-handle-wrap-hasref.js
 test-http-1.0-keep-alive.js
@@ -2027,6 +2034,7 @@ test-stream-iter-broadcast-basic.js
 test-stream-iter-broadcast-coverage.js
 test-stream-iter-consumers-bytes.js
 test-stream-iter-consumers-tap.js
+test-stream-iter-consumers-text.js
 test-stream-iter-cross-realm.js
 test-stream-iter-disabled.js
 test-stream-iter-duplex.js
@@ -2229,6 +2237,7 @@ test-stream3-pipeline-async-iterator.js
 test-streams-highwatermark.js
 test-string-decoder-fuzz.js
 test-structuredClone-domexception.js
+test-structuredClone-global.js
 test-sync-fileread.js
 test-sys.js
 test-tcp-wrap-listen.js
@@ -2320,7 +2329,11 @@ test-url-parse-format.js
 test-url-parse-invalid-input.js
 test-url-parse-query.js
 test-url-relative.js
+test-url-revokeobjecturl.js
 test-url-urltooptions.js
+test-urlpattern-invalidthis.js
+test-urlpattern-types.js
+test-urlpattern.js
 test-utf8-scripts.js
 test-util-convert-signal-to-exit-code.mjs
 test-util-deprecate-invalid-code.js
@@ -2444,7 +2457,7 @@ test-weakref.js
 test-webapi-sharedarraybuffer-rejection.js
 test-webcrypto-getRandomValues.js
 test-websocket-disabled.js
-test-webstorage-without-sqlite.js
+test-websocket.js
 test-webstream-encoding-inspect.js
 test-webstream-readable-from.js
 test-webstream-readablestream-pipeto.js
@@ -2464,13 +2477,20 @@ test-webstreams-pipeline.js
 test-webstreams-pipeto-write-request.js
 test-webstreams-queue-wraparound.js
 test-webstreams-writer-closed-abort-pending.js
+test-whatwg-encoding-custom-api-basics.js
+test-whatwg-encoding-custom-internals.js
 test-whatwg-encoding-custom-textdecoder-api-invalid-label.js
+test-whatwg-encoding-custom-textdecoder-ignorebom.js
 test-whatwg-encoding-custom-textdecoder-invalid-arg.js
+test-whatwg-encoding-custom-textdecoder-streaming.js
+test-whatwg-encoding-custom-textdecoder.js
+test-whatwg-encoding-singlebyte.mjs
 test-whatwg-events-add-event-listener-options-passive.js
 test-whatwg-events-add-event-listener-options-signal.js
 test-whatwg-events-customevent.js
 test-whatwg-events-event-constructors.js
 test-whatwg-events-eventtarget-this-of-listener.js
+test-whatwg-headers.js
 test-whatwg-readablebytestream-bad-buffers-and-views.js
 test-whatwg-readablebytestream.js
 test-whatwg-readablebytestreambyob.js
@@ -2482,6 +2502,7 @@ test-whatwg-transformstream-cancel-write-race.js
 test-whatwg-transformstream-parked-write-error.js
 test-whatwg-transformstream.js
 test-whatwg-url-custom-deepequal.js
+test-whatwg-url-custom-global.js
 test-whatwg-url-custom-href-side-effect.js
 test-whatwg-url-custom-searchparams-append.js
 test-whatwg-url-custom-searchparams-constructor.js
@@ -2501,6 +2522,7 @@ test-whatwg-url-custom-searchparams.js
 test-whatwg-url-custom-tostringtag.js
 test-whatwg-url-override-hostname.js
 test-whatwg-url-parse-fast-path.js
+test-whatwg-url-properties.js
 test-whatwg-url-searchparams-fast-path.js
 test-whatwg-webstreams-adapters-to-readablestream.js
 test-whatwg-webstreams-adapters-to-readablewritablepair.js
