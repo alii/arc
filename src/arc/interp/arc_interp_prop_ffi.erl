@@ -1,7 +1,7 @@
 %% property kernels for the interpreter; exports may answer miss, never raise
 -module(arc_interp_prop_ffi).
 -export([private_define/4, get_field/3, of_function/3, get_elem/3, put_field/5, put_elem/4, define_field/4,
-         new_object/4, get_global/3, put_global/6]).
+         new_object/4, get_global/3, put_global/6, knowing_indexless/2]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
@@ -278,6 +278,30 @@ elem_lacking(Cells, Proto, Idx) when Idx =< ?MAX_ARRAY_INDEX ->
     end;
 elem_lacking(_, _, _) -> miss.
 
+%% the agent with ?CALLEES_INDEXLESS, if P is one of the two it is about in this realm and
+%% nothing stands against it
+knowing_indexless(St, P) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Array = builtin_proto(St, ?REALM_ARRAY),
+    Object = builtin_proto(St, ?REALM_OBJECT),
+    Cells = element(?AGENT_CELLS, St),
+    case (P =:= Array orelse P =:= Object) andalso arena_get(Array, Cells) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, {?SOME, Object}, _, _, _} ->
+            case has_no_index(arena_get(Object, Cells)) of
+                true ->
+                    St1 = arc_rt_store_ffi:watched(Object, arc_rt_store_ffi:watched(Array, St)),
+                    Callees = ?STORED(?STORE_CALLEES, St1),
+                    ?SET_STORED(?STORE_CALLEES, St1,
+                                arc_rt_callees_ffi:without_elements(Array, Object, Callees));
+                false -> St
+            end;
+        _ -> St
+    end.
+
+%% nor anything above it
+has_no_index({?SOBJECT_TAG, Kind, ?NONE, Props, ?ELEMS_NONE, _}) when ?IS_PLAIN_KIND(Kind) ->
+    not lists:any(fun(Slot) -> ?IS_INDEX_SLOT(Slot) end, maps:keys(Props));
+has_no_index(_) -> false.
+
 -compile({inline, [elem_read/2, elem_overwrite/3, string_proto/1, builtin_proto/2,
                    with_elements/5]}).
 elem_read({?ELEMS_DENSE, {?VEC_TAG, _, _, _, _, _} = A}, Idx) ->
@@ -387,7 +411,8 @@ put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE 
     Seq = element(?AGENT_PROP_SEQ, St),
     NewCell = {?SOBJECT_TAG, Kind, Proto,
                Props#{Slot => ?PLAIN_ENTRY(Slot, Text, V, Seq)}, Elems, Ext},
-    setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1).
+    St1 = setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1),
+    ?DICTIONARY_GROWN(St1, map_size(Props)).
 
 %% some objects are read past, which a write puts an end to
 set_plain(St, Id, Cell, Cells, ?GLOBALOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -434,9 +459,8 @@ define_field(St, Id, K, V)
                     Seq = element(?AGENT_PROP_SEQ, St),
                     NewCell = {?SOBJECT_TAG, ?ORDINARY, Proto,
                                Props#{?KEY_ID(K) => ?NAMED_ENTRY(K, V, Seq)}, Elems, true},
-                    setelement(?AGENT_PROP_SEQ,
-                               setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                               Seq + 1)
+                    St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+                    ?DICTIONARY_GROWN(setelement(?AGENT_PROP_SEQ, St1, Seq + 1), map_size(Props))
             end;
         _ -> miss
     end;
@@ -446,9 +470,10 @@ define_numbered(St, Cells, Id, Cell, Idx, V) when ?IS_SHAPED(Cell) ->
     define_numbered(St, Cells, Id, 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Cell)), Idx, V);
 define_numbered(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} = Cell, Idx, V)
   when not is_map_key(?INDEX_SLOT(Idx), Props), tuple_size(St) =:= ?AGENT_SIZE ->
-    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
-                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
+    Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
+    NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
+    St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+    ?NUMBERS_GROWN(St1, Elems, Elems1);
 define_numbered(_, _, _, _, _, _) -> miss.
 
 %% keys given last first, values on top of stack
@@ -548,13 +573,17 @@ put_numbered(St, Cells, Id, {_, Kind, Proto, Props, Elems, true} = Cell, Idx, V)
         true ->
             put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V, true);
         false ->
-            case arc_rt_elements_ffi:elem_has(Elems, Idx)
-                 orelse arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
-                false -> miss;
-                Free ->
-                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell,
-                                         arc_rt_elements_ffi:set_numbered(Elems, Idx, V)),
-                    set_plain(arc_rt_obj_ffi:remembering(Free, St), Id, NewCell, Cells, Kind)
+            Writing = case arc_rt_elements_ffi:elem_has(Elems, Idx) of
+                true -> St;
+                false -> ?WITH_FREE_INDEX(St, Cells, Proto, Idx)
+            end,
+            case Writing of
+                miss -> miss;
+                _ ->
+                    Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
+                    NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
+                    St1 = set_plain(Writing, Id, NewCell, Cells, Kind),
+                    ?NUMBERS_GROWN(St1, Elems, Elems1)
             end
     end;
 put_numbered(_, _, _, _, _, _) -> miss.
@@ -563,13 +592,12 @@ put_item(St, Cells, Id, Items, Proto, Idx, V) ->
     Length = ?ITEM_COUNT(Items),
     case Idx < Length andalso arc_tree_array_ffi:overwrite(Idx, V, Items) of
         Hole when Hole =:= hole; Idx =:= Length, Idx =< ?MAX_DENSE_INDEX ->
-            case arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
-                false -> miss;
-                Free ->
+            case ?WITH_FREE_INDEX(St, Cells, Proto, Idx) of
+                miss -> miss;
+                St1 ->
                     Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Idx, V, Items), Proto},
-                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
-                                     arc_rt_arena_ffi:set(Id, Cell, Cells)),
-                    ?GROWN(St1, Length, max(Length, Idx + 1))
+                    ?GROWN(setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                           Length, max(Length, Idx + 1))
             end;
         false -> put_item_past(St, Cells, Id, Items, Proto, Idx, V);
         Items1 ->
@@ -633,10 +661,9 @@ put_first_prop(St, Cells, Id, Proto, K, V) when tuple_size(St) =:= ?AGENT_SIZE -
 %% a hole is a missing property, so the protos get a say. An array that has got as many
 %% elements as its length says, like one from new Array(n), is a plain one from there on
 fill_hole(St, Cells, Id, {_, {_, Length}, Proto, Props, Elems, _} = Cell, Idx, V) ->
-    case arc_rt_obj_ffi:chain_takes_index_write(St, Cells, Proto, Idx) of
-        false -> miss;
-        Free ->
-            St1 = arc_rt_obj_ffi:remembering(Free, St),
+    case ?WITH_FREE_INDEX(St, Cells, Proto, Idx) of
+        miss -> miss;
+        St1 ->
             case elem_write_grow(Elems, Idx, V) of
                 {?ELEMS_DENSE, Items} when Props =:= #{} ->
                     case ?ITEM_COUNT(Items) of

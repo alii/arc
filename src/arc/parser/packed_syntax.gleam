@@ -38,20 +38,20 @@ pub type Unpacked {
 // arc_packed_syntax_ffi packs these and the nodes in a function, all of which it
 // has in its tables. One that is new or changed has to be changed there too
 
-type PackedFunction {
+type PackedFunction(name) {
   PackedFunction(
-    outline: Outline,
+    outline: Outline(name),
     function: ast.FunctionLiteral,
     top: ScopeNode,
   )
 }
 
 // all that the code around a function has to know of it
-type Outline {
+type Outline(name) {
   Outline(
     // its form, and what scope_number gives
     info: Int,
-    free: List(String),
+    free: List(name),
   )
 }
 
@@ -68,24 +68,24 @@ type ScopeNode {
 
 // what is known of a scope
 type Note {
-  DeclaredVar(name: String)
-  DeclaredParam(name: String)
-  DeclaredLet(name: String)
-  DeclaredConst(name: String)
-  DeclaredFnName(name: String)
+  DeclaredVar(name: NameId)
+  DeclaredParam(name: NameId)
+  DeclaredLet(name: NameId)
+  DeclaredConst(name: NameId)
+  DeclaredFnName(name: NameId)
   // ahead of any use of it
-  EarlyLet(name: String)
-  EarlyConst(name: String)
+  EarlyLet(name: NameId)
+  EarlyConst(name: NameId)
   // the name it comes right after is boxed
   Boxed
   // and keeps the one value it gets
   BoxedOnce
-  Blocked(name: String)
+  Blocked(name: NameId)
   // these are about the function that the scope is the top of
-  Uses(name: String)
-  Hoisted(name: String)
+  Uses(name: NameId)
+  Hoisted(name: NameId)
   // one of the hoisted that nothing else declares
-  Twin(name: String)
+  Twin(name: NameId)
 }
 
 // the flags of a scope
@@ -132,7 +132,7 @@ pub fn add(
         + flag(source.strict, strict_around)
         + scope_number(scopes)
         * first_number,
-      free: name_id.sorted(facts.free) |> list.map(name_id.text),
+      free: name_id.sorted(facts.free),
     )
   let #(packed, names) =
     PackedFunction(outline:, function:, top: scope_node(scopes, uses: []))
@@ -196,7 +196,7 @@ fn no_names() -> Names
 
 @external(erlang, "arc_packed_syntax_ffi", "pack")
 fn pack(
-  function: PackedFunction,
+  function: PackedFunction(NameId),
   start: Int,
   names: Names,
 ) -> #(BitArray, Names)
@@ -205,10 +205,10 @@ fn pack(
 fn joined(functions: List(BitArray), size: Int, names: Names) -> BitArray
 
 @external(erlang, "arc_packed_syntax_ffi", "outline")
-fn outline_at(packed: BitArray, at: Int) -> Outline
+fn outline_at(packed: BitArray, at: Int) -> Outline(NameId)
 
 @external(erlang, "arc_packed_syntax_ffi", "unpack")
-fn unpack_function(packed: BitArray, at: Int) -> PackedFunction
+fn unpack_function(packed: BitArray, at: Int) -> PackedFunction(String)
 
 fn scope_node(scope: Settled, uses uses: List(Note)) -> ScopeNode {
   case scope {
@@ -218,7 +218,7 @@ fn scope_node(scope: Settled, uses uses: List(Note)) -> ScopeNode {
         None -> uses
         Some(Facts(hoisted:, twins:, ..)) ->
           list.fold_right(twins, uses, fn(notes, twin) {
-            [Twin(name_id.text(twin.name)), ..boxed(twin, notes)]
+            [Twin(twin.name), ..boxed(twin, notes)]
           })
           |> noted(hoisted, Hoisted)
       }
@@ -243,10 +243,10 @@ fn scope_node(scope: Settled, uses uses: List(Note)) -> ScopeNode {
 fn noted(
   notes: List(Note),
   names: List(NameId),
-  note: fn(String) -> Note,
+  note: fn(NameId) -> Note,
 ) -> List(Note) {
   use notes, name <- list.fold_right(names, notes)
-  [note(name_id.text(name)), ..notes]
+  [note(name), ..notes]
 }
 
 fn boxed(held: Held, notes: List(Note)) -> List(Note) {
@@ -258,7 +258,7 @@ fn boxed(held: Held, notes: List(Note)) -> List(Note) {
 }
 
 fn declared(held: Held) -> Note {
-  let name = name_id.text(held.name)
+  let name = held.name
   case held.kind {
     scope.LetBinding if held.declared_before_use -> EarlyLet(name)
     scope.ConstBinding if held.declared_before_use -> EarlyConst(name)
@@ -358,7 +358,7 @@ fn read_scope(
           is_strict: has(number, strict_flag),
           is_arrow: has(number, arrow_flag),
           lexical_refs: numbered_lexical(number),
-          free: list.map(free, name_id.of),
+          free:,
           packed_at: at,
         )
       #(id + 1, settled)
@@ -441,15 +441,13 @@ fn read_notes(notes: List(Note), boxed: InBox, read: Read) -> Read {
           holds(read, name, scope.FnNameBinding, boxed, False)
         EarlyLet(name:) -> holds(read, name, scope.LetBinding, boxed, True)
         EarlyConst(name:) -> holds(read, name, scope.ConstBinding, boxed, True)
-        Blocked(name:) ->
-          Read(..read, blocked: [name_id.of(name), ..read.blocked])
-        Uses(name:) -> Read(..read, free: [name_id.of(name), ..read.free])
-        Hoisted(name:) ->
-          Read(..read, hoisted: [name_id.of(name), ..read.hoisted])
+        Blocked(name:) -> Read(..read, blocked: [name, ..read.blocked])
+        Uses(name:) -> Read(..read, free: [name, ..read.free])
+        Hoisted(name:) -> Read(..read, hoisted: [name, ..read.hoisted])
         Twin(name:) -> {
           let twin =
             Held(
-              name: name_id.of(name),
+              name:,
               kind: scope.VarBinding,
               boxed: boxed != NotBoxed,
               once: boxed == InBoxOnce,
@@ -464,14 +462,14 @@ fn read_notes(notes: List(Note), boxed: InBox, read: Read) -> Read {
 
 fn holds(
   read: Read,
-  name: String,
+  name: NameId,
   kind: scope.BindingKind,
   boxed: InBox,
   declared_before_use: Bool,
 ) -> Read {
   let held =
     Held(
-      name: name_id.of(name),
+      name:,
       kind:,
       boxed: boxed != NotBoxed,
       once: boxed == InBoxOnce,

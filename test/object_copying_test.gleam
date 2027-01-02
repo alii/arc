@@ -306,3 +306,26 @@ pub fn literals_do_not_use_up_the_shapes_of_other_objects_test() {
   let assert types.SShapedObject(..) = rt_store.cell_get(agent, handle)
   Nil
 }
+
+pub fn many_names_are_assigned_as_one_by_one_test() {
+  assert logged(
+      "const many = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ['k' + i, i])), last = (o) => Object.keys(o).slice(-2).join();
+  const a = Object.assign({ k3: 'mine', z: 1 }, many); log(Object.keys(a).slice(0, 4), a.k3, a.z, last(a), Object.keys(a).length);
+  const b = Object.assign({ z: 1 }, { ...many, __own: 2 }); b.later = 3; log(last(b), Object.keys(b).length, Object.keys(many).length);
+  const calls = []; class C { set k50(v) { calls.push(v); } }
+  const c = Object.assign(new C, many); log(calls, 'k50' in many, Object.hasOwn(c, 'k50'), Object.keys(c).length);",
+    )
+    == "'k3,z,k0,k1 3 1 k98,k99 101, __own,later 103 100, 50 true false 99'"
+}
+
+pub fn numbers_are_assigned_as_one_by_one_test() {
+  assert logged(
+      "const from = { 7: 'x', 1: 'y', 900: 'far', name: 'n' };
+  log(show(Object.assign({ a: 1, 7: 'old', 8: 'kept' }, from))); log(show({ 7: 'old', 2: 'two', ...from })); log(show(Object.assign({ b: 1 }, ['p', , 'q'])));
+  const own = Object.defineProperty({ a: 1 }, 7, { value: 'ro', configurable: true }); let threw = ''; try { Object.assign(own, from); } catch (e) { threw = e.name; } log(threw, show(own));
+  const got = []; log(show(Object.assign({ set 1(v) { got.push(v); }, a: 2 }, from)), got);
+  Object.defineProperty(Object.prototype, 7, { set(v) { got.push('up' + v); }, configurable: true }); log(show(Object.assign({ a: 1 }, from)), got); delete Object.prototype[7];
+  log(show(Object.assign({ a: 1 }, from)), got);",
+    )
+    == "'[[\"1\",\"y\"],[\"7\",\"x\"],[\"8\",\"kept\"],[\"900\",\"far\"],[\"a\",1],[\"name\",\"n\"]], [[\"1\",\"y\"],[\"2\",\"two\"],[\"7\",\"x\"],[\"900\",\"far\"],[\"name\",\"n\"]], [[\"0\",\"p\"],[\"2\",\"q\"],[\"b\",1]], TypeError [[\"1\",\"y\"],[\"7\",\"ro\"],[\"a\",1]], [[\"1\",null],[\"7\",\"x\"],[\"900\",\"far\"],[\"a\",2],[\"name\",\"n\"]] y, [[\"1\",\"y\"],[\"900\",\"far\"],[\"a\",1],[\"name\",\"n\"]] y,upx, [[\"1\",\"y\"],[\"7\",\"x\"],[\"900\",\"far\"],[\"a\",1],[\"name\",\"n\"]] y,upx'"
+}

@@ -7,7 +7,7 @@
 %% get/2 crashes on ids never minted, probe/2 is total
 -module(arc_rt_arena_ffi).
 -export([new/0, get/2, get_option/2, probe/2, set/3, add/3, free/2, fold/3,
-         count/1, keep_marked/4, diff_below/3, changes/3]).
+         count/1, keep_marked/5, diff_below/3, changes/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -198,22 +198,50 @@ free(I, A) ->
         _ -> set(I, ?FREE, A)
     end.
 
-%% frees the ids from W up that Marks lacks, see arc_rt_gc_ffi:mark/4, and is
-%% ready for writes at Next
-keep_marked(W, Marks, Next, A) ->
+%% frees the ids from W up to Past that Marks lacks, see arc_rt_gc_ffi:mark/4, and is
+%% ready for writes at Next. None was ever handed out from Past up
+keep_marked(W, Past, Marks, Next, A) ->
     {Low, Shift, Root} = settle(A),
-    Low1 = case ?IS_LOW_LEAF(?LEAF_NO(W)) of
-        true ->
-            list_to_tuple([or_empty(Leaf, ?EMPTY_LEAF)
-                           || Leaf <- sweep_kids(tuple_to_list(Low), 0, ?FIRST_ID, W, Marks)]);
-        false -> Low
+    Ix = (W - ?FIRST_ID) bsr ?LEAF_BITS + 1,
+    Low1 = case min((Past - ?FIRST_ID - 1) bsr ?LEAF_BITS + 1, ?LOW_LEAVES) of
+        Last when Last < Ix + 8 -> sweep_few(Low, Ix, Last, W, Marks);
+        _ -> list_to_tuple(sweep_low(tuple_to_list(Low), ?FIRST_ID, W, Past, Marks))
     end,
-    {Shift1, Root1} = shallow(Shift, or_empty(sweep(Root, Shift, ?FIRST_ID, W, Marks), ?EMPTY_NODE)),
-    settled(Next, Low1, Shift1, Root1).
+    Root1 = or_empty(sweep(Root, Shift, ?FIRST_ID, W, Past, Marks), ?EMPTY_NODE),
+    {Shift2, Root2} = shallow(Shift, Root1),
+    settled(Next, Low1, Shift2, Root2).
 
-sweep(?FREE, _, _, _, _) -> ?FREE;
-sweep(Leaf, 0, Base, W, _) when Base + ?LEAF_SIZE =< W -> Leaf;
-sweep(Leaf, 0, Base, W, Marks) ->
+sweep_few(Low, Ix, Last, W, Marks) when Ix =< Last ->
+    Base = ?FIRST_ID + ((Ix - 1) bsl ?LEAF_BITS),
+    Leaf = or_empty(sweep_leaf(element(Ix, Low), Base, W, Marks), ?EMPTY_LEAF),
+    sweep_few(setelement(Ix, Low, Leaf), Ix + 1, Last, W, Marks);
+sweep_few(Low, _, _, _, _) -> Low.
+
+sweep_low([Leaf | Leaves], Base, W, Past, Marks) when Base + ?LEAF_SIZE =< W ->
+    [Leaf | sweep_low(Leaves, Base + ?LEAF_SIZE, W, Past, Marks)];
+sweep_low([Leaf | Leaves], Base, W, Past, Marks) when Base < Past ->
+    [or_empty(sweep_leaf(Leaf, Base, W, Marks), ?EMPTY_LEAF)
+     | sweep_low(Leaves, Base + ?LEAF_SIZE, W, Past, Marks)];
+sweep_low(Leaves, _, _, _, _) -> Leaves.
+
+sweep(?FREE, _, _, _, _, _) -> ?FREE;
+sweep(Leaf, 0, Base, W, _, Marks) -> sweep_leaf(Leaf, Base, W, Marks);
+sweep(Node, Shift, Base, W, Past, Marks) ->
+    Below = below(Shift),
+    Kids = sweep_kids(tuple_to_list(Node), Below, 1 bsl Shift, Base, W, Past, Marks),
+    case list_to_tuple(Kids) of
+        ?EMPTY_NODE -> ?FREE;
+        Node1 -> Node1
+    end.
+
+sweep_kids([Kid | Kids], Shift, Span, Base, W, Past, Marks) when Base + Span =< W ->
+    [Kid | sweep_kids(Kids, Shift, Span, Base + Span, W, Past, Marks)];
+sweep_kids([Kid | Kids], Shift, Span, Base, W, Past, Marks) when Base < Past ->
+    [sweep(Kid, Shift, Base, W, Past, Marks)
+     | sweep_kids(Kids, Shift, Span, Base + Span, W, Past, Marks)];
+sweep_kids(Kids, _, _, _, _, _, _) -> Kids.
+
+sweep_leaf(Leaf, Base, W, Marks) ->
     Ix = ?MARK_NO(Base),
     Marked = case Marks of
         #{Ix := Bits} -> (Bits bsr (Base band ?MARK_MASK)) band 16#FFFF;
@@ -223,21 +251,7 @@ sweep(Leaf, 0, Base, W, Marks) ->
         0 -> ?FREE;
         16#FFFF -> Leaf;
         Kept -> keep_cells(Leaf, Kept)
-    end;
-sweep(Node, Shift, Base, W, _) when Base + (?NODE_SIZE bsl Shift) =< W -> Node;
-sweep(Node, Shift, Base, W, Marks) ->
-    case list_to_tuple(sweep_kids(tuple_to_list(Node), below(Shift), Base, W, Marks)) of
-        ?EMPTY_NODE -> ?FREE;
-        Node1 -> Node1
     end.
-
-sweep_kids([Kid | Kids], Shift, Base, W, Marks) ->
-    Span = case Shift of
-        0 -> ?LEAF_SIZE;
-        _ -> ?NODE_SIZE bsl Shift
-    end,
-    [sweep(Kid, Shift, Base, W, Marks) | sweep_kids(Kids, Shift, Base + Span, W, Marks)];
-sweep_kids([], _, _, _, _) -> [].
 
 -define(KEPT(I, Cell), (if Kept band (1 bsl I) =:= 0 -> ?FREE; true -> Cell end)).
 keep_cells({A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}, Kept) when is_integer(Kept) ->
@@ -267,12 +281,15 @@ diff_below(W, Old, New) ->
     {OldLow, OldShift, OldRoot} = settle(Old),
     {NewLow, NewShift, NewRoot} = settle(New),
     diff_node(at_shift(OldRoot, OldShift, NewShift), NewRoot, NewShift, ?FIRST_ID, W,
-              diff_low(OldLow, NewLow, 1, W, [])).
+              case OldLow of
+                  NewLow -> [];
+                  _ -> diff_low(tuple_to_list(OldLow), tuple_to_list(NewLow), ?FIRST_ID, W, [])
+              end).
 
-diff_low(A, B, Ix, W, Acc) when Ix =< ?LOW_LEAVES ->
-    Base = ?FIRST_ID + ((Ix - 1) bsl ?LEAF_BITS),
-    Acc1 = diff_node(element(Ix, A), element(Ix, B), 0, Base, W, Acc),
-    diff_low(A, B, Ix + 1, W, Acc1);
+diff_low([Same | As], [Same | Bs], Base, W, Acc) when Base < W ->
+    diff_low(As, Bs, Base + ?LEAF_SIZE, W, Acc);
+diff_low([A | As], [B | Bs], Base, W, Acc) when Base < W ->
+    diff_low(As, Bs, Base + ?LEAF_SIZE, W, diff_leaf(A, B, Base, 1, W, Acc));
 diff_low(_, _, _, _, Acc) -> Acc.
 
 %% the root of a trie as if it had grown to Shift, or without the ids past it
@@ -315,8 +332,12 @@ settle(?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root)) ->
     put_back(HotIx, set16(LastId band ?LEAF_MASK, Hot, Last),
              put_back(WarmIx, Warm, {Low, Shift, Root})).
 
+put_back(?NO_LEAF, _, Settled) -> Settled;
 put_back(Ix, Leaf, {Low, Shift, Root}) when ?IS_LOW_LEAF(Ix) ->
-    {put_low(Ix, Leaf, Low), Shift, Root};
+    case ?LOW_LEAF(Ix, Low) of
+        Leaf -> {Low, Shift, Root};
+        _ -> {put_low(Ix, Leaf, Low), Shift, Root}
+    end;
 put_back(Ix, Leaf, {Low, Shift, Root}) ->
     {Shift1, Root1} = put_leaf(Ix, Leaf, Shift, Root),
     {Low, Shift1, Root1}.

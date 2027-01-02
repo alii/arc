@@ -868,7 +868,9 @@ first_fields(I, Ids, Sources, Shape, OneByOne, N)
   when ?IS_OP(OneByOne), ?IS_OP(N), ?IS_PLACE(I) ->
     %% the object with its constants
     Cell = list_to_tuple([Shape, none | [case From of {V} -> V; _ -> none end || From <- Sources]]),
-    case [{At, J} || {At, J} <- lists:enumerate(3, Sources), is_integer(J)] of
+    %% and the places of the others, without lists:enumerate, which atomvm lacks
+    Places = lists:seq(3, length(Sources) + 2),
+    case [Other || {_, J} = Other <- lists:zip(Places, Sources), is_integer(J)] of
         [] ->
             Made = {made, Cell},
             ?FILLING(?RD(I), Made, {});
@@ -1266,6 +1268,10 @@ get_elem_post_inc(I, J, S, N, Pc) when ?IS_OP(N), ?IS_PLACE(I), ?IS_PLACE(J) ->
                     12 ->
                         ?UNLESS_HOLE(?IN_NODE(I, 0, ?IN_NODE(I, 4,
                                      ?IN_NODE(I, 8, ?IN_NODE(I, 12, Root)))), Found, Missed);
+                    16 ->
+                        ?UNLESS_HOLE(?IN_NODE(I, 0, ?IN_NODE(I, 4,
+                                     ?IN_NODE(I, 8, ?IN_NODE(I, 12, ?IN_NODE(I, 16, Root))))),
+                                     Found, Missed);
                     _ -> Missed
                 end;
             {?VEC_TAG, _, _, _, _, _} -> Missed;
@@ -1284,25 +1290,74 @@ elem(Key, St, ?ENV, N, Pc, Recv) ->
             ?LOOKING(H, case Near1 of
                 {?SARRAY_TAG, Els, _} ->
                     ?READ_SLOT(Key, Els, ?GO1(N, V, St),
-                               elem_general(Key, St, ?ENV1, N, Pc, Recv));
+                               elem_missed(Key, St, ?ENV1, N, Pc, Recv));
                 {?SOBJECT_TAG, _, _, _, {?ELEMS_DENSE, Els}, _} ->
                     ?READ_SLOT(Key, Els, ?GO1(N, V, St),
-                               elem_general(Key, St, ?ENV1, N, Pc, Recv));
+                               elem_missed(Key, St, ?ENV1, N, Pc, Recv));
                 {?SOBJECT_TAG, _, _, _, {?ELEMS_SHIFTED, Off, Els}, _} ->
                     I = Off + Key,
                     ?READ_SLOT(I, Els, ?GO1(N, V, St),
-                               elem_general(Key, St, ?ENV1, N, Pc, Recv));
+                               elem_missed(Key, St, ?ENV1, N, Pc, Recv));
                 {?SARGUMENTS_TAG, Els, _, _} ->
                     ?READ_SLOT(Key, Els, ?GO1(N, V, St),
-                               elem_general(Key, St, ?ENV1, N, Pc, Recv));
+                               elem_missed(Key, St, ?ENV1, N, Pc, Recv));
                 {?STYPEDARRAY_TAG, _, _, _, _, _} = View ->
                     typed_elem(Key, St, ?ENV1, N, Pc, Recv, View);
                 {?SOBJECT_TAG, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, _, _, _,
                  _} ->
                     typed_elem(Key, St, ?ENV1, N, Pc, Recv,
                                ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len));
-                _ -> elem_general(Key, St, ?ENV1, N, Pc, Recv)
+                _ -> elem_missed(Key, St, ?ENV1, N, Pc, Recv)
             end);
+        _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
+    end.
+
+%% what isn't in its place, which is most often because there is no such element
+elem_missed(Key, St, ?ENV, N, Pc, Recv) ->
+    case Near of
+        {?SARRAY_TAG, {?VEC_TAG, Size, Shift, _, _, _} = Els, {?SOME, P}}
+          when Shift > 16, Key < Size ->
+            case arc_tree_array_ffi:get_or_hole(Key, Els) of
+                ?ELEMS_HOLE -> elem_lacking(Key, St, ?ENV, N, Pc, Recv, P);
+                V -> ?GO(N, V, St)
+            end;
+        {?SARRAY_TAG, _, {?SOME, P}} -> elem_lacking(Key, St, ?ENV, N, Pc, Recv, P);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, {?SOME, P}, _, _, _} when Key >= Length ->
+            elem_lacking(Key, St, ?ENV, N, Pc, Recv, P);
+        {?SOBJECT_TAG, Kind, {?SOME, P}, Props, Els, _}
+          when element(1, Kind) =:= ?ARRAYOBJ_TAG; ?IS_PLAIN_KIND(Kind) ->
+            case Els of
+                {?ELEMS_SPARSE, #{Key := V}} -> ?GO(N, V, St);
+                %% a deep one may have it
+                {_, {?VEC_TAG, _, Shift, _, _, _}} when Shift > 16 ->
+                    elem_general(Key, St, ?ENV, N, Pc, Recv);
+                {_, _, {?VEC_TAG, _, Shift, _, _, _}} when Shift > 16 ->
+                    elem_general(Key, St, ?ENV, N, Pc, Recv);
+                _ when Props =/= #{}, is_map_key(?INDEX_SLOT(Key), Props) ->
+                    elem_general(Key, St, ?ENV, N, Pc, Recv);
+                _ -> elem_lacking(Key, St, ?ENV, N, Pc, Recv, P)
+            end;
+        %% a shape holds names only, and no name spells an index
+        _ when ?IS_SHAPED(Near) ->
+            case ?SHAPED_PROTO(Near) of
+                {?SOME, P} -> elem_lacking(Key, St, ?ENV, N, Pc, Recv, P);
+                _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
+            end;
+        _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
+    end.
+
+%% Recv has no element Key of its own, and P is its prototype
+elem_lacking(Key, St, ?ENV, N, Pc, Recv, P) ->
+    case element(?CALLEES_INDEXLESS, ?CALLEES(A)) of
+        {_, P} -> ?GO(N, undefined, St);
+        {P, _} ->
+            case arena_get(P, ?CELLS(A)) of
+                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, _, _, _, _} -> ?GO(N, undefined, St);
+                _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
+            end;
+        {none, _} ->
+            A1 = arc_interp_prop_ffi:knowing_indexless(A, P),
+            elem_general(Key, St, F, L, A1, ?NEAR, C, ?RS, N, Pc, Recv);
         _ -> elem_general(Key, St, ?ENV, N, Pc, Recv)
     end.
 

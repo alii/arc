@@ -37,10 +37,10 @@ import arc/bytecode/opcode.{
   PutLocalCheckInit, PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn,
   PutSuperValue, RequireObjectCoercible, Ret, Return, Rot3, Safepoint, SetProto,
   SetupDerivedClass, Spread, SpreadArguments, SpreadEnd, SpreadPush, SpreadStart,
-  StartAsyncLoop, Swap, Throw, ThrowConstAssign, ThrowReferenceError, ToObject,
-  ToPropertyKey, ToStringVal, TypeOf, TypeofGlobal, UnaryOp, UnpackArray,
-  WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef,
-  WithPutRefValue, WithPutVar, Yield, YieldStar,
+  StartAsyncLoop, Swap, SwitchOn, Throw, ThrowConstAssign, ThrowReferenceError,
+  ToObject, ToPropertyKey, ToStringVal, TypeOf, TypeofGlobal, UnaryOp,
+  UnpackArray, WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis,
+  WithMakeRef, WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
 import arc/internal/tuple_array.{type TupleArray}
 import arc/internal/unsafe
@@ -380,6 +380,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | CmpLocalConstJump(..)
     | CmpJump(..)
     | CmpConstJump(..)
+    | SwitchOn(..)
     | Safepoint
     | JumpIfFalse(..)
     | JumpIfTrue(..)

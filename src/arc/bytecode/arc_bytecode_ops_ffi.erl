@@ -35,7 +35,7 @@
         get_local_field_call, make_lazy_closure, new_object_shaped, bin_op_local,
         get_elem_locals, push_try, bin_op_put, spread, unpack_array, get_elem_post_inc,
         apply_arguments, iterate_view, new_object_with, inc_local_jump, get_grouped, put_grouped,
-        box_grouped, get_grouped_boxed, put_grouped_boxed).
+        box_grouped, get_grouped_boxed, put_grouped_boxed, switch_on).
 -define(OPS_MORE,
         {cmp_const_jump, 4}, {jump_if_local, 3}, {cmp_local_const_jump, 5},
         {bin_op_local_const, 3}, {bin_op_local_field, 3}, {cmp_jump, 3},
@@ -139,7 +139,7 @@ number(push_try) -> 137; number(bin_op_put) -> 138; number(spread) -> 139;
 number(unpack_array) -> 140; number(get_elem_post_inc) -> 141; number(apply_arguments) -> 142;
 number(iterate_view) -> 143; number(new_object_with) -> 144; number(inc_local_jump) -> 145;
 number(get_grouped) -> 146; number(put_grouped) -> 147; number(box_grouped) -> 148;
-number(get_grouped_boxed) -> 149; number(put_grouped_boxed) -> 150;
+number(get_grouped_boxed) -> 149; number(put_grouped_boxed) -> 150; number(switch_on) -> 151;
 number(cmp_const_jump) -> 192; number(jump_if_local) -> 193; number(cmp_local_const_jump) -> 194;
 number(bin_op_local_const) -> 195; number(bin_op_local_field) -> 196; number(cmp_jump) -> 197;
 number(put_local_const_field) -> 198; number(put_local_local_field) -> 199;

@@ -662,7 +662,7 @@ pub fn evaluate_bundle(
   bundle: ModuleBundle,
   drain: Drain,
 ) -> #(Result(EvaluatedBundle, ModuleError), Agent) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(st)
   case link_for_evaluation(st, bundle) {
     #(Error(err), st) -> #(Error(EvaluationError(err)), st)
     #(Ok(linked_bundle), st) -> evaluate_linked(st, linked_bundle, drain)

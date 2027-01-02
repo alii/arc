@@ -73,7 +73,7 @@ pub fn run_script_from(
   template: FuncTemplate,
   origin: Option(UnitOrigin),
 ) -> #(Completion(JsVal), Agent) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(agent)
   let #(res, agent) = run(eval.script_activation(agent, template, origin))
   #(to_completion(res), agent)
 }

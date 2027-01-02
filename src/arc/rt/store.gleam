@@ -46,8 +46,12 @@ pub fn new_iter_result(st: Agent, value: JsVal, done: JsVal) -> #(Handle, Agent)
 pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent)
 
 /// gives the process a heap worth running code in, for as long as `run` takes
+pub fn with_room(st: Agent, run: fn() -> a) -> a {
+  in_room(st.store.meta.hooks.collect_when_idle, run)
+}
+
 @external(erlang, "arc_rt_store_ffi", "with_room")
-pub fn with_room(run: fn() -> a) -> a
+fn in_room(collect_after: Bool, run: fn() -> a) -> a
 
 /// for after each collection in such a run, when nothing holds the agent from before
 @external(erlang, "arc_rt_store_ffi", "collected")

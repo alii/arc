@@ -9,7 +9,7 @@ import arc/bytecode/opcode.{
   IrJump, IrJumpIfFalse, IrJumpIfFalseOrPop, IrJumpIfLocal, IrJumpIfNotNullish,
   IrJumpIfNotNullishOrPop, IrJumpIfNullish, IrJumpIfTrue, IrJumpIfTrueOrPop,
   IrJumpUndefinedIfNullish, IrLabel, IrLine, IrPushTry, IrPutField, IrSpread,
-  IrUnpackArray, IrWithDeleteVar, IrWithGetRefValue, IrWithGetVar,
+  IrSwitchOn, IrUnpackArray, IrWithDeleteVar, IrWithGetRefValue, IrWithGetVar,
   IrWithGetVarThis, IrWithMakeRef, IrWithPutRefValue, IrWithPutVar,
 }
 import arc/compiler/peephole
@@ -293,6 +293,7 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.CmpLocalConstJump(..)
         | opcode.CmpJump(..)
         | opcode.CmpConstJump(..)
+        | opcode.SwitchOn(..)
         | opcode.GetLocalField(..)
         | opcode.GetLocalFieldKeep(..)
         | opcode.PutFieldPop(_)
@@ -354,6 +355,7 @@ fn may_allocate(op: IrOp) -> Bool {
     | IrCmpLocalConstJump(..)
     | IrCmpJump(..)
     | IrCmpConstJump(..)
+    | IrSwitchOn(..)
     | IrIncLocalJump(..)
     | IrJumpIfLocal(..)
     | IrIncLocalCmpConstJump(..)
@@ -411,6 +413,7 @@ pub fn label_refs(op: IrOp) -> List(LabelId) {
     | IrPushTry(l, opcode.IterCloseGuard) -> [l]
     IrPushTry(l, opcode.Finally(fin)) -> [l, fin]
     IrAsyncLoopTake(done:, catch_label:, close:) -> [done, catch_label, close]
+    IrSwitchOn(cases:, otherwise:) -> [otherwise, ..dict.values(cases)]
     IrFinal(_)
     | IrLabel(_)
     | IrLine(_)
@@ -572,6 +575,11 @@ fn assemble_op(op: IrOp, labels: Labels, pc: Pc) -> Op {
       use then, otherwise <- branch(l, when)
       opcode.CmpConstJump(c, kind, then, otherwise)
     }
+    IrSwitchOn(cases:, otherwise:) ->
+      opcode.SwitchOn(
+        cases: dict.map_values(cases, fn(_, l) { label_pc(labels, l) }),
+        otherwise: label_pc(labels, otherwise),
+      )
     IrLabel(_) | IrLine(_) -> panic as "marker occupies no pc"
   }
 }
