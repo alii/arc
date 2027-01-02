@@ -237,14 +237,6 @@ pub fn bootstrap() -> String {
   // and these are the whole of their module's exports
   const wholeModules = [\"process\", \"console\"];
 
-  // and this function loads its module at the first call
-  const lateFunctions = {
-    fetch: (specifier) =>
-      function fetch(input, init = undefined) {
-        return load(specifier).fetch(input, init);
-      },
-  };
-
   const isClass = (name) => name[0] !== name[0].toLowerCase();
 
   const find = (specifier, name) =>
@@ -312,9 +304,11 @@ pub fn bootstrap() -> String {
       else if (isClass(name) || wholeModules.includes(name)) installLazily(specifier, name);
       else rest.push(name);
     }
+    if (rest.length === 0) return;
+    const exports = load(specifier);
     for (const name of rest) {
       Object.defineProperty(globalThis, name, {
-        value: lateFunctions[name]?.(specifier) ?? load(specifier)[name],
+        value: exports[name],
         writable: true,
         // like node, list functions and objects but not classes
         enumerable: true,
@@ -1415,12 +1409,7 @@ const bindings = {
       ),
     },
   }),
-  uv: () => ({
-    errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
-    getErrorMap: () => uvErrors,
-    getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
-    ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
-  }),
+  uv: () => uv,
   buffer: () => ({
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
       new Uint8Array(destination, destinationOffset, count).set(
@@ -1577,6 +1566,14 @@ const uvErrors = new Map([
   [-18, [\"EXDEV\", \"cross-device link not permitted\"]],
   [-4095, [\"EOF\", \"end of file\"]],
 ]);
+
+// each program asks for it while it starts, so it's made ahead
+const uv = {
+  errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
+  getErrorMap: () => uvErrors,
+  getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
+  ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
+};
 
 const uvNumbers = new Map([...uvErrors].map(([errno, [name]]) => [name, errno]));
 
@@ -71665,15 +71662,10 @@ const { TextEncoder, TextDecoder } = require(\"spark:encoding\");
 const { Blob, File, bytesOf, resolveObjectURL } = require(\"spark:blob\");
 const { Buffer } = require(\"node:buffer\");
 const { URL, URLSearchParams } = require(\"node:url\");
+const nodeStream = require(\"node:stream\");
+const { ReadableStream, TextDecoderStream, TransformStream } = require(\"node:stream/web\");
 const { isArrayBuffer, isProxy, isUint8Array } = internal.find(\"internal/util/types\");
 const { markTransferMode } = internal.transferable;
-
-// The streams are big, and a program that only makes a Headers or a FormData
-// has no use for them. So these load them when something does
-let streams;
-let webStreams;
-const nodeStream = () => (streams ??= require(\"node:stream\"));
-const webStream = () => (webStreams ??= require(\"node:stream/web\"));
 
 const kInspect = Symbol.for(\"nodejs.util.inspect.custom\");
 // pass this to a constructor to make an object we fill in afterwards
@@ -71780,7 +71772,7 @@ function bodyInit(value, where, what) {
     value instanceof FormData ||
     value instanceof URLSearchParams ||
     value?.[Symbol.asyncIterator] ||
-    value instanceof webStream().ReadableStream;
+    value instanceof ReadableStream;
   return kept ? value : domString(value, where, what);
 }
 
@@ -72446,7 +72438,6 @@ function joined(chunks) {
 // Every source object and strategy we give a stream has no prototype, so that
 // nothing a script puts on Object.prototype gets in
 function streamOf(bytes) {
-  const { ReadableStream } = webStream();
   return new ReadableStream({
     __proto__: null,
     type: \"bytes\",
@@ -72490,10 +72481,9 @@ function extractBody(object, keepalive = false) {
     return [bodyOver(new Uint8Array(buffer, byteOffset, byteLength).slice()), null];
   }
   if (keepalive) throw new TypeError(\"keepalive\");
-  if (nodeStream().isDisturbed(object) || object.locked) {
+  if (nodeStream.isDisturbed(object) || object.locked) {
     throw new TypeError(\"Response body object should not be disturbed or locked\");
   }
-  const { ReadableStream, TransformStream } = webStream();
   const stream =
     object instanceof ReadableStream
       ? object
@@ -72510,7 +72500,7 @@ function extractBody(object, keepalive = false) {
 }
 
 const unusable = (body) =>
-  body !== null && (body.stream.locked || nodeStream().isDisturbed(body.stream));
+  body !== null && (body.stream.locked || nodeStream.isDisturbed(body.stream));
 
 function clonedBody(body) {
   if (body === null) return null;
@@ -72609,7 +72599,6 @@ const bodyMethods = (stateOf) => ({
     if (unusable(body)) {
       throw new TypeError(\"Body is unusable: Body has already been read\");
     }
-    const { ReadableStream, TextDecoderStream } = webStream();
     if (body !== null) return body.stream.pipeThrough(new TextDecoderStream());
     return new ReadableStream({
       __proto__: null,
@@ -72732,7 +72721,7 @@ class Response {
 
   get bodyUsed() {
     const { body } = responseState(this);
-    return body !== null && nodeStream().isDisturbed(body.stream);
+    return body !== null && nodeStream.isDisturbed(body.stream);
   }
 
   clone() {
@@ -72940,7 +72929,7 @@ class Request {
         );
       }
       // the body moves to this request and leaves the old one used
-      const stream = old.stream.pipeThrough(new (webStream().TransformStream)());
+      const stream = old.stream.pipeThrough(new TransformStream());
       state.body = { stream, source: old.source };
     }
   }
@@ -73033,7 +73022,7 @@ class Request {
 
   get bodyUsed() {
     const { body } = requestState(this);
-    return body !== null && nodeStream().isDisturbed(body.stream);
+    return body !== null && nodeStream.isDisturbed(body.stream);
   }
 
   get duplex() {
@@ -73398,7 +73387,7 @@ class Transfer {
       },
       cancel: () => this.#end(),
     };
-    const stream = new (webStream().ReadableStream)(source, { __proto__: null, highWaterMark: 1 });
+    const stream = new ReadableStream(source, { __proto__: null, highWaterMark: 1 });
     forgotten.register(stream, this.#request);
     return stream;
   }
@@ -73410,7 +73399,7 @@ class Transfer {
   }
 
   #unpacked(decoders) {
-    const packed = new (nodeStream().Readable)({
+    const packed = new nodeStream.Readable({
       read: () => {
         this.#read().then(
           (piece) => packed.push(piece ?? null),
@@ -73419,7 +73408,7 @@ class Transfer {
       },
     });
     // whoever reads the last stream gets the error too
-    const pieces = nodeStream().pipeline(packed, ...decoders, () => {})[Symbol.asyncIterator]();
+    const pieces = nodeStream.pipeline(packed, ...decoders, () => {})[Symbol.asyncIterator]();
     return async () => (await pieces.next()).value;
   }
 }
@@ -73460,7 +73449,7 @@ function decodersFor(headers) {
 // tells
 function inflater(zlib, options) {
   let inner;
-  return new (nodeStream().Transform)({
+  return new nodeStream.Transform({
     transform(chunk, encoding, callback) {
       if (inner === undefined) {
         const make = (chunk[0] & 0x0f) === 8 ? zlib.createInflate : zlib.createInflateRaw;
@@ -73677,7 +73666,7 @@ async function checkIntegrity(response, integrity) {
 
 // tells the stream that a request's body comes from that nobody will read it
 function cancelBody(body, reason) {
-  if (body !== null && nodeStream().isReadable(body.stream)) body.stream.cancel(reason).catch(() => {});
+  if (body !== null && nodeStream.isReadable(body.stream)) body.stream.cancel(reason).catch(() => {});
 }
 
 function fetch(input, init = undefined) {

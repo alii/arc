@@ -623,12 +623,7 @@ const bindings = {
       ),
     },
   }),
-  uv: () => ({
-    errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
-    getErrorMap: () => uvErrors,
-    getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
-    ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
-  }),
+  uv: () => uv,
   buffer: () => ({
     copyArrayBuffer(destination, destinationOffset, source, sourceOffset, count) {
       new Uint8Array(destination, destinationOffset, count).set(
@@ -785,6 +780,14 @@ const uvErrors = new Map([
   [-18, ["EXDEV", "cross-device link not permitted"]],
   [-4095, ["EOF", "end of file"]],
 ]);
+
+// each program asks for it while it starts, so it's made ahead
+const uv = {
+  errname: (code) => uvErrors.get(code)?.[0] ?? `Unknown system error ${code}`,
+  getErrorMap: () => uvErrors,
+  getErrorMessage: (code) => uvErrors.get(code)?.[1] ?? `Unknown system error ${code}`,
+  ...Object.fromEntries(Array.from(uvErrors, ([code, [name]]) => [`UV_${name}`, code])),
+};
 
 const uvNumbers = new Map([...uvErrors].map(([errno, [name]]) => [name, errno]));
 
