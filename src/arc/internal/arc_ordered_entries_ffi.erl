@@ -15,11 +15,12 @@
 %% until it is empty
 -module(arc_ordered_entries_ffi).
 -export([new/0, get/2, has/2, size/1, next_seq/1, insert/3, delete/2, clear/1, next_from/2,
-         next_key/2, keys_from/2, value/2, from_list/1, to_list/2, keys/2, values/2, fold/3]).
+         next_key/2, keys_from/2, value/2, from_list/1, from_items/2, to_list/2, keys/2, values/2,
+         fold/3]).
 
 -include("../rt/arc_rt_layout.hrl").
 
--compile({inline, [ordered/4, delete_at/7]}).
+-compile({inline, [ordered/4, delete_at/7, pair/1, held/1]}).
 
 -define(MOST_OF_FEW, 8).
 -define(ROOM_IN_FEW(Table), tuple_size(Table) < 2 * ?MOST_OF_FEW + 2).
@@ -27,6 +28,8 @@
 -define(FEW_SLOTS, 64).
 %% how many seqs to look for in more slots than that before writing them all down
 -define(SEARCHES, 4).
+%% the most entries that go into a table in one step
+-define(AT_ONCE, 16384).
 
 new() -> empty(0).
 
@@ -65,17 +68,70 @@ value(K, {?ORDERED_TAG, Entries, _, _, _, _}) ->
         _ -> ?ELEMS_HOLE
     end.
 
+%% a key that comes again keeps its place and gets the later value
 from_list(KVs) ->
     N = length(KVs),
     Entries = maps:from_list(KVs),
     if
-        map_size(Entries) =/= N ->
+        map_size(Entries) =/= N, N =< ?MOST_OF_FEW ->
             lists:foldl(fun({K, V}, Table) -> insert(Table, K, V) end, new(), KVs);
+        map_size(Entries) =/= N -> in_order(first_keys(KVs, #{}, #{}), Entries);
         N =< ?MOST_OF_FEW -> list_to_tuple([?FEW_TAG, 0 | side_by_side(KVs)]);
         true ->
             Order = arc_tree_array_ffi:trie_from_list([K || {K, _} <- KVs]),
             {?APPENDED_TAG, Entries, Order, N, 0, 0}
     end.
+
+%% a map of JavaScript's pairs of a key and a value, or a set of its values. Many are taken
+%% in parts, since the lists on the way to a table hold several times what it does
+from_items(Of, Items) ->
+    case length(Items) of
+        N when N =< ?AT_ONCE -> from_list(entries(Of, Items));
+        N -> in_parts(Of, Items, N, #{}, arc_tree_array_ffi:nothing_yet())
+    end.
+
+entries(map, Items) -> [pair(Item) || Item <- Items];
+entries(set, Items) -> [held(Item) || Item <- Items].
+
+pair({K, _} = Entry) when is_integer(K) -> Entry;
+pair({K, V}) -> {arc_rt_val_ffi:map_key(K), V}.
+
+held(V) when is_integer(V) -> {V, V};
+%% -0 goes in as 0
+held(V) when V == 0 -> {0, 0};
+held(V) -> {arc_rt_val_ffi:map_key(V), V}.
+
+in_parts(Of, Items, N, Before, Order) when N > ?AT_ONCE ->
+    {Part, Rest} = lists:split(?AT_ONCE, Items),
+    {Entries, Order1} = with_part(entries(Of, Part), Before, Order),
+    in_parts(Of, Rest, N - ?AT_ONCE, Entries, Order1);
+in_parts(Of, Items, _, Before, Order) ->
+    {Entries, Order1} = with_part(entries(Of, Items), Before, Order),
+    case map_size(Entries) of
+        Size when Size =< ?FEW_SLOTS ->
+            in_order(arc_tree_array_ffi:to_list(arc_tree_array_ffi:whole(Order1)), Entries);
+        Size -> {?APPENDED_TAG, Entries, arc_tree_array_ffi:whole(Order1), Size, 0, 0}
+    end.
+
+with_part(KVs, Before, Order) ->
+    Entries = maps:merge(Before, maps:from_list(KVs)),
+    Keys = case map_size(Entries) - map_size(Before) of
+        0 -> [];
+        N when N =:= length(KVs) -> [K || {K, _} <- KVs];
+        _ -> first_keys(KVs, Before, #{})
+    end,
+    {Entries, arc_tree_array_ffi:with_more(Keys, Order)}.
+
+%% those that aren't in Before, each where it comes first
+first_keys([{K, _} | KVs], Before, Seen) when is_map_key(K, Seen); is_map_key(K, Before) ->
+    first_keys(KVs, Before, Seen);
+first_keys([{K, _} | KVs], Before, Seen) -> [K | first_keys(KVs, Before, Seen#{K => K})];
+first_keys([], _, _) -> [].
+
+in_order(Keys, Entries) when map_size(Entries) =< ?MOST_OF_FEW ->
+    list_to_tuple([?FEW_TAG, 0 | side_by_side([{K, map_get(K, Entries)} || K <- Keys])]);
+in_order(Keys, Entries) ->
+    {?APPENDED_TAG, Entries, arc_tree_array_ffi:trie_from_list(Keys), map_size(Entries), 0, 0}.
 
 side_by_side([{K, V} | KVs]) -> [K, V | side_by_side(KVs)];
 side_by_side([]) -> [].
