@@ -96,11 +96,11 @@ Name(Recv, St, ?ENV, More, Id, K) ->
         _ when ?IS_STR(Recv) ->
             Pair = element(?REALM_STRING, A#agent.realm),
             Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
-                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
+                 element(?BUILTINPAIR_AS_PROTO, Pair), ?MAX_PROTO_HOPS);
         _ when ?IS_NUM(Recv) ->
             Pair = element(?REALM_NUMBER, A#agent.realm),
             Walk(Recv, St, ?ENV, More, Id, K, ?CELLS(A),
-                 {?SOME, element(?BUILTINPAIR_PROTOTYPE, Pair)}, ?MAX_PROTO_HOPS);
+                 element(?BUILTINPAIR_AS_PROTO, Pair), ?MAX_PROTO_HOPS);
         _ ->
             ?STAY,
             Missed

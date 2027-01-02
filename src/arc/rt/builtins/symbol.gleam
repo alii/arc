@@ -12,10 +12,10 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type SymbolNative,
-  BuiltinPair, KHandle, KSym, KUndef, NativeFn, Ordinary, SObject,
-  SymbolConstructor, SymbolDescriptionGetter, SymbolFor, SymbolKeyFor, SymbolN,
-  SymbolObj, SymbolToPrimitive, SymbolToString, SymbolValueOf, classify,
-  mk_built_string, mk_object, mk_string, mk_symbol, mk_undefined, plain_object,
+  KHandle, KSym, KUndef, NativeFn, Ordinary, SObject, SymbolConstructor,
+  SymbolDescriptionGetter, SymbolFor, SymbolKeyFor, SymbolN, SymbolObj,
+  SymbolToPrimitive, SymbolToString, SymbolValueOf, classify, mk_built_string,
+  mk_object, mk_string, mk_symbol, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -143,7 +143,7 @@ pub fn init(
           ),
       )
     })
-  #(BuiltinPair(constructor:, prototype:), st)
+  #(types.builtin_pair(prototype:, constructor:), st)
 }
 
 fn well_known_properties(

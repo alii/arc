@@ -332,7 +332,7 @@ no_index_above(St, Proto, Len) ->
 %% §10.4.2.2 the agent if what a method makes from an array with that prototype is another
 %% plain one, and no if it may not be. What was proved of the running realm's class is kept
 species(St, {?SOME, Proto}) when tuple_size(St) =:= ?AGENT_SIZE ->
-    {?BUILTINPAIR_TAG, Own, Class} = Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
+    {?BUILTINPAIR_TAG, Own, Class, _} = Pair = element(?REALM_ARRAY, element(?AGENT_REALM, St)),
     Callees = ?STORED(?STORE_CALLEES, St),
     if
         Proto =/= Own -> no;

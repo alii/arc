@@ -274,7 +274,7 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Handle)) -> List(Handle) {
     WeakMapObj(entries:) ->
       dict.fold(entries, acc, fn(a, _, v) { push_refs(v, a) })
     WeakSetObj(entries: _) -> acc
-    DateObj(ms: _) -> acc
+    DateObj(time: _) -> acc
     RegExpObj(source: _, flags: _, compiled: _) -> acc
     ArrayBufferObj(storage: _) -> acc
     TypedArrayObj(buffer:, elem_kind: _, byte_offset: _, length: _) -> [

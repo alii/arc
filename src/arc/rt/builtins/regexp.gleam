@@ -250,14 +250,11 @@ fn construct_regexp(
         False -> #(pattern, flags, st)
       }
   }
-  let #(proto, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-      r.regexp.prototype
-    })
+  let #(proto, st) = rt_call.instance_proto(st, new_target, fn(r) { r.regexp })
   let #(source, flags, st) = pattern_and_flags_from_strings(st, p, f)
   let #(cell, st) = regexp_cell(st, source, flags)
   let assert SObject(..) as cell = cell
-  rt_store.cell_new(st, SObject(..cell, proto: Some(proto)))
+  rt_store.cell_new(st, SObject(..cell, proto:))
 }
 
 pub fn create(st: Agent, p: JsVal, f: JsVal) -> #(JsVal, Agent) {
@@ -751,7 +748,7 @@ pub fn create_literal(
 ) -> #(JsVal, Agent) {
   let #(cell, st) = case dict.get(memo(st).made, #(source, flags)) {
     Ok(cell) -> #(cell, st)
-    Error(Nil) -> new_regexp(st, source, flags, NotCompiled)
+    Error(Nil) -> #(new_regexp(st, source, flags, NotCompiled), st)
   }
   let #(h, st) = rt_store.cell_new(st, cell)
   #(mk_object(h), st)
@@ -773,7 +770,7 @@ fn regexp_cell(st: Agent, source: String, flags: String) -> #(Cell, Agent) {
           let Nil =
             regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
             |> or_syntax_error(st, _)
-          new_regexp(st, source, flags, NotCompiled)
+          #(new_regexp(st, source, flags, NotCompiled), st)
         }
       }
     }
@@ -785,23 +782,27 @@ fn new_regexp(
   source: String,
   flags: String,
   compiled: CompiledRegExp,
-) -> #(Cell, Agent) {
+) -> Cell {
+  plain_object(
+    RegExpObj(source:, flags:, compiled:),
+    st.realm.regexp.as_proto,
+    st.realm.shared.regexp_props,
+  )
+}
+
+/// what every regexp begins with. They share it, as `lastIndex` comes before anything
+/// that is added to one
+pub fn instance_properties(st: Agent) -> #(PropMap(Property), Agent) {
   let #(seq, st) = rt_store.next_prop_seq(st)
   let last_index =
-    DataProperty(
+    types.DataProperty(
       value: mk_int(0),
       writable: True,
       enumerable: False,
       configurable: False,
       seq:,
     )
-  let cell =
-    plain_object(
-      RegExpObj(source:, flags:, compiled:),
-      Some(st.realm.regexp.prototype),
-      prop_map.from_list([#(names.last_index, last_index)]),
-    )
-  #(cell, st)
+  #(prop_map.from_list([#(names.last_index, last_index)]), st)
 }
 
 /// what `new RegExp(it, it.flags)` gives for a regexp with the usual prototype,
@@ -1154,7 +1155,7 @@ fn made(st: Agent, source: String, flags: String) -> #(Cell, Agent) {
           sticky: has_flag(flags, "y"),
           has_indices: has_flag(flags, "d"),
         )
-      let #(cell, st) = new_regexp(st, source, flags, compiled)
+      let cell = new_regexp(st, source, flags, compiled)
       let memo = memo(st)
       let made = case dict.size(memo.made) < 256 {
         True -> memo.made

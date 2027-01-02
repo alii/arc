@@ -10,8 +10,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type ErrorStack, type Handle, type JsVal,
   type NativeToken, type ObjKind, type Property, AccessorProperty, ArrayObj,
-  BuiltinPair, DataProperty, Dense, ErrorObj, NativeFn, NoElements, Ordinary,
-  SObject, mk_int, mk_object, mk_string, plain_object,
+  DataProperty, Dense, ErrorObj, NativeFn, NoElements, Ordinary, SObject, mk_int,
+  mk_object, mk_string, plain_object,
 }
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -334,7 +334,7 @@ pub fn init_type_on(
       }
       SObject(..cell, props: merged)
     })
-  #(BuiltinPair(prototype: proto_h, constructor: ctor_h), st)
+  #(types.builtin_pair(prototype: proto_h, constructor: ctor_h), st)
 }
 
 pub fn add_named_properties(

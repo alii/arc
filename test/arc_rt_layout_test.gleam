@@ -468,9 +468,10 @@ pub fn realm_test() {
   assert realm.function != realm.array
   let pair = realm.object
   assert tag_of(pair) == tag("BUILTINPAIR_TAG")
-  assert size_of(pair) == 3
+  assert size_of(pair) == 4
   assert at(pair, "BUILTINPAIR_PROTOTYPE") == dyn(pair.prototype)
   assert at(pair, "BUILTINPAIR_CONSTRUCTOR") == dyn(pair.constructor)
+  assert at(pair, "BUILTINPAIR_AS_PROTO") == dyn(pair.as_proto)
   assert pair.prototype != pair.constructor
   assert unit_site(1, 2) == types.UnitSite(unit_id: 1, site: 2)
   let v = types.mk_string("g")
@@ -659,7 +660,7 @@ pub fn sobject_test() {
   assert tag_of(types.DataViewObj(types.handle_at(1), 0, None))
     == tag("DATAVIEWOBJ_TAG")
   assert tag_of(SetObj(ordered_entries.new())) == tag("SETOBJ_TAG")
-  assert tag_of(types.DateObj(types.JNan)) == tag("DATEOBJ_TAG")
+  assert tag_of(types.DateObj(types.mk_int(0))) == tag("DATEOBJ_TAG")
   let box = SBox(types.mk_string("b"))
   assert tag_of(box) == tag("SBOX_TAG")
   assert at(box, "SBOX_VALUE") == dyn(types.mk_string("b"))

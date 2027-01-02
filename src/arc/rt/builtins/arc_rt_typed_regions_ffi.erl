@@ -9,28 +9,29 @@
 -define(VIEW(Buf, Kind, Offset, Len),
         {?TYPEDARRAYOBJ_TAG, Buf, {num_kind, _} = Kind, Offset, {?SOME, Len}}).
 
-%% §23.2.3.27, {some, {Kind, Prototype, Bytes}} of the array to make
+%% §23.2.3.27, {some, {Kind, {some, Prototype}, Bytes}} of the array to make
 slice(St, This, Args) ->
     case copyable(St, This) of
-        {?VIEW(Buf, Kind, Offset, Len), Proto} ->
+        {?VIEW(Buf, Kind, Offset, Len), Class} ->
             case range(Args, Len) of
                 none -> ?NONE;
                 {From, Count} ->
                     Size = width(Kind),
                     Bytes = read(St, Buf, Offset + From * Size, Count * Size),
-                    {?SOME, {Kind, Proto, Bytes}}
+                    {?SOME, {Kind, element(?BUILTINPAIR_AS_PROTO, Class), Bytes}}
             end;
         none -> ?NONE
     end.
 
-%% §23.2.3.30, {some, {View, Prototype}}
+%% §23.2.3.30, {some, {View, {some, Prototype}}} of the array to make
 subarray(St, This, Args) ->
     case copyable(St, This) of
-        {?VIEW(Buf, Kind, Offset, Len), Proto} ->
+        {?VIEW(Buf, Kind, Offset, Len), Class} ->
             case range(Args, Len) of
                 none -> ?NONE;
                 {From, Count} ->
-                    {?SOME, {?VIEW(Buf, Kind, Offset + From * width(Kind), Count), Proto}}
+                    {?SOME, {?VIEW(Buf, Kind, Offset + From * width(Kind), Count),
+                             element(?BUILTINPAIR_AS_PROTO, Class)}}
             end;
         none -> ?NONE
     end.
@@ -95,7 +96,7 @@ copy_within(St, This, [To | More]) ->
 copy_within(_, _, _) -> ?NONE.
 
 %% §25.1.6.7 for a buffer that isn't shared, {some, Bytes} of the one to make
-slice_buffer(St, {?BUILTINPAIR_TAG, Proto, _} = Class, This, Args) when ?IS_HANDLE(This) ->
+slice_buffer(St, {?BUILTINPAIR_TAG, Proto, _, _} = Class, This, Args) when ?IS_HANDLE(This) ->
     case arc_rt_arena_ffi:get(This, element(?AGENT_CELLS, St)) of
         {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage}, {?SOME, Proto}, Props, _, _}
           when map_size(Props) =:= 0 ->
@@ -143,7 +144,7 @@ in_bounds(Cells, View) ->
         false -> none
     end.
 
-%% one whose species is the engine's own class for its kind, with the prototype of that
+%% {one whose species is the engine's own class for its kind, that class}
 copyable(St, This) when ?IS_HANDLE(This) ->
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(This, Cells) of
@@ -153,7 +154,7 @@ copyable(St, This) when ?IS_HANDLE(This) ->
             case element(?BUILTINPAIR_PROTOTYPE, Class) =:= Proto
                      andalso arc_rt_species_ffi:species_inherited(St, Class)
                      andalso in_bounds(Cells, View) of
-                ?VIEW(_, _, _, _) -> {View, Proto};
+                ?VIEW(_, _, _, _) -> {View, Class};
                 _ -> none
             end;
         _ -> none

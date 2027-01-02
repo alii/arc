@@ -85,12 +85,12 @@ date_number(St, V) ->
 method(St, V, Token)
   when Token =:= ?TOKEN_DATE_VALUE_OF; Token =:= ?TOKEN_DATE_GET_TIME ->
     case kind(St, V) of
-        {?DATEOBJ_TAG, Ms} -> arc_rt_val_ffi:mk_number(Ms);
+        {?DATEOBJ_TAG, Time} -> Time;
         _ -> miss
     end;
 method(St, V, ?TOKEN_DATE_TO_STRING) ->
     case kind(St, V) of
-        {?DATEOBJ_TAG, Ms} -> 'arc@rt@builtins@date':usual_text(St, Ms);
+        {?DATEOBJ_TAG, Time} -> 'arc@rt@builtins@date':usual_text(St, arc_rt_date_set_ffi:time(Time));
         _ -> miss
     end;
 method(St, V, ?TOKEN_OBJECT_TO_STRING) -> tagged(St, V);

@@ -5,8 +5,8 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type ProxyNative,
-  BuiltinPair, KHandle, ProxyConstructor, ProxyN, ProxyObj, ProxyRevocable,
-  ProxyRevoke, SObject, classify, mk_object, mk_undefined, plain_object,
+  KHandle, ProxyConstructor, ProxyN, ProxyObj, ProxyRevocable, ProxyRevoke,
+  SObject, classify, mk_object, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/option.{None, Some}
@@ -48,7 +48,7 @@ pub fn init(
       ),
     )
   let st = rt_store.pin_root(st, ctor_h)
-  #(BuiltinPair(prototype: object_proto, constructor: ctor_h), st)
+  #(types.builtin_pair(prototype: object_proto, constructor: ctor_h), st)
 }
 
 pub fn dispatch(

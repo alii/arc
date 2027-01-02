@@ -108,6 +108,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
   let #(symbol, st) = b_symbol.init(st, object_proto, fn_proto)
   let #(bigint, st) = b_bigint.init(st, object_proto, fn_proto)
   let #(regexp, st) = b_regexp.init(st, object_proto, fn_proto)
+  let #(regexp_props, st) = b_regexp.instance_properties(st)
   let #(date, st) = b_date.init(st, object_proto, fn_proto)
   let #(promise, st) = b_promise.init(st, object_proto, fn_proto)
   let #(iters, st) = b_iterator.init(st, object_proto, fn_proto)
@@ -265,6 +266,7 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
         promise_proto: Some(promise.prototype),
         map_proto: Some(map.prototype),
         set_proto: Some(set.prototype),
+        regexp_props:,
       ),
       regexp_string_iter_proto: iters.regexp_string_iter_proto,
     )
@@ -701,10 +703,8 @@ pub fn dispatch_native_construct(
         [v, ..] -> rt_val.to_js_string(st, v)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.string.prototype
-        })
-      realm_ops.alloc_object(st, StringObj(s), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.string })
+      realm_ops.alloc_instance(st, StringObj(s), proto)
     }
     NumberN(NumberConstructor) -> {
       let #(v, st) =
@@ -714,10 +714,8 @@ pub fn dispatch_native_construct(
         _ -> JInt(0)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.number.prototype
-        })
-      realm_ops.alloc_object(st, NumberObj(n), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.number })
+      realm_ops.alloc_instance(st, NumberObj(n), proto)
     }
     BooleanN(BooleanConstructor) -> {
       let b = case args {
@@ -725,10 +723,8 @@ pub fn dispatch_native_construct(
         [v, ..] -> rt_val.to_boolean(v)
       }
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-          r.boolean.prototype
-        })
-      realm_ops.alloc_object(st, BooleanObj(b), proto)
+        rt_call.instance_proto(st, new_target, fn(r) { r.boolean })
+      realm_ops.alloc_instance(st, BooleanObj(b), proto)
     }
     SymbolN(SymbolConstructor) ->
       rt_val.throw_type_error(st, "Symbol is not a constructor")

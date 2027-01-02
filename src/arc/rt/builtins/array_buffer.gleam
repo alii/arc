@@ -141,12 +141,7 @@ pub fn dispatch(
       case plain_slice(st, st.realm.array_buffer, this, args) {
         Some(bytes) -> {
           let storage = Bytes(bytes: buffer.kept(bytes), max_byte_length: None)
-          let #(h, st) =
-            realm_ops.alloc_object(
-              st,
-              ArrayBufferObj(storage:),
-              st.realm.array_buffer.prototype,
-            )
+          let #(h, st) = realm_ops.alloc_array_buffer(st, storage)
           #(mk_object(h), st)
         }
         None -> buffer_slice(st, this, args, shared: False)
@@ -218,10 +213,10 @@ fn allocate(
       )
     _ -> {
       let #(proto, st) =
-        rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
+        rt_call.instance_proto(st, new_target, fn(r) {
           case shared {
-            True -> r.shared_array_buffer.prototype
-            False -> r.array_buffer.prototype
+            True -> r.shared_array_buffer
+            False -> r.array_buffer
           }
         })
       let max_ok = case max {
@@ -238,7 +233,7 @@ fn allocate(
               Shared(block: LocalBlock(held:), max_byte_length: max)
             }
           }
-          realm_ops.alloc_object(st, ArrayBufferObj(storage:), proto)
+          realm_ops.alloc_instance(st, ArrayBufferObj(storage:), proto)
         }
       }
     }
@@ -458,11 +453,7 @@ fn slice_to_immutable(
         }
       }
       let #(new_h, st) =
-        realm_ops.alloc_object(
-          st,
-          ArrayBufferObj(storage: Immutable(bytes: data)),
-          st.realm.array_buffer.prototype,
-        )
+        realm_ops.alloc_array_buffer(st, Immutable(bytes: data))
       #(mk_object(new_h), st)
     }
   }
@@ -511,12 +502,7 @@ fn transfer(
         PreserveResizability | ToFixedLength ->
           Bytes(bytes: data, max_byte_length: new_max)
       }
-      let #(new_h, st) =
-        realm_ops.alloc_object(
-          st,
-          ArrayBufferObj(storage:),
-          st.realm.array_buffer.prototype,
-        )
+      let #(new_h, st) = realm_ops.alloc_array_buffer(st, storage)
       let st = detach(st, buf)
       #(mk_object(new_h), st)
     }

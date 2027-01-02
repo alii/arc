@@ -1179,7 +1179,7 @@ construct_native(Fn, St, ?ENV, Site, [Executor | _] = Args, Fn, ?TOKEN_PROMISE =
   when ?IS_HANDLE(Executor) ->
     Cell = arena_get(Executor, ?CELLS(A)),
     case closure_in(Cell) =/= none andalso element(?REALM_PROMISE, A#agent.realm) of
-        {?BUILTINPAIR_TAG, _, Fn} ->
+        {?BUILTINPAIR_TAG, _, Fn, _} ->
             ?NATIVELY(A1, new_promise(A1, Executor, Cell),
                       construct_general(Fn, St, ?ENV, Site, Args, Fn));
         _ -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
@@ -1192,7 +1192,7 @@ construct_native(Fn, St, ?ENV, Site, Args, Fn, {Group, Which} = Token)
         set_n -> element(?REALM_SET, Realm)
     end,
     case Class of
-        {?BUILTINPAIR_TAG, _, Fn} ->
+        {?BUILTINPAIR_TAG, _, Fn, _} ->
             case arc_rt_new_table_ffi:new(Which, A, Args) of
                 {Made, A1} -> ?MADE(Made, A1);
                 miss -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
