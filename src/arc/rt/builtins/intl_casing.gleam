@@ -1,5 +1,6 @@
 // language-sensitive case mappings specialcasing.txt tailors
 
+import arc/rt/utf8
 import gleam/list
 import gleam/string
 
@@ -7,7 +8,7 @@ pub fn turkic_case(s: String, upper upper: Bool) -> String {
   case upper {
     True ->
       // i → İ (U+0130)
-      string.to_graphemes(s)
+      utf8.explode(s)
       |> list.map(fn(g) {
         case g {
           "i" -> "İ"

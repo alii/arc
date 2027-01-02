@@ -1,5 +1,6 @@
 import arc/internal/digits
 import arc/parser/ast.{type LiteralNumber, FiniteNumber, InfiniteNumber}
+import arc/rt/utf8
 import gleam/bit_array
 import gleam/int
 import gleam/option.{type Option, None, Some}
@@ -97,11 +98,11 @@ fn classify(raw: String) -> LiteralForm {
   let Shape(has_separator:, is_float:, is_bigint:) =
     shape(bit_array.from_string(raw), has_separator: False, is_float: False)
   let clean = case has_separator {
-    True -> string.replace(raw, "_", "")
+    True -> utf8.replace_literal(raw, "_", "", all: True)
     False -> raw
   }
   let body = case is_bigint {
-    True -> string.drop_end(clean, 1)
+    True -> utf8.byte_slice(clean, 0, string.byte_size(clean) - 1)
     False -> clean
   }
   case radix_prefix(body), is_bigint {

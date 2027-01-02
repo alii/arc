@@ -3085,6 +3085,17 @@ pub fn path_generated_cases_match_node_test() {
     ]
 }
 
+pub fn path_parts_can_start_with_an_accent_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "const path = require('path');
+       out.push(path.normalize('a/b/\\u0301c/..'), path.join('x/\\u0301y', '../z'),
+         path.win32.normalize('a/b/\\u0301c/..'));",
+    )
+  assert out_lines(rt) == ["a/b", "x/z", "a\\b"]
+}
+
 pub fn path_matches_glob_test() {
   let rt =
     run_commonjs(

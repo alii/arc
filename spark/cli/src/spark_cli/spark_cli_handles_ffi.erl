@@ -699,7 +699,7 @@ shell_settings(Env) ->
     [Pwd | ["export " ++ binary_to_list(Name) ++ "=; "
             || {Name, <<>>} <- Env, re:run(Name, "^[A-Za-z_][A-Za-z0-9_]*$") =/= nomatch]].
 
-quoted(Text) -> "'" ++ lists:flatten(string:replace(Text, "'", "'\\''", all)) ++ "'".
+quoted(Text) -> "'" ++ lists:flatmap(fun($') -> "'\\''"; (C) -> [C] end, Text) ++ "'".
 
 open_plan(_, {_, _, nothing}, _, _) -> -1;
 open_plan(_, {_, _, {reused, _}}, _, _) -> -1;

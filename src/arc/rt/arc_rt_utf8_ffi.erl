@@ -8,6 +8,7 @@
 -export([slice/3, explode/1]).
 -export([matches/3, split/3, next_parts/1, repeat/2, replace_literal/4]).
 -export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
+-export([pieces/2, split_once/2, pop/1]).
 -export([trim_js_ws/1, trim_leading_js_ws/1, trim_trailing_js_ws/1]).
 
 -include("arc_rt_layout.hrl").
@@ -218,6 +219,17 @@ split(Hay, Sep, Lim) ->
             [arc_bytes_ffi:own(Part) || Part <- Parts];
         _ -> Parts
     end.
+
+pieces(Hay, Sep) -> binary:split(Hay, Sep, [global]).
+
+split_once(Hay, Sep) ->
+    case binary:split(Hay, Sep) of
+        [Before, After] -> {some, {Before, After}};
+        [_] -> none
+    end.
+
+pop(<<C/utf8, Rest/binary>>) -> {some, {<<C/utf8>>, Rest}};
+pop(<<>>) -> none.
 
 parts(_, _, _, 0) -> [];
 parts(Hay, Sep, From, Lim) ->

@@ -1,4 +1,5 @@
 import arc/internal/digits
+import arc/rt/utf8
 import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -40,37 +41,30 @@ fn is_alnum(s: String) -> Bool {
 }
 
 pub fn is_language(s: String) -> Bool {
-  let n = string.length(s)
+  let n = string.byte_size(s)
   is_alpha(s) && { n == 2 || n == 3 || { n >= 5 && n <= 8 } }
 }
 
 pub fn is_script(s: String) -> Bool {
-  is_alpha(s) && string.length(s) == 4
+  is_alpha(s) && string.byte_size(s) == 4
 }
 
 pub fn is_region(s: String) -> Bool {
-  { is_alpha(s) && string.length(s) == 2 }
-  || { is_digits(s) && string.length(s) == 3 }
+  { is_alpha(s) && string.byte_size(s) == 2 }
+  || { is_digits(s) && string.byte_size(s) == 3 }
 }
 
 pub fn is_variant(s: String) -> Bool {
-  let n = string.length(s)
+  let n = string.byte_size(s)
   case is_alnum(s) {
     False -> False
     True ->
-      { n >= 5 && n <= 8 }
-      || {
-        n == 4
-        && case string.first(s) {
-          Ok(c) -> is_digits(c)
-          Error(Nil) -> False
-        }
-      }
+      { n >= 5 && n <= 8 } || { n == 4 && is_digits(utf8.byte_slice(s, 0, 1)) }
   }
 }
 
 fn is_ukey(s: String) -> Bool {
-  string.length(s) == 2
+  string.byte_size(s) == 2
   && case string.to_utf_codepoints(s) {
     [a, b] ->
       digits.is_ascii_alnum_code(string.utf_codepoint_to_int(a))
@@ -80,7 +74,7 @@ fn is_ukey(s: String) -> Bool {
 }
 
 fn is_tkey(s: String) -> Bool {
-  string.length(s) == 2
+  string.byte_size(s) == 2
   && case string.to_utf_codepoints(s) {
     [a, b] ->
       digits.is_ascii_alpha_code(string.utf_codepoint_to_int(a))
@@ -90,26 +84,26 @@ fn is_tkey(s: String) -> Bool {
 }
 
 fn is_type_subtag(s: String) -> Bool {
-  let n = string.length(s)
+  let n = string.byte_size(s)
   is_alnum(s) && n >= 3 && n <= 8
 }
 
 // (3*8alphanum) ("-" (3*8alphanum))*
 pub fn is_type_sequence(s: String) -> Bool {
-  let parts = string.split(s, "-")
+  let parts = utf8.pieces(s, "-")
   parts != [] && list.all(parts, is_type_subtag)
 }
 
 fn is_singleton(s: String) -> Bool {
-  string.length(s) == 1 && is_alnum(s)
+  string.byte_size(s) == 1 && is_alnum(s)
 }
 
 pub fn parse(tag: String) -> Result(LocaleId, Nil) {
-  let lowered = string.lowercase(tag)
+  let lowered = utf8.lowercase(tag)
   case is_tag_charset(tag) {
     False -> Error(Nil)
     True -> {
-      let parts = string.split(lowered, "-")
+      let parts = utf8.pieces(lowered, "-")
       case list.any(parts, fn(p) { p == "" }) {
         True -> Error(Nil)
         False -> parse_language(parts)
@@ -198,7 +192,7 @@ fn parse_extensions(
     ["x", ..rest] ->
       case
         rest != []
-        && list.all(rest, fn(s) { is_alnum(s) && string.length(s) <= 8 })
+        && list.all(rest, fn(s) { is_alnum(s) && string.byte_size(s) <= 8 })
       {
         True -> Ok(#(list.reverse(exts), rest))
         False -> Error(Nil)
@@ -218,7 +212,7 @@ fn parse_extensions(
                   case
                     body != []
                     && list.all(body, fn(p) {
-                      let n = string.length(p)
+                      let n = string.byte_size(p)
                       is_alnum(p) && n >= 2 && n <= 8
                     })
                   {
@@ -240,7 +234,7 @@ fn take_until_singleton(
   case parts {
     [] -> #(list.reverse(acc), [])
     [p, ..rest] ->
-      case string.length(p) == 1 {
+      case string.byte_size(p) == 1 {
         True -> #(list.reverse(acc), parts)
         False -> take_until_singleton(rest, [p, ..acc])
       }
@@ -678,7 +672,7 @@ fn variant_alias(variant: String) -> Option(String) {
 }
 
 fn likely_region(language: String, script: Option(String)) -> Option(String) {
-  option.map(script, string.lowercase)
+  option.map(script, utf8.lowercase)
   |> option.then(likely_region_of_script)
   |> option.lazy_or(fn() { likely_region_of_language(language) })
 }
@@ -925,13 +919,13 @@ fn find_language_alias(
 fn apply_region_alias(lid: LocaleId) -> LocaleId {
   case option.then(lid.region, region_replacement(lid, _)) {
     Some(replacement) ->
-      LocaleId(..lid, region: Some(string.lowercase(replacement)))
+      LocaleId(..lid, region: Some(utf8.lowercase(replacement)))
     None -> lid
   }
 }
 
 fn region_replacement(lid: LocaleId, region: String) -> Option(String) {
-  let region = string.lowercase(region)
+  let region = utf8.lowercase(region)
   use <- option.lazy_or(region_alias(region))
   use successors <- option.then(region_multi_alias(region))
   use first <- option.map(option.from_result(list.first(successors)))
@@ -955,16 +949,16 @@ pub fn to_string(lid: LocaleId) -> String {
 pub fn base_name(lid: LocaleId) -> String {
   let parts =
     list.flatten([
-      [string.lowercase(lid.language)],
+      [utf8.lowercase(lid.language)],
       case lid.script {
         Some(s) -> [titlecase(s)]
         None -> []
       },
       case lid.region {
-        Some(r) -> [string.uppercase(r)]
+        Some(r) -> [utf8.uppercase(r)]
         None -> []
       },
-      list.map(lid.variants, string.lowercase),
+      list.map(lid.variants, utf8.lowercase),
     ])
   string.join(parts, "-")
 }
@@ -973,7 +967,7 @@ fn extensions_suffix(lid: LocaleId) -> String {
   let ext_parts = list.map(lid.extensions, extension_to_string)
   let px = case lid.private_use {
     [] -> []
-    subtags -> ["x-" <> string.join(list.map(subtags, string.lowercase), "-")]
+    subtags -> ["x-" <> string.join(list.map(subtags, utf8.lowercase), "-")]
   }
   case list.append(ext_parts, px) {
     [] -> ""
@@ -995,7 +989,7 @@ fn extension_to_string(ext: Extension) -> String {
     }
     TransformExtension(tlang:, fields:) -> {
       let lang_part = case tlang {
-        Some(tl) -> [string.lowercase(to_string(tl))]
+        Some(tl) -> [utf8.lowercase(to_string(tl))]
         None -> []
       }
       let field_parts = list.map(fields, fn(kv) { kv.0 <> "-" <> kv.1 })
@@ -1007,9 +1001,9 @@ fn extension_to_string(ext: Extension) -> String {
 }
 
 pub fn titlecase(s: String) -> String {
-  case string.pop_grapheme(s) {
-    Ok(#(first, rest)) -> string.uppercase(first) <> string.lowercase(rest)
-    Error(Nil) -> s
+  case utf8.pop(s) {
+    Some(#(first, rest)) -> utf8.uppercase(first) <> utf8.lowercase(rest)
+    None -> s
   }
 }
 
@@ -1090,7 +1084,7 @@ pub fn best_available_locale(candidate: String) -> Option(String) {
   case is_available(candidate) {
     True -> Some(candidate)
     False -> {
-      let parts = string.split(candidate, "-")
+      let parts = utf8.pieces(candidate, "-")
       case list.length(parts) <= 1 {
         True -> None
         False -> {
@@ -1112,9 +1106,9 @@ pub fn strip_extensions(tag: String) -> String {
 }
 
 pub fn language_of(tag: String) -> String {
-  case is_available(tag), string.split_once(tag, "-") {
-    True, Ok(#(language, _)) -> language
-    True, Error(Nil) -> tag
+  case is_available(tag), utf8.split_once(tag, "-") {
+    True, Some(#(language, _)) -> language
+    True, None -> tag
     False, _ ->
       parse(tag)
       |> result.map(fn(lid) { lid.language })

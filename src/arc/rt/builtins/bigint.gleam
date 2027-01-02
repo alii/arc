@@ -8,10 +8,10 @@ import arc/rt/types.{
   HintNumber, JFloat, JInt, KBig, KHandle, KNum, KUndef, SObject, classify,
   mk_bigint, mk_string,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/int
 import gleam/option.{None, Some}
-import gleam/string
 
 pub fn init(
   st: Agent,
@@ -181,7 +181,7 @@ fn format_bigint_radix(n: Int, base: Int) -> String {
     10 -> int.to_string(n)
     _ -> {
       let assert Ok(s) = int.to_base_string(n, base)
-      string.lowercase(s)
+      utf8.lowercase(s)
     }
   }
 }

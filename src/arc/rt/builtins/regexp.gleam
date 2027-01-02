@@ -638,7 +638,7 @@ fn is_line_terminator(c: Int) -> Bool {
 }
 
 fn lower_hex(n: Int, width: Int) -> String {
-  int.to_base16(n) |> string.lowercase |> digits.pad_zeros(width)
+  int.to_base16(n) |> utf8.lowercase |> digits.pad_zeros(width)
 }
 
 fn get_flags(st: Agent, this: JsVal) -> #(JsVal, Agent) {

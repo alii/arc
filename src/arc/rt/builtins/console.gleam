@@ -9,6 +9,7 @@ import arc/rt/types.{
   type Agent, type ConsoleNative, type Handle, type JsNum, type JsVal, ConsoleN,
   ConsolePrint, JFloat, KBig, KStr, KSym, classify, mk_int, mk_undefined,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/int
 import gleam/list
@@ -65,21 +66,22 @@ fn formatter(
   args: List(JsVal),
   acc: String,
 ) -> #(String, Agent) {
-  case string.pop_grapheme(fmt) {
-    Error(Nil) -> {
+  case utf8.split_once(fmt, "%") {
+    None -> {
       let trailing = list.map(args, display(st, _))
-      #(string.join([acc, ..trailing], " "), st)
+      #(string.join([acc <> fmt, ..trailing], " "), st)
     }
-    Ok(#("%", rest)) ->
-      case string.pop_grapheme(rest) {
-        Error(Nil) -> formatter(st, "", args, acc <> "%")
-        Ok(#(sp, rest)) ->
+    Some(#(before, rest)) -> {
+      let acc = acc <> before
+      case utf8.pop(rest) {
+        None -> formatter(st, "", args, acc <> "%")
+        Some(#(sp, rest)) ->
           case spec(st, sp, args) {
             Some(#(sub, args, st)) -> formatter(st, rest, args, acc <> sub)
             None -> formatter(st, rest, args, acc <> "%" <> sp)
           }
       }
-    Ok(#(ch, rest)) -> formatter(st, rest, args, acc <> ch)
+    }
   }
 }
 

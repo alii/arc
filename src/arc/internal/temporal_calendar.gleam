@@ -5,11 +5,11 @@ import arc/internal/temporal_calendar_data.{
   chinese_data, dangi_data, persian_leap_day_is_late, umalqura_month_length,
   umalqura_year_start_fix,
 }
+import arc/rt/utf8
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 
 pub type CalendarDate {
   CalendarDate(year: Int, month: Int, day: Int)
@@ -40,7 +40,7 @@ pub type Calendar {
 }
 
 pub fn canonicalize(id: String) -> Result(Calendar, Nil) {
-  case string.lowercase(id) {
+  case utf8.lowercase(id) {
     "iso8601" -> Ok(Iso8601)
     "gregory" | "gregorian" -> Ok(Gregory)
     "buddhist" -> Ok(Buddhist)

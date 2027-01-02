@@ -1,5 +1,6 @@
 import arc/bytecode/key.{Index}
 import arc/bytecode/names
+import arc/internal/digits
 import arc/internal/gregorian.{days_from_civil}
 import arc/internal/int_math.{floor_div, pow10}
 import arc/internal/temporal_calendar
@@ -111,6 +112,7 @@ import arc/rt/types.{
   mk_bool, mk_int, mk_number, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/unicode_case
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import arc/time_zone
 import gleam/bool
@@ -991,7 +993,7 @@ fn resolve_locale(
 }
 
 fn u_keywords_of(tag: String) -> List(#(String, String)) {
-  use <- bool.guard(!string.contains(tag, "-u-"), [])
+  use <- bool.guard(!utf8.contains(tag, "-u-", 0), [])
   intl_locale.parse(tag)
   |> result.map(lid_u_keywords)
   |> result.unwrap([])
@@ -1184,8 +1186,8 @@ fn locale_state(
   let variants_opt = case variants_opt {
     None -> None
     Some(v) -> {
-      let lower = string.lowercase(v)
-      let parts = string.split(lower, "-")
+      let lower = utf8.lowercase(v)
+      let parts = utf8.pieces(lower, "-")
       let valid =
         parts != []
         && list.all(parts, intl_locale.is_variant)
@@ -1199,14 +1201,14 @@ fn locale_state(
   let lid =
     intl_locale.LocaleId(
       ..lid,
-      language: option.map(language, string.lowercase)
+      language: option.map(language, utf8.lowercase)
         |> option.unwrap(lid.language),
       script: case script {
-        Some(s) -> Some(string.lowercase(s))
+        Some(s) -> Some(utf8.lowercase(s))
         None -> lid.script
       },
       region: case region {
-        Some(r) -> Some(string.lowercase(r))
+        Some(r) -> Some(utf8.lowercase(r))
         None -> lid.region
       },
       variants: option.unwrap(variants_opt, lid.variants),
@@ -1252,7 +1254,7 @@ fn locale_state(
       ],
       fn(kv) {
         case kv {
-          #(k, Some(v)) -> Ok(#(k, string.lowercase(v)))
+          #(k, Some(v)) -> Ok(#(k, utf8.lowercase(v)))
           #(_, None) -> Error(Nil)
         }
       },
@@ -1273,8 +1275,8 @@ fn weekday_string(fd: String) -> Option(String) {
     "6" | "sat" -> Some("sat")
     "7" -> Some("sun")
     other ->
-      case intl_locale.is_type_sequence(string.lowercase(other)) {
-        True -> Some(string.lowercase(other))
+      case intl_locale.is_type_sequence(utf8.lowercase(other)) {
+        True -> Some(utf8.lowercase(other))
         False -> None
       }
   }
@@ -1661,14 +1663,14 @@ fn read_unit_options(st: Agent, opts: Option(Handle)) -> #(NumberStyle, Agent) {
   let #(currency, st) = get_text_opt(st, opts, "currency", [], None)
   let st = case currency {
     Some(c) ->
-      case intl_locale.is_alpha(c) && string.length(c) == 3 {
+      case intl_locale.is_alpha(c) && string.byte_size(c) == 3 {
         True -> st
         False -> rt_val.throw_range_error(st, "Invalid currency code: " <> c)
       }
     None -> st
   }
   let sc = case kind, currency {
-    RequestedCurrency, Some(c) -> StyledCurrency(currency: string.uppercase(c))
+    RequestedCurrency, Some(c) -> StyledCurrency(currency: utf8.uppercase(c))
     RequestedCurrency, None ->
       rt_val.throw_type_error(
         st,
@@ -2049,7 +2051,7 @@ fn date_time_format_state_required(
       ext_kws,
       "ca",
       option.map(calendar_opt, fn(v) {
-        intl_locale.canonical_keyword_value("ca", string.lowercase(v))
+        intl_locale.canonical_keyword_value("ca", utf8.lowercase(v))
       }),
       valid_date_time_calendar,
       locale_defaults.calendar,
@@ -3336,10 +3338,10 @@ fn number_format_parts(
   let nu = nf.numbering_system
   case classify(x) {
     KStr(text) ->
-      case is_plain_decimal(string.trim(text)) {
+      case is_plain_decimal(utf8.trim_js_ws(text)) {
         True -> #(
           intl_format.apply_numbering_system(
-            intl_format.format_decimal_string_parts(opts, string.trim(text)),
+            intl_format.format_decimal_string_parts(opts, utf8.trim_js_ws(text)),
             nu,
             intl_format.is_number_digit,
           ),
@@ -3352,27 +3354,21 @@ fn number_format_parts(
 }
 
 fn is_plain_decimal(s: String) -> Bool {
-  let s = case string.pop_grapheme(s) {
-    Ok(#("-", rest)) | Ok(#("+", rest)) -> rest
+  let s = case s {
+    "-" <> rest | "+" <> rest -> rest
     _ -> s
   }
   s != ""
   && s != "."
-  && !string.starts_with(string.lowercase(s), "infinity")
-  && !string.starts_with(string.lowercase(s), "0x")
-  && !string.starts_with(string.lowercase(s), "0o")
-  && !string.starts_with(string.lowercase(s), "0b")
-  && string.to_graphemes(s)
-  |> list.all(fn(c) {
-    c == "."
-    || c == "e"
-    || c == "E"
-    || c == "+"
-    || c == "-"
-    || case int.parse(c) {
-      Ok(_) -> True
-      Error(Nil) -> False
-    }
+  && list.all(string.to_utf_codepoints(s), fn(c) {
+    let code = string.utf_codepoint_to_int(c)
+    digits.is_decimal_code(code)
+    // . e E + -
+    || code == 0x2e
+    || code == 0x65
+    || code == 0x45
+    || code == 0x2b
+    || code == 0x2d
   })
 }
 
@@ -4288,7 +4284,7 @@ fn relative_time_format_method_parts(
 
 fn singular_unit(unit: String) -> Option(String) {
   let u = case string.ends_with(unit, "s") {
-    True -> string.slice(unit, 0, string.length(unit) - 1)
+    True -> utf8.byte_slice(unit, 0, string.byte_size(unit) - 1)
     False -> unit
   }
   case
@@ -4382,7 +4378,7 @@ fn display_names_of(
     RegionNames ->
       case intl_locale.is_region(code) {
         True -> {
-          let r = string.uppercase(code)
+          let r = utf8.uppercase(code)
           #(r, intl_format.region_display_name(r))
         }
         False -> rt_val.throw_range_error(st, "invalid region code: " <> code)
@@ -4396,17 +4392,17 @@ fn display_names_of(
         False -> rt_val.throw_range_error(st, "invalid script code: " <> code)
       }
     CurrencyNames ->
-      case intl_locale.is_alpha(code) && string.length(code) == 3 {
+      case intl_locale.is_alpha(code) && string.byte_size(code) == 3 {
         True -> {
-          let c = string.uppercase(code)
+          let c = utf8.uppercase(code)
           #(c, intl_format.currency_display_name(c))
         }
         False -> rt_val.throw_range_error(st, "invalid currency code: " <> code)
       }
     CalendarNames ->
-      case intl_locale.is_type_sequence(string.lowercase(code)) {
+      case intl_locale.is_type_sequence(utf8.lowercase(code)) {
         True -> {
-          let c = string.lowercase(code)
+          let c = utf8.lowercase(code)
           let name = case c {
             "gregory" -> Some("Gregorian Calendar")
             "iso8601" -> Some("ISO-8601 Calendar")
@@ -4639,8 +4635,7 @@ fn duration_fractional_value(
   let int_text = sign <> int.to_string(int.absolute_value(q))
   let text = case r == 0 {
     True -> int_text
-    False ->
-      int_text <> "." <> string.pad_start(int.to_string(r), exponent, "0")
+    False -> int_text <> "." <> digits.pad_zeros(int.to_string(r), exponent)
   }
   #(text, total == 0)
 }
@@ -4811,7 +4806,7 @@ fn locale_getter(
       }
     LocaleLanguage ->
       case lid {
-        Some(l) -> mk_string(string.lowercase(l.language))
+        Some(l) -> mk_string(utf8.lowercase(l.language))
         None -> mk_undefined()
       }
     LocaleScript ->
@@ -4823,7 +4818,7 @@ fn locale_getter(
     LocaleRegion ->
       case lid {
         Some(intl_locale.LocaleId(region: Some(r), ..)) ->
-          mk_string(string.uppercase(r))
+          mk_string(utf8.uppercase(r))
         _ -> mk_undefined()
       }
     LocaleCalendar -> kw("ca")
@@ -4903,7 +4898,7 @@ fn locale_method(
     LocaleGetTimeZones ->
       case locale_lid(l) {
         Some(intl_locale.LocaleId(region: Some(r), ..)) ->
-          strings(case string.uppercase(r) {
+          strings(case utf8.uppercase(r) {
             "US" -> ["America/New_York"]
             "GB" -> ["Europe/London"]
             "DE" -> ["Europe/Berlin"]

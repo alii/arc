@@ -858,7 +858,7 @@ ipv6_text(Pieces, Index, Index, Length) ->
     end,
     Sep ++ ipv6_text(lists:nthtail(Length, Pieces), Index + Length, none, 0);
 ipv6_text([Piece | Rest], Index, Start, Length) ->
-    Hex = string:lowercase(integer_to_list(Piece, 16)),
+    Hex = binary_to_list(arc_rt_utf8_ffi:lowercase(integer_to_binary(Piece, 16))),
     case Index of
         7 -> Hex;
         _ -> Hex ++ ":" ++ ipv6_text(Rest, Index + 1, Start, Length)

@@ -24,6 +24,7 @@ import arc/rt/types.{
   JNegInf, JPosInf, KHandle, KStr, KUndef, SObject, TemporalObj, classify,
   mk_object,
 }
+import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/int
 import gleam/list
@@ -790,6 +791,12 @@ fn parse_duration_date_units(s: String, sign: Int) -> Option(Duration) {
   }
 }
 
+// s begins with prefix
+fn after(s: String, prefix: String) -> String {
+  let from = string.byte_size(prefix)
+  utf8.byte_slice(s, from, string.byte_size(s) - from)
+}
+
 fn parse_duration_unit(
   s: String,
   designators: List(String),
@@ -797,7 +804,7 @@ fn parse_duration_unit(
   case take_some_digits(s, 16) {
     Some(#(v, _, rest)) ->
       case list.find(designators, fn(d) { string.starts_with(rest, d) }) {
-        Ok(d) -> #(Some(v), string.drop_start(rest, string.length(d)))
+        Ok(d) -> #(Some(v), after(rest, d))
         Error(Nil) -> #(None, s)
       }
     None -> #(None, s)
@@ -888,14 +895,8 @@ fn parse_duration_time_unit(
       case list.find(designators, fn(d) { string.starts_with(rest2, d) }) {
         Ok(d) ->
           case had_frac {
-            True ->
-              Some(#(
-                Some(v),
-                Some(frac_ns),
-                string.drop_start(rest2, string.length(d)),
-              ))
-            False ->
-              Some(#(Some(v), None, string.drop_start(rest2, string.length(d))))
+            True -> Some(#(Some(v), Some(frac_ns), after(rest2, d)))
+            False -> Some(#(Some(v), None, after(rest2, d)))
           }
         Error(Nil) ->
           // on a designator mismatch, backtrack so the caller tries the next unit

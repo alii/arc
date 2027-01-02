@@ -1,4 +1,5 @@
 import arc/parser/ast
+import arc/rt/utf8
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option}
@@ -112,7 +113,7 @@ pub fn resolve_path(raw: Raw, parent: Resolved) -> Specifier {
 
 // never returns "": empty result is "." or "/"
 pub fn normalize(path: String) -> String {
-  let parts = string.split(path, "/")
+  let parts = utf8.pieces(path, "/")
   let resolved =
     list.fold(parts, [], fn(acc, part) {
       case part {
@@ -142,7 +143,7 @@ pub fn normalize(path: String) -> String {
 }
 
 fn dirname(path: String) -> String {
-  let parts = string.split(path, "/")
+  let parts = utf8.pieces(path, "/")
   case list.reverse(parts) {
     [_, ..rest] ->
       case list.reverse(rest) {
