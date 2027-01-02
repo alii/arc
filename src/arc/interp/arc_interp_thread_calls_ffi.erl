@@ -1182,6 +1182,12 @@ construct_native(Fn, St, ?ENV, Site, Args, Fn, {Group, Which} = Token)
             end;
         _ -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
     end;
+construct_native(Fn, St, ?ENV, Site, Args, Fn,
+                 {typed_array_n, {typed_array_constructor, Kind}} = Token) ->
+    case arc_rt_typed_calls_ffi:new(A, Kind, Fn, Args) of
+        {Made, A1} -> ?MADE(Made, A1);
+        not_plain -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
+    end;
 construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token) ->
     construct_any(Fn, St, ?ENV, Site, Args, NewTarget, Token).
 
