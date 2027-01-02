@@ -49,23 +49,68 @@ fn blank_function_info(
     annexb_candidates: [],
     is_arrow: raw.is_arrow,
     is_derived_constructor: raw.is_derived_constructor,
-    source: raw.source,
-    waits: raw.waits,
+    packed_at: raw.packed_at,
     free: set.new(),
   )
 }
 
-/// the outer names the one function under this root uses, in the order its
-/// captures are laid out. Use it on a function parsed alone, before we know
-/// which of them the code around it supplies
-pub fn lone_free_names(
-  builder: ScopeBuilder,
-  opts: AnalyzeOpts,
-) -> List(String) {
-  let tree = finalize(builder, opts)
-  child_function_scopes(tree, root_scope_id)
-  |> list.flat_map(fn(id) { set.to_list(function_info(tree, id).free) })
+/// what is known of a function and the functions inside it before the code
+/// around it is
+pub opaque type Inside {
+  Inside(
+    top: ScopeId,
+    tree: ScopeTree,
+    reads: OwnReads,
+    // the top's own and those of the arrows in it
+    lexical_refs: LexicalRefs,
+    subtree_by_fn: Dict(ScopeId, SubtreeFacts),
+    writes: WriteFacts,
+  )
+}
+
+/// the outer names it uses, in the order its captures are laid out
+pub fn outer_names(inside: Inside) -> List(String) {
+  subtree_facts(inside.subtree_by_fn, inside.top).transitive_free
+  |> set.to_list
   |> list.sort(string.compare)
+}
+
+/// whether it uses this, new.target and the like of the code around it, or has
+/// them used by the arrows in it
+pub fn lexical_refs(inside: Inside) -> LexicalRefs {
+  inside.lexical_refs
+}
+
+/// the names that one of its functions reads itself and does not declare
+pub fn own_free_names(inside: Inside, fn_id: ScopeId) -> List(String) {
+  dict.get(inside.reads.free, fn_id) |> result.unwrap(set.new()) |> set.to_list
+}
+
+/// whether that function reads an `arguments` it declares itself
+pub fn reads_arguments(inside: Inside, fn_id: ScopeId) -> Bool {
+  set.contains(inside.reads.arguments, fn_id)
+}
+
+/// how each name is written that the function declares and one inside it captures
+pub fn captured_writes(
+  inside: Inside,
+  fn_id: ScopeId,
+) -> Dict(Declared, Written) {
+  case dict.get(inside.writes.assigned, fn_id) {
+    Error(Nil) -> dict.new()
+    Ok(assigned) -> {
+      let captured = {
+        use captured, child_id <- list.fold(
+          child_function_scopes(inside.tree, fn_id),
+          set.new(),
+        )
+        subtree_facts(inside.subtree_by_fn, child_id).transitive_free
+        |> set.union(captured)
+      }
+      use declared, _written <- dict.filter(assigned)
+      set.contains(captured, declared.1)
+    }
+  }
 }
 
 /// Forgets everything inside the function `fn_id`, whose parse began at the
@@ -73,12 +118,12 @@ pub fn lone_free_names(
 /// code around it can see: the outer names it reads and writes, and its use of
 /// this, new.target and the like. The code around it then analyses the same
 /// as it would with the function whole. Don't use it on a function that holds
-/// a direct eval.
+/// a direct eval. Returns what it forgot too.
 pub fn forget_inside(
   builder: ScopeBuilder,
   fn_id: ScopeId,
   before before: ScopeBuilder,
-) -> ScopeBuilder {
+) -> #(ScopeBuilder, Inside) {
   let opts = scope.default_analyze_opts()
   let acc =
     finalize_scope(
@@ -89,8 +134,8 @@ pub fn forget_inside(
       dict.new(),
       inherited_strict: False,
       top: 0,
-      // only names come out of this, never slots
-      fixed_slots: EveryFunction,
+      // only names come out of this
+      fixed_slots: NoSlots,
     )
   let acc = hoist_annexb_block_functions(builder, acc, opts)
   // nothing outside the function is in this tree, so it is the top of it
@@ -143,20 +188,32 @@ pub fn forget_inside(
   let outward =
     dict.get(facts.outward, fn_id)
     |> result.unwrap(Outward(writes: dict.new(), try_writes: []))
-  scope_builder.forget_inside(
-    builder,
-    fn_id,
-    before:,
-    free: set.to_list(subtree_facts(subtree_by_fn, fn_id).transitive_free),
-    writes: dict.to_list(outward.writes),
-    try_writes: list.map(outward.try_writes, fn(write) {
-      case write.1 {
-        TryAbove(try_scope) -> #(write.0, Some(try_scope))
-        TryHere(_) | TryBelow -> #(write.0, None)
-      }
-    }),
-    lexical_refs: own_facts(own_by_fn, fn_id).lexical_refs,
-  )
+  let lexical_refs = own_facts(own_by_fn, fn_id).lexical_refs
+  let forgotten =
+    scope_builder.forget_inside(
+      builder,
+      fn_id,
+      before:,
+      free: set.to_list(subtree_facts(subtree_by_fn, fn_id).transitive_free),
+      writes: dict.to_list(outward.writes),
+      try_writes: list.map(outward.try_writes, fn(write) {
+        case write.1 {
+          TryAbove(try_scope) -> #(write.0, Some(try_scope))
+          TryHere(_) | TryBelow -> #(write.0, None)
+        }
+      }),
+      lexical_refs:,
+    )
+  let inside =
+    Inside(
+      top: fn_id,
+      tree:,
+      reads:,
+      lexical_refs:,
+      subtree_by_fn:,
+      writes: facts,
+    )
+  #(forgotten, inside)
 }
 
 pub fn finalize(builder: ScopeBuilder, opts: AnalyzeOpts) -> ScopeTree {
@@ -265,34 +322,10 @@ fn finalize_scope(
     True -> info.local_count
     False -> top
   }
-  let in_decl_order =
-    raw.bindings
-    |> dict.to_list
-    |> list.filter(fn(entry) {
-      root_binding_is_local(raw.kind, scope_id, opts, entry.1.kind)
-    })
-    |> list.sort(fn(a, b) { int.compare(a.1.decl_order, b.1.decl_order) })
-  // seeds win, except names a strict direct eval declares itself
-  let strict_eval_root = opts.strict && raw.kind == Script
-  let #(bindings, info, top) = {
-    use #(bindings, info, top) as folded, #(name, rb) <- list.fold(
-      in_decl_order,
-      #(seed_bindings, info, top),
-    )
-    let keep_seeded =
-      dict.has_key(bindings, name)
-      && !{ strict_eval_root && dict.has_key(seed_bindings, name) }
-    use <- bool.guard(keep_seeded, folded)
-    // §10.2.11 step 28: user formals past the shims become let (tdz)
-    let past_shims =
-      raw.non_simple_shim_count > 0
-      && rb.decl_order >= raw.non_simple_shim_count
-    let kind = case rb.kind, past_shims {
-      ParamBinding, True -> LetBinding
-      kind, _ -> kind
-    }
-    let #(binding, info) = name_slot(info, top, name, kind)
-    #(dict.insert(bindings, name, binding), info, top + 1)
+  let #(bindings, info, top) = case fixed_slots {
+    NoSlots -> #(names_without_slots(raw), info, top)
+    EveryFunction | Functions(_) ->
+      hand_out_slots(opts, raw, seed_bindings, info, top)
   }
   let scope =
     Scope(
@@ -328,14 +361,62 @@ fn finalize_scope(
   )
 }
 
+fn names_without_slots(raw: RawScope) -> Dict(String, Binding) {
+  use _name, rb <- dict.map_values(raw.bindings)
+  Binding(
+    slot: 0,
+    kind: rb.kind,
+    boxed: False,
+    once: False,
+    declared_kind: rb.kind,
+  )
+}
+
+fn hand_out_slots(
+  opts: AnalyzeOpts,
+  raw: RawScope,
+  seed_bindings: Dict(String, Binding),
+  info: FunctionInfo,
+  top: Int,
+) -> #(Dict(String, Binding), FunctionInfo, Int) {
+  let in_decl_order =
+    raw.bindings
+    |> dict.to_list
+    |> list.filter(fn(entry) {
+      root_binding_is_local(raw.kind, raw.id, opts, entry.1.kind)
+    })
+    |> list.sort(fn(a, b) { int.compare(a.1.decl_order, b.1.decl_order) })
+  // seeds win, except names a strict direct eval declares itself
+  let strict_eval_root = opts.strict && raw.kind == Script
+  use #(bindings, info, top) as folded, #(name, rb) <- list.fold(
+    in_decl_order,
+    #(seed_bindings, info, top),
+  )
+  let keep_seeded =
+    dict.has_key(bindings, name)
+    && !{ strict_eval_root && dict.has_key(seed_bindings, name) }
+  use <- bool.guard(keep_seeded, folded)
+  // §10.2.11 step 28: user formals past the shims become let (tdz)
+  let past_shims =
+    raw.non_simple_shim_count > 0 && rb.decl_order >= raw.non_simple_shim_count
+  let kind = case rb.kind, past_shims {
+    ParamBinding, True -> LetBinding
+    kind, _ -> kind
+  }
+  let #(binding, info) = name_slot(info, top, name, kind)
+  #(dict.insert(bindings, name, binding), info, top + 1)
+}
+
 type FixedSlots {
+  // every binding says slot 0
+  NoSlots
   EveryFunction
   Functions(Set(ScopeId))
 }
 
 fn keeps_slots(fixed: FixedSlots, fn_id: ScopeId) -> Bool {
   case fixed {
-    EveryFunction -> True
+    NoSlots | EveryFunction -> True
     Functions(ids) -> set.contains(ids, fn_id)
   }
 }
@@ -520,11 +601,14 @@ fn nearest_finalized(
   builder: ScopeBuilder,
   scope_id: ScopeId,
 ) -> Option(ScopeId) {
-  use <- bool.guard(dict.has_key(tree.scopes, scope_id), Some(scope_id))
-  case dict.get(builder.scopes, scope_id) {
-    Ok(RawScope(parent: Some(parent_id), ..)) ->
-      nearest_finalized(tree, builder, parent_id)
-    Ok(RawScope(parent: None, ..)) | Error(Nil) -> None
+  case dict.has_key(tree.scopes, scope_id) {
+    True -> Some(scope_id)
+    False ->
+      case dict.get(builder.scopes, scope_id) {
+        Ok(RawScope(parent: Some(parent_id), ..)) ->
+          nearest_finalized(tree, builder, parent_id)
+        Ok(RawScope(parent: None, ..)) | Error(Nil) -> None
+      }
   }
 }
 
@@ -536,12 +620,20 @@ fn declared_within(
   name: String,
   fn_id: ScopeId,
 ) -> Option(Scope) {
-  let scope = get(tree, scope_id)
-  use <- bool.guard(scope.function_scope != fn_id, None)
-  case dict.has_key(scope.bindings, name), scope.parent {
-    True, _ -> Some(scope)
-    False, Some(parent) -> declared_within(tree, parent, name, fn_id)
-    False, None -> None
+  declared_from(tree, get(tree, scope_id), name, fn_id)
+}
+
+fn declared_from(
+  tree: ScopeTree,
+  scope: Scope,
+  name: String,
+  fn_id: ScopeId,
+) -> Option(Scope) {
+  case dict.get(scope.bindings, name), scope.parent {
+    _, _ if scope.function_scope != fn_id -> None
+    Ok(_), _ -> Some(scope)
+    Error(Nil), Some(parent) -> declared_within(tree, parent, name, fn_id)
+    Error(Nil), None -> None
   }
 }
 
@@ -572,36 +664,36 @@ fn resolve_own_reads(
   builder: ScopeBuilder,
   refs: List(scope_builder.NameRef),
 ) -> OwnReads {
-  let #(_seen, reads) = {
-    use #(seen, reads) as acc, ref <- list.fold(refs, #(
-      set.new(),
-      OwnReads(free: dict.new(), arguments: set.new()),
-    ))
-    let seen_before = set.size(seen)
-    let seen = set.insert(seen, ref)
-    use <- bool.guard(set.size(seen) == seen_before, acc)
-    // ref.scope may be a pruned tombstone; start from a live ancestor
-    let assert Ok(raw) = dict.get(builder.scopes, ref.scope)
-      as "scope_analysis.resolve_own_reads: dangling raw_ref"
-    let ref_fn = raw.function_scope
-    let declared =
-      nearest_finalized(tree, builder, ref.scope)
-      |> option.then(declared_within(tree, _, ref.name, ref_fn))
-    let reads = case declared, ref.name {
-      Some(_), "arguments" ->
-        OwnReads(..reads, arguments: set.insert(reads.arguments, ref_fn))
-      Some(_), _ -> reads
-      None, _ ->
-        OwnReads(
-          ..reads,
-          free: dict.upsert(reads.free, ref_fn, fn(prev) {
-            option.unwrap(prev, set.new()) |> set.insert(ref.name)
-          }),
-        )
+  use reads, ref <- list.fold(
+    refs,
+    OwnReads(free: dict.new(), arguments: set.new()),
+  )
+  // ref.scope may be a pruned tombstone; start from a live ancestor
+  let #(ref_fn, declared) = case dict.get(tree.scopes, ref.scope) {
+    Ok(scope) -> #(
+      scope.function_scope,
+      declared_from(tree, scope, ref.name, scope.function_scope),
+    )
+    Error(Nil) -> {
+      let ref_fn = scope_builder.scope_at(builder, ref.scope).function_scope
+      let declared =
+        nearest_finalized(tree, builder, ref.scope)
+        |> option.then(declared_within(tree, _, ref.name, ref_fn))
+      #(ref_fn, declared)
     }
-    #(seen, reads)
   }
-  reads
+  case declared, ref.name {
+    Some(_), "arguments" ->
+      OwnReads(..reads, arguments: set.insert(reads.arguments, ref_fn))
+    Some(_), _ -> reads
+    None, name -> {
+      let free = case dict.get(reads.free, ref_fn) {
+        Ok(names) -> set.insert(names, name)
+        Error(Nil) -> set.from_list([name])
+      }
+      OwnReads(..reads, free: dict.insert(reads.free, ref_fn, free))
+    }
+  }
 }
 
 // where the try block of a guarded write is, seen from one function
@@ -622,11 +714,11 @@ type Outward {
   )
 }
 
-// a name, and the scope that declares it
-type Declared =
+/// a name, and the scope that declares it
+pub type Declared =
   #(ScopeId, String)
 
-type Written {
+pub type Written {
   Written(
     // when the latest write has been made, as an order stamp
     latest: ScopeId,

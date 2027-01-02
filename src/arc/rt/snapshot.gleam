@@ -5,9 +5,9 @@ import arc/rt/bytecode
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
-  type ShapeDesc, type TemplateSite, type UnitOrigin, type UnitText, Agent,
-  BodyWaits, BytecodeFn, CompiledFn, FulfilledJob, GeneratorObj, HostJob,
-  NativeFn, NotCompiled, RegExpConstructor, RegExpN, RegExpObj, RejectedJob,
+  type ShapeDesc, type TemplateSite, type UnitOrigin, Agent, BodyWaits,
+  BytecodeFn, CompiledFn, FulfilledJob, GeneratorObj, HostJob, NativeFn,
+  NotCompiled, RegExpConstructor, RegExpN, RegExpObj, RejectedJob,
   ResolveThenableJob, ResumeCompiled, SArguments, SArray, SAsyncContext,
   SAsyncGen, SBox, SClosure, SDisposeCapability, SGather, SGenerator, SObject,
   SShapedObject, Store, handle_at,
@@ -18,7 +18,7 @@ import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 43
+pub const abi_version = 44
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -45,7 +45,7 @@ type Image {
     next_shape: Int,
     next_unit_id: Int,
     next_template_id: Int,
-    unit_texts: Dict(Int, UnitText),
+    unit_syntax: Dict(Int, BitArray),
     regexp_statics: LegacyStatics,
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
@@ -153,7 +153,7 @@ fn image(st: Agent) -> Image {
       names_met: _,
       hooks: _,
       next_template_id:,
-      unit_texts:,
+      unit_syntax:,
       units_kept: _,
       unit_origins:,
       kept: _,
@@ -187,7 +187,7 @@ fn image(st: Agent) -> Image {
     next_shape:,
     next_unit_id:,
     next_template_id:,
-    unit_texts:,
+    unit_syntax:,
     unit_origins:,
     regexp_statics:,
     realm:,
@@ -229,7 +229,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     next_shape:,
     next_unit_id:,
     next_template_id:,
-    unit_texts:,
+    unit_syntax:,
     regexp_statics:,
     realm:,
     template_objects:,
@@ -254,7 +254,7 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
         next_unit_id:,
         next_template_id:,
         unhandled_rejections:,
-        unit_texts:,
+        unit_syntax:,
         unit_origins:,
         template_objects:,
         realms:,

@@ -32,7 +32,7 @@ ops([Bytes | Literals], Seen) ->
     {[Bytes | list_to_tuple(Literals1)], Seen1};
 ops(compile_self, Seen) -> {compile_self, Seen}.
 
-literal({keep_unit_text, _, _} = Op, Seen) -> {Op, Seen};
+literal({keep_syntax, _} = Op, Seen) -> {Op, Seen};
 literal(X, Seen) -> term(X, Seen).
 
 terms([X | Xs], Seen) ->

@@ -58,22 +58,23 @@ pub type RawFunctionInfo {
     is_arrow: Bool,
     is_derived_constructor: Bool,
     annexb_candidates: List(#(ScopeId, String)),
+    // None when it can't be compiled apart from the code around it
     source: Option(FnSource),
-    // left for its first call to compile
-    waits: Bool,
+    // see scope.FunctionInfo
+    packed_at: Option(Int),
   )
 }
 
-const blank_raw_fn_info =
+pub const blank_raw_fn_info =
   RawFunctionInfo(
     is_arrow: False,
     is_derived_constructor: False,
     annexb_candidates: [],
     source: None,
-    waits: False,
+    packed_at: None,
   )
 
-fn new_raw_scope(
+pub fn new_raw_scope(
   id: ScopeId,
   parent: Option(ScopeId),
   function_scope: ScopeId,
@@ -157,16 +158,14 @@ pub type ScopeBuilder {
     // the length of try_assign_refs
     try_assign_count: Int,
     own_lexical_refs: Dict(ScopeId, LexicalRefs),
-    // the text every offset in here points into
-    source: BitArray,
     // how many direct evals have been seen
     eval_marks: Int,
-    // some function was left for its first call
-    any_waits: Bool,
+    // the syntax of the functions left for their first calls
+    packed: Option(BitArray),
   )
 }
 
-pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
+pub fn init(root_kind: ScopeKind) -> ScopeBuilder {
   let root =
     new_raw_scope(
       root_scope_id,
@@ -192,9 +191,8 @@ pub fn init(root_kind: ScopeKind, source: BitArray) -> ScopeBuilder {
     try_assign_refs: [],
     try_assign_count: 0,
     own_lexical_refs: dict.new(),
-    source:,
     eval_marks: 0,
-    any_waits: False,
+    packed: None,
   )
 }
 
@@ -604,7 +602,7 @@ pub fn insert_param_shims(sb: ScopeBuilder, count: Int) -> ScopeBuilder {
     dict.map_values(scope.bindings, fn(_name, rb) {
       RawBinding(..rb, decl_order: rb.decl_order + count)
     })
-  let with_shims = insert_param_shims_loop(shifted, 0, count)
+  let with_shims = dict.merge(shifted, dict.from_list(param_shims(count)))
   let scope =
     RawScope(
       ..scope,
@@ -615,24 +613,11 @@ pub fn insert_param_shims(sb: ScopeBuilder, count: Int) -> ScopeBuilder {
   ScopeBuilder(..sb, scopes: dict.insert(sb.scopes, fn_id, scope))
 }
 
-fn insert_param_shims_loop(
-  bindings: Dict(String, RawBinding),
-  i: Int,
-  count: Int,
-) -> Dict(String, RawBinding) {
-  case i >= count {
-    True -> bindings
-    False ->
-      insert_param_shims_loop(
-        dict.insert(
-          bindings,
-          param_shim(i),
-          RawBinding(kind: ParamBinding, synthetic: True, decl_order: i),
-        ),
-        i + 1,
-        count,
-      )
-  }
+/// the bindings that stand in for a parameter list with more than names in it
+pub fn param_shims(count: Int) -> List(#(String, RawBinding)) {
+  use shims, i <- int.range(from: count - 1, to: -1, with: [])
+  let shim = RawBinding(kind: ParamBinding, synthetic: True, decl_order: i)
+  [#(param_shim(i), shim), ..shims]
 }
 
 pub fn discard(sb: ScopeBuilder, id: ScopeId) -> ScopeBuilder {
@@ -819,32 +804,20 @@ pub fn close_block(
   }
 }
 
-pub fn set_fn_end(sb: ScopeBuilder, fn_id: ScopeId, end: Int) -> ScopeBuilder {
-  let info = fn_info_at(sb, fn_id)
-  case info.source {
-    None -> sb
-    Some(source) ->
-      ScopeBuilder(
-        ..sb,
-        functions: dict.insert(
-          sb.functions,
-          fn_id,
-          RawFunctionInfo(..info, source: Some(scope.FnSource(..source, end:))),
-        ),
-      )
-  }
-}
-
-pub fn set_fn_waits(sb: ScopeBuilder, fn_id: ScopeId) -> ScopeBuilder {
+/// leaves the function for its first call to compile from what is packed at `at`
+pub fn set_fn_packed(
+  sb: ScopeBuilder,
+  fn_id: ScopeId,
+  at: Int,
+) -> ScopeBuilder {
   let info = fn_info_at(sb, fn_id)
   ScopeBuilder(
     ..sb,
     functions: dict.insert(
       sb.functions,
       fn_id,
-      RawFunctionInfo(..info, waits: True),
+      RawFunctionInfo(..info, packed_at: Some(at)),
     ),
-    any_waits: True,
   )
 }
 
@@ -1075,31 +1048,31 @@ pub fn forget_inside(
       let child = scope_at(sb, id)
       child.is_var_boundary && child.is_strict
     })
-  let inside = inside_ids(fn_id + 1, sb.next_id, [])
-  let scopes =
-    list.fold(inside, sb.scopes, dict.delete)
-    |> dict.insert(
-      fn_id,
-      RawScope(
-        ..new_raw_scope(
-          fn_id,
-          own.parent,
-          fn_id,
-          own.kind,
-          is_strict:,
-          opened_at_ref: own.opened_at_ref,
-        ),
-        source_tag: own.source_tag,
+  let forgotten =
+    RawScope(
+      ..new_raw_scope(
+        fn_id,
+        own.parent,
+        fn_id,
+        own.kind,
+        is_strict:,
+        opened_at_ref: own.opened_at_ref,
       ),
+      source_tag: own.source_tag,
     )
-  let info = fn_info_at(sb, fn_id)
+  let info = RawFunctionInfo(..fn_info_at(sb, fn_id), annexb_candidates: [])
+  // the parse of a function changes nothing that was noted of the code around it
+  // but for adding it to the scope it is in
+  let children_at = case own.parent {
+    None -> before.children_at
+    Some(parent) ->
+      dict.insert(before.children_at, parent, children_newest_first(sb, parent))
+  }
   ScopeBuilder(
     ..sb,
-    scopes:,
-    functions: list.fold(inside, sb.functions, dict.delete)
-      |> dict.insert(fn_id, RawFunctionInfo(..info, annexb_candidates: [])),
-    children_at: list.fold(inside, sb.children_at, dict.delete)
-      |> dict.insert(fn_id, []),
+    scopes: dict.insert(before.scopes, fn_id, forgotten),
+    functions: dict.insert(before.functions, fn_id, info),
+    children_at: dict.insert(children_at, fn_id, []),
     raw_refs: list.fold(free, before.raw_refs, fn(refs, name) {
       [NameRef(fn_id, name), ..refs]
     }),
@@ -1121,14 +1094,6 @@ pub fn forget_inside(
       },
     ),
     try_assign_count: before.try_assign_count + list.length(try_writes),
-    own_lexical_refs: list.fold(inside, sb.own_lexical_refs, dict.delete)
-      |> dict.insert(fn_id, lexical_refs),
+    own_lexical_refs: dict.insert(before.own_lexical_refs, fn_id, lexical_refs),
   )
-}
-
-fn inside_ids(from: Int, until: Int, ids: List(Int)) -> List(Int) {
-  case from >= until {
-    True -> ids
-    False -> inside_ids(from + 1, until, [from, ..ids])
-  }
 }

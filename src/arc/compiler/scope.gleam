@@ -97,47 +97,19 @@ pub type NameCapture {
 pub type FnForm {
   FnDeclaration
   FnExpression
-  FnArrow(inherits: ArrowInherits)
-  /// a method of an object literal or a class, with its text starting at the
-  /// parameters. A class constructor is never one
-  FnMethod(params: MethodParams, is_generator: Bool, is_async: Bool)
+  FnArrow
+  /// a method of an object literal or a class, never a class constructor
+  FnMethod
 }
 
-/// what a method's parameter list must be
-pub type MethodParams {
-  AnyParams
-  // a getter takes none
-  GetterParams
-  // a setter takes exactly one
-  SetterParams
-}
-
-/// the grammar an arrow takes from the code it is written in
-pub type ArrowInherits {
-  ArrowInherits(
-    allow_new_target: Bool,
-    allow_super_property: Bool,
-    allow_super_call: Bool,
-    // a concise body may not hold a bare `in` inside a for head
-    allow_in: Bool,
-    // whether yield and await are keywords in its parameters
-    in_generator: Bool,
-    in_async: Bool,
-  )
-}
-
-/// where a function's text starts and what its parse took from the code
-/// around it. That is all we need to parse it again on its own
+/// a function that can be left for its first call
 pub type FnSource {
   FnSource(
+    // where its text starts
     start: Int,
-    // where its text ends; 0 until its parse has got there
-    end: Int,
-    line: Int,
     form: FnForm,
+    // whether the code around it is strict
     strict: Bool,
-    // written inside a class body, whose #names it may use
-    in_class: Bool,
   )
 }
 
@@ -162,10 +134,8 @@ pub type FunctionInfo {
     annexb_candidates: List(String),
     is_arrow: Bool,
     is_derived_constructor: Bool,
-    // None when the function cannot be compiled alone
-    source: Option(FnSource),
-    // the parser left it for its first call to compile
-    waits: Bool,
+    // where its syntax is packed, when it is left for its first call to compile
+    packed_at: Option(Int),
     // every outer name it or a function inside it uses
     free: Set(String),
   )

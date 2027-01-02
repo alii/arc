@@ -251,8 +251,8 @@ pub fn function_alone(
     scope.FnDeclaration -> FnDecl(is_generator:, is_async:)
     scope.FnExpression ->
       FnExpr(self_name: ast.binding_name(written), is_generator:, is_async:)
-    scope.FnArrow(_) -> Arrow(is_async:)
-    scope.FnMethod(..) -> Method(is_generator:, is_async:)
+    scope.FnArrow -> Arrow(is_async:)
+    scope.FnMethod -> Method(is_generator:, is_async:)
   }
   // an arrow takes its code kind from here; the others set their own
   let root = Emitter(..new_emitter(tree, root_scope_id), strict:, code_kind:)
@@ -2619,7 +2619,7 @@ fn waiting_code_kind(
 fn waiting_record(
   parent: Emitter,
   fn_id: ScopeId,
-  source: scope.FnSource,
+  at: Int,
   name: Option(String),
   params: List(ast.Pattern),
   shape: FunctionShape,
@@ -2646,7 +2646,7 @@ fn waiting_record(
     ))
   let record =
     lazy.pack(LazyFunction(
-      source:,
+      at:,
       parent_slots:,
       name:,
       arity: list.length(layout.fixed),
@@ -2676,7 +2676,7 @@ fn closure_op(child: CompiledChild, index: Int) -> opcode.Op {
 fn waiting_source(
   parent: Emitter,
   shape: FunctionShape,
-) -> Option(#(scope.FnSource, ScopeId, List(ScopeId))) {
+) -> Option(#(Int, ScopeId, List(ScopeId))) {
   case shape, parent.child_fn_cursor {
     FnDecl(..), [fn_id, ..rest]
     | FnExpr(..), [fn_id, ..rest]
@@ -2684,9 +2684,8 @@ fn waiting_source(
     | Method(..), [fn_id, ..rest]
     -> {
       let info = scope.function_info(parent.scope_tree, fn_id)
-      use <- bool.guard(!info.waits, None)
-      use source <- option.map(info.source)
-      #(source, fn_id, rest)
+      use at <- option.map(info.packed_at)
+      #(at, fn_id, rest)
     }
     _, _ -> None
   }

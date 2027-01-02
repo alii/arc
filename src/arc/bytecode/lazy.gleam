@@ -3,10 +3,8 @@ import arc/bytecode/lexical.{
   MethodCode, ScriptCode,
 }
 import arc/compiler/scope.{
-  type BindingKind, type CaptureSeed, type FnSource, AnyParams, ArrowInherits,
-  CaptureBinding, CaptureSeed, ConstBinding, FnArrow, FnDeclaration,
-  FnExpression, FnMethod, FnNameBinding, FnSource, GetterParams, LetBinding,
-  ParamBinding, SetterParams, VarBinding,
+  type BindingKind, type CaptureSeed, CaptureBinding, CaptureSeed, ConstBinding,
+  FnNameBinding, LetBinding, ParamBinding, VarBinding,
 }
 import gleam/bit_array
 import gleam/int
@@ -14,12 +12,13 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 
-/// what an uncompiled function needs, besides its unit's text, to compile
-/// itself later. It says where the function starts and what the code around it
-/// hands it. Each of its closures carries it packed (see pack)
+/// what an uncompiled function needs, besides its packed syntax, to compile
+/// itself later: where that is, and what the code around it hands it. Each of
+/// its closures carries it packed (see pack)
 pub type LazyFunction {
   LazyFunction(
-    source: FnSource,
+    // where its syntax is in what its unit keeps (see packed_syntax)
+    at: Int,
     // for each captured value, in env order, the local it has in the parent
     parent_slots: List(Int),
     // the name the code around it gave it
@@ -36,11 +35,11 @@ pub type LazyFunction {
   )
 }
 
-/// packs the record each closure of a lazy function carries. The text's start
-/// and the parent's slots go first because making a closure reads only those
+/// packs the record each closure of a lazy function carries. Where its syntax
+/// is and the parent's slots go first because making a closure reads only those
 pub fn pack(function: LazyFunction) -> BitArray {
   let LazyFunction(
-    source: FnSource(start:, end:, line:, form:, strict:, in_class:),
+    at:,
     parent_slots:,
     name:,
     arity:,
@@ -49,40 +48,6 @@ pub fn pack(function: LazyFunction) -> BitArray {
     lexical:,
     code_kind:,
   ) = function
-  let flag = fn(on: Bool, bit: Int) {
-    case on {
-      True -> bit
-      False -> 0
-    }
-  }
-  let form_bits = case form {
-    FnDeclaration -> 0
-    FnExpression -> 2
-    FnArrow(ArrowInherits(
-      allow_new_target:,
-      allow_super_property:,
-      allow_super_call:,
-      allow_in:,
-      in_generator:,
-      in_async:,
-    )) ->
-      4
-      + flag(allow_new_target, 8)
-      + flag(allow_super_property, 16)
-      + flag(allow_super_call, 32)
-      + flag(allow_in, 64)
-      + flag(in_generator, 128)
-      + flag(in_async, 256)
-    FnMethod(params:, is_generator:, is_async:) ->
-      1024
-      + flag(is_generator, 2048)
-      + flag(is_async, 4096)
-      + case params {
-        AnyParams -> 0
-        GetterParams -> 8192
-        SetterParams -> 16_384
-      }
-  }
   let name_bytes = case name {
     None -> put(<<>>, 0)
     Some(name) -> {
@@ -90,36 +55,28 @@ pub fn pack(function: LazyFunction) -> BitArray {
       <<put(<<>>, bit_array.byte_size(bytes) + 1):bits, bytes:bits>>
     }
   }
-  [start, list.length(parent_slots), ..parent_slots]
-  |> list.append([
-    end - start,
-    line,
-    flag(strict, 1) + flag(in_class, 512) + form_bits,
-    code_kind_number(code_kind),
-    lexical,
-    arity,
-    length,
-  ])
+  [at, list.length(parent_slots), ..parent_slots]
+  |> list.append([code_kind_number(code_kind), lexical, arity, length])
   |> list.fold(<<>>, put)
   |> bit_array.append(name_bytes)
   |> bit_array.append(free)
 }
 
-/// reads where a packed function's text starts and the parent's slots for its
+/// reads where a packed function's syntax is and the parent's slots for its
 /// captures, which is all that making a closure of it needs
 pub fn creation(record: BitArray) -> Result(#(Int, List(Int)), Nil) {
-  use #(start, rest) <- result.try(take(record))
+  use #(at, rest) <- result.try(take(record))
   use #(count, rest) <- result.try(take(rest))
   use #(slots, _rest) <- result.map(take_many(rest, count, []))
-  #(start, slots)
+  #(at, slots)
 }
 
 pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
-  use #(start, rest) <- result.try(take(record))
+  use #(at, rest) <- result.try(take(record))
   use #(count, rest) <- result.try(take(rest))
   use #(parent_slots, rest) <- result.try(take_many(rest, count, []))
-  use #(numbers, rest) <- result.try(take_many(rest, 7, []))
-  let assert [size, line, flags, code_kind, lexical, arity, length] = numbers
+  use #(numbers, rest) <- result.try(take_many(rest, 4, []))
+  let assert [code_kind, lexical, arity, length] = numbers
   use #(name_size, rest) <- result.try(take(rest))
   use #(name, free) <- result.map(case name_size {
     0 -> Ok(#(None, rest))
@@ -133,39 +90,8 @@ pub fn unpack(record: BitArray) -> Result(LazyFunction, Nil) {
       }
     }
   })
-  let on = fn(bit: Int) { int.bitwise_and(flags, bit) != 0 }
-  let form = case on(1024), on(4), on(2) {
-    True, _, _ ->
-      FnMethod(
-        params: case on(8192), on(16_384) {
-          True, _ -> GetterParams
-          False, True -> SetterParams
-          False, False -> AnyParams
-        },
-        is_generator: on(2048),
-        is_async: on(4096),
-      )
-    False, True, _ ->
-      FnArrow(ArrowInherits(
-        allow_new_target: on(8),
-        allow_super_property: on(16),
-        allow_super_call: on(32),
-        allow_in: on(64),
-        in_generator: on(128),
-        in_async: on(256),
-      ))
-    False, False, True -> FnExpression
-    False, False, False -> FnDeclaration
-  }
   LazyFunction(
-    source: FnSource(
-      start:,
-      end: start + size,
-      line:,
-      form:,
-      strict: on(1),
-      in_class: on(512),
-    ),
+    at:,
     parent_slots:,
     name:,
     arity:,
