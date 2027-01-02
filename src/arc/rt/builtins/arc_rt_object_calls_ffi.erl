@@ -24,6 +24,13 @@ object(Which, St, [Of | More] = Args) when ?IS_HANDLE(Of) ->
         object_assign -> assigned(St, Of, More);
         object_define_property -> arc_rt_descriptor_ffi:define_named(St, Args);
         object_get_own_property_descriptor -> arc_rt_descriptor_ffi:describe_named(St, Args);
+        object_define_properties when More =/= [] ->
+            arc_rt_descriptor_ffi:define_all(St, Of, hd(More));
+        object_get_own_property_descriptors ->
+            case asks_nobody(St, Of) of
+                true -> arc_rt_descriptor_ffi:describe_all(St, Of);
+                false -> miss
+            end;
         _ when Which =:= object_freeze; Which =:= object_seal;
                Which =:= object_prevent_extensions; Which =:= object_is_frozen;
                Which =:= object_is_sealed; Which =:= object_is_extensible;
@@ -153,7 +160,11 @@ created(St, Proto, More) when More =:= []; hd(More) =:= undefined ->
         _ when ?IS_HANDLE(Proto) -> new(St, {?SOME, Proto});
         _ -> miss
     end;
-created(_, _, _) -> miss.
+created(St, Proto, [Given | _]) ->
+    case created(St, Proto, []) of
+        {done, Id, St1} -> arc_rt_descriptor_ffi:define_all(St1, Id, Given);
+        miss -> miss
+    end.
 
 new(St, Proto) ->
     {Id, St1} = ?OBJ:new_object(St, Proto),
