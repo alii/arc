@@ -3330,10 +3330,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error("no module " + name + " in this port");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,

@@ -22,7 +22,8 @@ const pieceLength = 512 * 1024;
 // full path once they have
 function located(path) {
   const text = typeof path === "string" ? path : Buffer.from(path).toString();
-  if (text[0] === "/") return text;
+  // an empty one is never there, and isn't the current folder
+  if (text === "" || text[0] === "/") return text;
   return `${folder()}/${text}`;
 }
 
@@ -143,10 +144,16 @@ class FSReqCallback {
 function failure(thrown, syscall, path, dest) {
   if (typeof thrown !== "string") return thrown;
   const context = { errno: errnoOf(thrown), code: thrown, syscall };
-  if (path !== undefined) context.path = path;
-  if (dest !== undefined) context.dest = dest;
-  return new UVException(context);
+  if (path !== undefined) context.path = path || empty;
+  if (dest !== undefined) context.dest = dest || empty;
+  const error = new UVException(context);
+  if (path === "") error.path = path;
+  if (dest === "") error.dest = dest;
+  return error;
 }
+
+// the message names an empty path too, as the ones node's native side writes do
+const empty = { toString: () => "" };
 
 // runs an operation the way the caller asked for: at once, with a request's
 // callback or as a promise. A `context` gets the error instead of a throw
@@ -263,6 +270,7 @@ const parentOf = (path) => {
 // makes the directories that are missing on the way to `path`, whose parts can
 // be "..". Returns the first one it made
 function* directories(path, mode) {
+  if (located(path) === "") throw "ENOENT";
   const paths = [path];
   const tried = new Set();
   let first;
@@ -393,17 +401,20 @@ const coded = (code, message, Base = Error) => Object.assign(new Base(message), 
 // what `cp` refuses to do, before it copies anything
 function checkCopy(source, destination, dereference, recursive) {
   const lookup = dereference ? "stat" : "lstat";
-  let from;
-  try {
-    from = now(statistics([lookup, located(source)], false, false));
-  } catch (code) {
-    throw failure(code, lookup, source);
-  }
+  const look = (path, mayMiss) => {
+    try {
+      return now(statistics([lookup, located(path)], false, mayMiss));
+    } catch (thrown) {
+      throw failure(thrown, lookup, path);
+    }
+  };
+  const from = look(source, false);
   let to;
   try {
-    to = now(statistics([lookup, located(destination)], false, true));
-  } catch {
-    // making it says what's wrong
+    to = look(destination, true);
+  } catch (error) {
+    // making it says what's wrong, if there is a path
+    if (destination === "") throw error;
   }
   const isDirectory = isDirectoryMode(from);
   const isSame = (stats) => from[0] === stats[0] && from[7] === stats[7];
