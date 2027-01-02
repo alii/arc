@@ -260,3 +260,29 @@ pub fn a_new_variable_is_not_taken_for_a_dead_one_test() {
   assert seen == "'" <> n <> n <> "'"
   rt_gc.collect(st, [])
 }
+
+// their code is built again for what it met too
+pub fn an_async_function_and_a_generator_read_as_cheaply_as_a_function_test() {
+  let assert Ok(#(_, eng)) =
+    engine.eval(
+      engine.new(),
+      "
+    const o = { a: 1, b: 2 };
+    const loops = (n) => { let s = 0; for (let i = 0; i < n; i++) s += o.a + o.b; return s };
+    async function waits(n) { let s = 0; for (let i = 0; i < n; i++) s += o.a + o.b; return s }
+    function* steps(n) { let s = 0; for (let i = 0; i < n; i++) s += o.a + o.b; yield s }
+    var plain = (n) => loops(n), async = (n) => waits(n), stepping = (n) => steps(n).next().value;
+    for (let i = 0; i < 20; i++) { plain(9); async(9); stepping(9) }",
+    )
+  let cost = fn(name) {
+    let assert Ok(#(_, eng)) = engine.eval(eng, name <> "(10)")
+    use <- reductions
+    engine.eval(eng, name <> "(20000)")
+  }
+  let plain = cost("plain")
+  assert cost("async") * 10 < plain * 11
+  assert cost("stepping") * 10 < plain * 11
+}
+
+@external(erlang, "rt_helpers_ffi", "reductions")
+fn reductions(run: fn() -> a) -> Int

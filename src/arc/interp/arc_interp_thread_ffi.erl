@@ -233,11 +233,10 @@ put_local(T, St, ?ENV, N, D, V) ->
 %% building
 
 %% code that works on objects, calls functions or has many locals is built twice
-build(A, #func_template{is_generator = IsGenerator, is_async = IsAsync, bytecode = Packed} = Template) ->
+build(A, #func_template{bytecode = Packed} = Template) ->
     #func_template{bytecode = Ops} = Opened = opened(Template),
-    Draft = not IsGenerator andalso not IsAsync
-        andalso (?LOCALS:has_runs(Template#func_template.local_count)
-                 orelse lists:any(fun knows_more/1, tuple_to_list(Ops))),
+    Draft = ?LOCALS:has_runs(Template#func_template.local_count)
+        orelse lists:any(fun knows_more/1, tuple_to_list(Ops)),
     build(A, Opened, Packed, Draft, #{}).
 
 %% with its ops in a tuple, for as long as it takes to build its code
