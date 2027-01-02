@@ -395,6 +395,7 @@
 -define(SYMBOL_SPECIES, {well_known_symbol, sym_species}).
 -define(SYMBOL_TO_PRIMITIVE, {well_known_symbol, sym_to_primitive}).
 -define(SYMBOL_TO_STRING_TAG, {well_known_symbol, sym_to_string_tag}).
+-define(SYMBOL_UNSCOPABLES, {well_known_symbol, sym_unscopables}).
 
 %% Elements
 -define(ELEMS_NONE, no_elements).

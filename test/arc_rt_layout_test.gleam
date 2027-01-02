@@ -525,6 +525,7 @@ pub fn keys_and_elements_test() {
   assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
   assert dyn(types.symbol_to_primitive) == tag("SYMBOL_TO_PRIMITIVE")
   assert dyn(types.symbol_to_string_tag) == tag("SYMBOL_TO_STRING_TAG")
+  assert dyn(types.symbol_unscopables) == tag("SYMBOL_UNSCOPABLES")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   assert dyn(integrity.Frozen) == tag("FROZEN")
   assert dyn(integrity.True) == dyn(True)

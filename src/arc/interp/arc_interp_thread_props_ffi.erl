@@ -6,6 +6,7 @@
          get_elem/2, get_elem_keep/2, get_elem_locals/5, get_elem_post_inc/5,
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
+         with_get/6, with_ref/5,
          get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
          first_fields/7, next_value/21, new_cell/20, new_function/20]).
 
@@ -955,6 +956,73 @@ put_global({_, Id, Text} = K, Strict, N, Pc) when ?IS_OP(N) ->
                 end
         end
     end.
+
+-define(IN_SCOPE(K, Miss, Op, Pc, V, Found),
+        case T of
+            {?HANDLE_TAG, H} ->
+                ?LOOK(H),
+                case in_scope(Near1, K, ?CELLS(A)) of
+                    absent -> ?GO1(Miss, undefined, St);
+                    miss -> ?CORE:via_jumping(Op, [T | St], ?ENV1, Pc);
+                    V -> Found
+                end;
+            _ -> ?GO(Miss, undefined, St)
+        end).
+
+%% a name inside `with`, whose object is in T
+with_get(KeepThis, K, Hit, Miss, Op, Pc) when ?IS_OP(Hit), ?IS_OP(Miss) ->
+    ?FN -> ?IN_SCOPE(K, Miss, Op, Pc, V,
+                     case KeepThis of
+                         true -> ?GO1(Hit, V, [T | St]);
+                         false -> ?GO1(Hit, V, St)
+                     end)
+    end.
+
+with_ref(K, Hit, Miss, Op, Pc) when ?IS_OP(Hit), ?IS_OP(Miss) ->
+    ?FN -> ?IN_SCOPE(K, Miss, Op, Pc, _, ?GO1(Hit, T, St)) end.
+
+%% §9.1.1.2.1 hasbinding and the value: absent when the object has no K, and miss
+%% when finding out could be observed
+in_scope({?SSHAPEDOBJECT_TAG, _, Above, Slots, Offs}, K, Cells) ->
+    case Offs of
+        #{?KEY_ID(K) := {SK, Off}} when ?SAME_TEXT(SK, K) ->
+            unless_hidden(Above, element(Off + 1, Slots), Cells);
+        #{?KEY_ID(K) := _} -> miss;
+        _ -> in_scope_above(Above, K, Cells)
+    end;
+in_scope({?SOBJECT_TAG, Kind, Above, Props, Symbols, _, _}, K, Cells)
+  when ?IS_PLAIN_KIND(Kind) ->
+    case hides_names(Symbols) of
+        true -> miss;
+        false ->
+            case Props of
+                #{?KEY_ID(K) := {Text, {?DATAPROPERTY_TAG, V, _, _, _, _}}}
+                  when ?IS_TEXT_OF(Text, K) ->
+                    unless_hidden(Above, V, Cells);
+                #{?KEY_ID(K) := _} -> miss;
+                _ -> in_scope_above(Above, K, Cells)
+            end
+    end;
+in_scope(_, _, _) -> miss.
+
+in_scope_above({?SOME, {?HANDLE_TAG, P}}, K, Cells) -> in_scope(arena_get(P, Cells), K, Cells);
+in_scope_above(none, _, _) -> absent.
+
+%% V, unless the objects from here on could have a Symbol.unscopables
+unless_hidden(none, V, _) -> V;
+unless_hidden({?SOME, {?HANDLE_TAG, P}}, V, Cells) ->
+    case arena_get(P, Cells) of
+        {?SSHAPEDOBJECT_TAG, _, Above, _, _} -> unless_hidden(Above, V, Cells);
+        {?SOBJECT_TAG, Kind, Above, _, Symbols, _, _} when ?IS_PLAIN_KIND(Kind) ->
+            case hides_names(Symbols) of
+                true -> miss;
+                false -> unless_hidden(Above, V, Cells)
+            end;
+        _ -> miss
+    end.
+
+hides_names([]) -> false;
+hides_names(Symbols) -> lists:keymember(?SYMBOL_UNSCOPABLES, 1, Symbols).
 
 get_boxed(I, S, N, Pc) when ?IS_OP(N) -> ?PLACED(I, S, X, unbox(X, St, ?ENV, N, Pc)).
 
