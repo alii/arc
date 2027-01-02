@@ -78,9 +78,7 @@ const shims = {
     return { Event: found.Event, ...found.internals };
   },
   "internal/process/task_queues": () => ({
-    queueMicrotask: (callback) => {
-      Promise.resolve().then(callback);
-    },
+    queueMicrotask: loop.enqueueMicrotask,
   }),
   async_hooks: () => require("node:async_hooks"),
 };

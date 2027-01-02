@@ -137,6 +137,8 @@ const shipped_sources = [
   #("node:util", js.util),
   #("node:stream", js.stream),
   #("node:stream/promises", js.stream_promises),
+  #("node:stream/iter", js.stream_iter),
+  #("node:zlib/iter", js.zlib_iter),
   #("node:stream/consumers", js.stream_consumers),
   #("spark:structured_clone", js.structured_clone),
   #("node:zlib", js.zlib),
@@ -169,6 +171,9 @@ const shipped_sources = [
   #("spark:module_wrap", js.module_wrap),
   #("spark:cjs_lexer", js.cjs_lexer),
   #("spark:minimatch", js.minimatch),
+  #("node:https", js.https),
+  #("node:http", js.http),
+  #("spark:http_parser", js.http_parser),
   #("node:vm", js.vm),
   #("spark:contextify", js.contextify),
   #("node:test/reporters", js.test_reporters),
@@ -384,8 +389,15 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
 
 fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
   let eng = ask_host(compiled.engine, io)
+  let #(enqueue_microtask, eng) =
+    engine.with_context(eng, fn(ctx) {
+      use ctx, args, _this <- host.function(ctx, "enqueueMicrotask", 1)
+      #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+    })
   use #(core, eng) <- result.try(
-    case engine.call(eng, compiled.bootstrap, mk_undefined(), []) {
+    case
+      engine.call(eng, compiled.bootstrap, mk_undefined(), [enqueue_microtask])
+    {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))

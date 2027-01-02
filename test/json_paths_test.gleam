@@ -2,6 +2,8 @@
 // expectations are what Node prints
 
 import arc/engine.{Returned}
+import gleam/list
+import gleam/string
 
 fn eval_string(source: String) -> String {
   let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
@@ -168,4 +170,54 @@ pub fn escapes_test() {
        [wrong, ...bad].join()",
     )
     == "'0,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError'"
+}
+
+// what a text holds goes to the heap a thousand at a time, next to what was there and
+// before what comes later
+pub fn long_lists_of_records_test() {
+  assert eval_string(
+      "var before = { b: 1 }, out = [];
+       for (var n of [1, 3, 4, 15, 16, 17, 340, 1500]) {
+         var made = Array.from({ length: n }, (_, i) =>
+           i % 7 === 3 ? { at: [i], id: -i } : i % 7 === 5 ? { id: i, name: 'n', at: [] } : { id: i, at: [i, { deep: i }] });
+         var text = JSON.stringify(made), back = JSON.parse(text), after = { a: n };
+         back.forEach((o, i) => { if (o.at[0] !== made[i].at[0] || o.id !== made[i].id) out.push('wrong ' + i) });
+         back[0].id = after;
+         out.push(JSON.stringify(back.slice(1)) === JSON.stringify(made.slice(1)), back[0].id.a === n, before.b);
+       }
+       out.join()",
+    )
+    == "'" <> string.join(list.repeat("true,true,1", 8), ",") <> "'"
+}
+
+pub fn records_with_the_same_last_key_test() {
+  assert eval_string(
+      "var record = ['{\"a\":1,\"z\":2}', '{\"b\":1,\"z\":-2}', '{\"z\":3}', '{\"a\":1,\"b\":2,\"z\":4}', '{\"b\":1,\"a\":2,\"z\":5}', '{\"a\":1,\"a\":2,\"z\":6}'];
+       var text = '[' + Array.from({ length: 60 }, (_, i) => record[i * 7 % 13 % 6]).join() + ']';
+       var back = JSON.parse(text);
+       [back.length, [...new Set(back.map((o) => JSON.stringify(o)))].join(' ')].join(' ')",
+    )
+    == "'60 {\"a\":1,\"z\":2} {\"b\":1,\"z\":-2} {\"z\":3} {\"a\":1,\"b\":2,\"z\":4} {\"b\":1,\"a\":2,\"z\":5} {\"a\":2,\"z\":6}'"
+}
+
+pub fn arrays_of_pairs_test() {
+  assert eval_string(
+      "var o = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['k' + i, i]));
+       var all = Object.entries(o), m = new Map(all), spread = [...m];
+       all[1].push('more'); spread[2][1] = 'other';
+       [all.length, all[39].join(':'), all[1].join(), spread.length, spread[1].join(), spread[2].join(),
+        m.get('k2'), [...m.entries()][39].join(':'), [...new Set([5, 6]).entries()].join(':'), Object.entries('hé').join(':')].join(' ')",
+    )
+    == "'40 k39:39 k1,1,more 40 k1,1 k2,other 2 k39:39 5,5:6,6 0,h:1,é'"
+}
+
+pub fn numbers_of_many_digits_test() {
+  assert eval_string(
+      "[
+         '123456789012345', '-999999999999999', '1000000000000000', '1234567890123456', '9007199254740993',
+         '-98765432109876543210', '7' + '0'.repeat(90), '1'.repeat(309) + '.5', '1'.repeat(400), '-' + '1'.repeat(400),
+         '[' + '12345678901234567890,'.repeat(2) + '1]',
+       ].map((s) => JSON.parse(s)).join(' ')",
+    )
+    == "'123456789012345 -999999999999999 1000000000000000 1234567890123456 9007199254740992 -98765432109876540000 7e+90 1.1111111111111112e+308 Infinity -Infinity 12345678901234567000,12345678901234567000,1'"
 }
