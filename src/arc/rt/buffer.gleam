@@ -1,5 +1,4 @@
 import arc/bytecode/key.{Index}
-import arc/internal/tree_array.{type TreeArray}
 import arc/rt/elements
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -7,12 +6,12 @@ import arc/rt/typed_array_bytes.{
   U8, clamp_uint8, get_float, get_int, set_float, set_int,
 }
 import arc/rt/types.{
-  type Agent, type BigIntKind, type BufferBlock, type BufferStorage, type Handle,
-  type JsElements, type JsNum, type JsVal, type NumberKind, type Property,
-  type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj, ArrayObj,
-  BigKind, Bytes, Chunked, DataProperty, Detached, Immutable, KHandle,
-  LocalBlock, NumKind, Ordinary, OwnerBlock, SObject, SShapedObject, Shared,
-  TypedArrayObj, classify, mk_bigint, mk_int, mk_number,
+  type Agent, type BigIntKind, type BufferStorage, type Handle, type JsElements,
+  type JsNum, type JsVal, type NumberKind, type Property, type SabOwner,
+  type TypedArrayKind, AccessorProperty, ArgumentsObj, ArrayObj, BigKind, Bytes,
+  Chunked, DataProperty, Detached, Immutable, KHandle, LocalBlock, NumKind,
+  Ordinary, OwnerBlock, SObject, SShapedObject, Shared, TypedArrayObj, classify,
+  mk_bigint, mk_int, mk_number,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -72,7 +71,7 @@ fn update(
 
 // pieces that hold zeros, and no memory until they are written
 @external(erlang, "arc_rt_buffer_ffi", "zeros")
-fn zeros(byte_length: Int) -> TreeArray(BufferBlock)
+fn zeros(byte_length: Int, max_byte_length: Option(Int)) -> BufferStorage
 
 // bytes to hold on to, so not a small part of something far bigger
 @external(erlang, "arc_bytes_ffi", "kept")
@@ -85,15 +84,7 @@ pub fn zeroed_storage(
   max_byte_length: Option(Int),
 ) -> BufferStorage {
   case byte_length >= zero_pieces_min {
-    True ->
-      Chunked(
-        pieces: zeros(byte_length),
-        byte_length:,
-        max_byte_length:,
-        written: 0,
-        last_at: -1,
-        last: <<>>,
-      )
+    True -> zeros(byte_length, max_byte_length)
     False -> {
       let bits = byte_length * 8
       Bytes(bytes: <<0:size(bits)>>, max_byte_length:)

@@ -14,6 +14,7 @@
          define_private_method/2]).
 
 -include("arc_interp_thread.hrl").
+-include("../rt/arc_rt_buffer.hrl").
 
 -compile({inline, [named_plain/2, birth_plain/2]}).
 named_plain(Kind, K) -> ?NAMED_KEY_IS_PLAIN(Kind, K).
@@ -1373,10 +1374,18 @@ next_entry(Record, St, ?ENV, Site, Done) ->
         _ -> ?CORE:next_pair(Record, St, ?ENV1, Site, Done)
     end).
 
-typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, Buf, Kind, Offset, Len, _}) when ?IS_HANDLE(Buf) ->
+%% where the element Key of a typed array is in its buffer and where the array ends
+-define(FIND_ELEMENT,
+        case Kind of
+            uint8_kind -> Off = Offset + Key, End = Offset + Len;
+            uint16_kind -> Off = Offset + Key * 2, End = Offset + Len * 2;
+            _ -> Off = Offset + (Key bsl ?SIZE_BITS(Kind)), End = Offset + (Len bsl ?SIZE_BITS(Kind))
+        end).
+
+typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, Buf, Kind, Offset, Len, _})
+  when ?IS_HANDLE(Buf) ->
     ?LOOK(Buf),
-    Storage = ?STORAGE_IN(Near1),
-    case arc_rt_buffer_ffi:element_at(Storage, Kind, Offset, Len, Key) of
+    case arc_rt_buffer_ffi:element_at(?STORAGE_IN(Near1), Kind, Offset, Len, Key) of
         miss -> elem_general(Key, St, ?ENV1, N, Pc, Recv);
         V -> ?GO1(N, V, St)
     end.
@@ -1478,21 +1487,51 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
         _ -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv)
     end.
 
-put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv,
-               {_, Buf, Kind, Offset, Len, _}) when ?IS_HANDLE(Buf) ->
-    ?LOOK(Buf),
-    Storage = ?STORAGE_IN(Near1),
-    case arc_rt_buffer_ffi:with_element(Storage, Kind, Offset, Len, Key, V) of
-        miss -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
-        Bytes when is_binary(Bytes) ->
-            {_, _, Proto} = Near1,
-            set_cell(V, St, ?ENV1, N, Buf, {?SBUFFER_TAG, Bytes, Proto});
-        Storage1 ->
-            {_, _, Proto, Props, Els, Extensible} = Near1,
-            set_cell(V, St, ?ENV1, N, Buf,
-                     {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage1}, Proto, Props, Els,
-                      Extensible})
-    end.
+%% most writes are to the piece that was written last, and take no call
+put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv, {_, H, {num_kind, Kind}, Offset, Len, _})
+  when ?IS_HANDLE(H), ?IS_SIZE(Offset), ?IS_SIZE(Len), is_integer(Key), 0 =< Key, Key < Len ->
+    ?LOOK(H),
+    ?FIND_ELEMENT,
+    case Near1 of
+        {?SOBJECT_TAG,
+         {?ARRAYBUFFEROBJ_TAG, ?CHUNKED(Tree, Total, Max, Written, No, {?OF16} = Words)},
+         Proto, Props, Els, Extensible}
+          when ?PIECE_NO(Off) =:= No, End =< Total, Kind =/= float64_kind, Kind =/= float32_kind,
+               Kind =/= float16_kind, ?IS_EXACT(V) ->
+            I = case Kind of
+                uint8_clamped_kind -> max(0, min(V, 255));
+                _ -> V
+            end,
+            Piece = ?WITH_LOW(Words, Off, ?MASK(Kind), I),
+            Cell = {?SOBJECT_TAG,
+                    {?ARRAYBUFFEROBJ_TAG, ?CHUNKED(Tree, Total, Max, Written, No, Piece)},
+                    Proto, Props, Els, Extensible},
+            ?SET_LAST(Cell);
+        {?SOBJECT_TAG,
+         {?ARRAYBUFFEROBJ_TAG, ?CHUNKED(Tree, Total, Max, Written, No, {?OF8} = Floats)},
+         Proto, Props, Els, Extensible}
+          when ?PIECE_NO(Off) =:= No, End =< Total, Kind =:= float64_kind, is_float(V);
+               ?PIECE_NO(Off) =:= No, End =< Total, Kind =:= float64_kind, ?IS_EXACT(V) ->
+            Piece = ?WITH_FLOAT(Floats, Off, V),
+            Cell = {?SOBJECT_TAG,
+                    {?ARRAYBUFFEROBJ_TAG, ?CHUNKED(Tree, Total, Max, Written, No, Piece)},
+                    Proto, Props, Els, Extensible},
+            ?SET_LAST(Cell);
+        _ ->
+            case arc_rt_buffer_ffi:with_number(?STORAGE_IN(Near1), Kind, Off, End, V) of
+                miss -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
+                Bytes when is_binary(Bytes) ->
+                    {_, _, Proto} = Near1,
+                    set_cell(V, St, ?ENV1, N, H, {?SBUFFER_TAG, Bytes, Proto});
+                Storage1 ->
+                    {_, _, Proto, Props, Els, Extensible} = Near1,
+                    set_cell(V, St, ?ENV1, N, H,
+                             {?SOBJECT_TAG, {?ARRAYBUFFEROBJ_TAG, Storage1}, Proto, Props, Els,
+                              Extensible})
+            end
+    end;
+put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv, _) ->
+    put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv).
 
 put_elem_general(V, St, ?ENV, N, Pc, Out, {?KEY_SYMBOL, Id, _} = K, Recv)
   when ?ID_IS_EXACT(Id) ->

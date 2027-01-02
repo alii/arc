@@ -184,7 +184,7 @@ pub type BufferStorage {
     // the piece with this number, which is newer than in the tree, unless the
     // number is negative
     last_at: Int,
-    last: BitArray,
+    last: BufferPiece,
   )
   Immutable(bytes: BitArray)
   Shared(block: SharedBlock, max_byte_length: Option(Int))
@@ -192,6 +192,8 @@ pub type BufferStorage {
 
 // see arc_rt_buffer_ffi
 pub type BufferBlock
+
+pub type BufferPiece
 
 pub type SharedBlock {
   // seen by one agent so far, and held as Bytes or Chunked
