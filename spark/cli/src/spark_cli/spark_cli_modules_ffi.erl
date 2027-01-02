@@ -34,11 +34,14 @@
     'arc@rt@builtins@temporal_zoned_ops', 'arc@rt@builtins@uint8_codec', 'arc@rt@env',
     'arc@rt@inspect', 'arc@rt@intl_data', 'arc@rt@unicode_case', 'arc@rt@utf8', 'arc@time_zone',
     filepath, 'gleam@dynamic@decode', 'gleam@uri', node_tests, node_tests_ffi, rt_helpers_ffi,
-    simplifile, simplifile_erl, 'spark@js', 'spark_cli@@main', 'spark_cli@files',
-    'spark_cli@handles', 'spark_cli@load', spark_cli_http_ffi, spark_cli_load_ffi,
-    spark_brotli_decode_ffi, spark_brotli_encode_ffi, spark_brotli_words_ffi,
-    spark_cli_network_ffi, spark_deflate_ffi, spark_idna, spark_idna_tables, spark_inflate_ffi,
-    spark_test_ffi, spark_zlib_ffi, test262_exec_ffi,
+    simplifile, simplifile_erl, spark_brotli_decode_ffi, spark_brotli_encode_ffi,
+    spark_brotli_words_ffi, 'spark_cli@@main', 'spark_cli@files', 'spark_cli@handles',
+    spark_cli_http_ffi, 'spark_cli@load', spark_cli_load_ffi, spark_cli_network_ffi,
+    spark_deflate_ffi, spark_idna, spark_idna_tables, spark_inflate_ffi, 'spark@js',
+    spark_test_ffi, 'spark@wasm@code', spark_wasm_code_ffi, 'spark@wasm@decode', spark_wasm_ffi,
+    'spark@wasm@instance', 'spark@wasm@link', 'spark@wasm@lower', spark_wasm_memory_ffi,
+    'spark@wasm@module', spark_wasm_numbers_ffi, 'spark@wasm@ops', spark_zlib_ffi,
+    test262_exec_ffi,
     wpt, wpt_ffi
 ]).
 
@@ -80,8 +83,50 @@ raise_undef_exception(Module, Name, Arguments) ->
 %% what is wrong with a module that can't be loaded comes out when the vm's own
 %% handler tries it again
 fetch(Module) ->
-    {Pid, Monitor} = spawn_monitor(code, ensure_loaded, [Module]),
+    {Pid, Monitor} = spawn_monitor(fun() -> fetch_code(Module) end),
     receive {'DOWN', Monitor, process, Pid, _} -> ok end.
+
+%% Erlang would read the whole file, and most of it can be what only its debugger
+%% uses: 20 of the 25 MB that hold how each language writes a date
+fetch_code(Module) ->
+    case code:where_is_file(atom_to_list(Module) ++ ".beam") of
+        non_existing -> nil;
+        Beam ->
+            {ok, File} = file:open(Beam, [read, raw, binary]),
+            Code = read_code(File),
+            ok = file:close(File),
+            load_code(Module, Beam, Code)
+    end.
+
+load_code(Module, _Beam, compressed) -> code:ensure_loaded(Module);
+load_code(Module, Beam, Code) ->
+    case code:prepare_loading([{Module, Beam, Code}]) of
+        {ok, Prepared} -> code:finish_loading(Prepared);
+        {error, _} = Error -> Error
+    end.
+
+%% a module's file has a size, and parts that each have a name and a size
+read_code(File) ->
+    case file:read(File, 12) of
+        {ok, <<"FOR1", Size:32, "BEAM">>} ->
+            Code = [read_range(File, Range) || Range <- code_ranges(File, 12, 12, Size + 8)],
+            iolist_to_binary(["FOR1", <<(iolist_size(Code) + 4):32>>, "BEAM" | Code]);
+        {ok, _} -> compressed
+    end.
+
+read_range(File, {From, To}) ->
+    {ok, Read} = file:pread(File, From, To - From),
+    Read.
+
+%% from where to where there is something other than what the debugger uses
+code_ranges(_File, From, End, End) -> [{From, End} || From < End];
+code_ranges(File, From, At, End) ->
+    {ok, <<Name:4/binary, Size:32>>} = file:pread(File, At, 8),
+    Next = At + 8 + (Size + 3) band bnot 3,
+    case Name of
+        <<"Dbgi">> -> [{From, At} | code_ranges(File, Next, Next, End)];
+        _ -> code_ranges(File, From, Next, End)
+    end.
 
 %% what tells this build from any other
 build() ->

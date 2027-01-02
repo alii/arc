@@ -121,7 +121,7 @@ process.env = new Proxy(given.env, {
     );
   },
 });
-process.title = "node";
+process.title = given.argv0;
 process.argv = given.argv;
 process.execArgv = given.execArgv;
 fixed("pid", given.pid);
@@ -1398,7 +1398,11 @@ function reportFatal(error) {
 loop.uncaught = (error, fromPromise) => {
   let code;
   try {
-    if (process._fatalException(error, fromPromise)) return { taken: true };
+    if (process._fatalException(error, fromPromise)) {
+      // there has to be a next callback, for what waits for it
+      loop.modules.load("node:timers").setImmediate(() => {});
+      return { taken: true };
+    }
   } catch (thrown) {
     // a listener for the error threw one of its own
     error = thrown;

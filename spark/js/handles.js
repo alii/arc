@@ -357,13 +357,17 @@ class LibuvStreamWrap extends HandleWrap {
   }
   // sends an open socket along with some bytes
   pass(req, bytes, handle) {
-    streamBaseState[kBytesWritten] = bytes.byteLength;
+    const size = bytes.byteLength;
+    streamBaseState[kBytesWritten] = size;
     streamBaseState[kLastWriteWasAsync] = 0;
     streamBaseState[kLastWriteErr] = 0;
     if (this.fd < 0) return UV_EBADF;
+    let taken = 0;
     if (this.sending === undefined) {
-      const { status } = attempt("pass", this.fd, bytes, handle.fd, 0);
-      if (status !== errnoOf("ETIMEDOUT")) return status;
+      const { answer, status } = attempt("pass", this.fd, bytes, handle.fd, 0);
+      if (status !== 0) return status;
+      taken = answer;
+      if (taken === size) return 0;
     }
     streamBaseState[kLastWriteWasAsync] = 1;
     this.queue((done) => {
@@ -371,7 +375,9 @@ class LibuvStreamWrap extends HandleWrap {
         done();
         req.oncomplete(status, this, undefined);
       };
-      request(req.frame, finish, "pass", this.fd, bytes, handle.fd, -1);
+      // the socket went with the first of the bytes
+      if (taken > 0) request(req.frame, finish, "send", this.fd, bytes.subarray(taken));
+      else request(req.frame, finish, "pass", this.fd, bytes, handle.fd, -1);
     });
     return 0;
   }
