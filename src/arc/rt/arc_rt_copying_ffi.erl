@@ -3,7 +3,8 @@
 %% not_plain for what the general path in obj.gleam has to do
 -module(arc_rt_copying_ffi).
 -export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
-         from_entries/2, for_in/2, loop/2, listed/3, next_listed/2]).
+         from_entries/2, for_in/2, loop/2, listed/3, next_listed/2, items/2, names/2,
+         array_of/2, in_order/2]).
 
 -include("arc_rt_layout.hrl").
 
