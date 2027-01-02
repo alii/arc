@@ -35,7 +35,6 @@ import arc/rt/types.{
   StringObj, classify, mk_bool, mk_int, mk_null, mk_object, mk_string, mk_symbol,
   mk_undefined,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/int
@@ -349,14 +348,15 @@ fn apply_descriptors(
 }
 
 fn own_string_keys(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  case classify(first_arg_or_undefined(args)) {
+  let target = first_arg_or_undefined(args)
+  case classify(target) {
     KHandle(h) -> {
       let #(keys, st) = rt_obj.own_keys(st, h)
       key_array(st, list.filter(keys, fn(k) { !key.is_symbol(k) }))
     }
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
-    KStr(s) ->
-      string_index_keys(0, utf8.length(s))
+    KStr(_) ->
+      string_index_keys(0, js_string.length(target))
       |> list.append([mk_string("length")])
       |> realm_ops.new_array(st, _)
     _ -> realm_ops.new_array(st, [])
@@ -372,7 +372,8 @@ fn keys(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       key_array(st, keys)
     }
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
-    KStr(s) -> realm_ops.new_array(st, string_index_keys(0, utf8.length(s)))
+    KStr(_) ->
+      realm_ops.new_array(st, string_index_keys(0, js_string.length(of)))
     _ -> realm_ops.new_array(st, [])
   }
 }
@@ -446,9 +447,9 @@ fn own_enumerable_pairs(
   case classify(of) {
     KHandle(h) -> rt_obj.enumerable_own_entries(st, h)
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
-    KStr(s) -> #(
-      list.index_map(utf8.explode(s), fn(ch, idx) {
-        #(int.to_string(idx), mk_string(ch))
+    KStr(_) -> #(
+      list.index_map(js_string.units(of), fn(ch, idx) {
+        #(int.to_string(idx), ch)
       }),
       st,
     )
@@ -457,7 +458,8 @@ fn own_enumerable_pairs(
 }
 
 fn get_own_prop_symbols(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  case classify(first_arg_or_undefined(args)) {
+  let target = first_arg_or_undefined(args)
+  case classify(target) {
     KNull | KUndef -> rt_val.throw_type_error(st, cannot_convert)
     KHandle(h) -> {
       let #(keys, st) = rt_obj.own_keys(st, h)
@@ -667,7 +669,7 @@ fn object_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
       let fallback = builtin_tag(st, this)
       let #(tag_val, st) = rt_obj.get_prop(st, this, names.symbol_to_string_tag)
       let t = case classify(tag_val) {
-        KStr(s) -> s
+        KStr(_) -> js_string.wtf8(tag_val)
         _ -> fallback
       }
       #(mk_string("[object " <> t <> "]"), st)

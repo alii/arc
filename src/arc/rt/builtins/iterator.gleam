@@ -1419,7 +1419,7 @@ fn join(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use sep, st <- iter_protocol.or_close(st, this, fn(st) {
     case classify(separator) {
       KUndef -> #(",", st)
-      _ -> rt_val.to_string(st, separator)
+      _ -> rt_val.to_wtf8(st, separator)
     }
   })
   let #(rec, st) = get_iterator_direct_for(st, this, "join")
@@ -1453,7 +1453,7 @@ fn join_part(
   use s, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
     case classify(v) {
       KUndef | KNull -> #("", st)
-      _ -> rt_val.to_string(st, v)
+      _ -> rt_val.to_wtf8(st, v)
     }
   })
   let bytes = bytes + string.byte_size(s)

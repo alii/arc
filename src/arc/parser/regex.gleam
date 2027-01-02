@@ -252,6 +252,9 @@ fn codepoint_at(ctx: PatternContext, pos: Int) -> Option(CodePoint) {
       let value = string.utf_codepoint_to_int(c)
       Some(CodePoint(value, codepoint_width(value)))
     }
+    // half of a surrogate pair by itself
+    <<0xED, 2:2, high:6, 2:2, low:6, _:bytes>> ->
+      Some(CodePoint(0xD000 + high * 64 + low, 3))
     <<b, _:bytes>> -> Some(CodePoint(b, 1))
     _ -> None
   }
@@ -921,12 +924,16 @@ fn check_range(
   pos: Int,
 ) -> Result(Nil, PatternError) {
   case low, high, ctx.mode {
-    // without u a non-bmp endpoint is a surrogate pair, so we can't check order
+    // without u a non-bmp endpoint is a surrogate pair, whose nearest half is the end
     ClassCharacter(value: low_value, ..),
       ClassCharacter(value: high_value, ..),
       Legacy
       if low_value > 0xFFFF || high_value > 0xFFFF
-    -> Ok(Nil)
+    ->
+      case last_unit(low_value) > first_unit(high_value) {
+        True -> Error(OutOfOrderClassRange(pos))
+        False -> Ok(Nil)
+      }
     ClassCharacter(value: low_value, ..),
       ClassCharacter(value: high_value, ..),
       _
@@ -935,6 +942,20 @@ fn check_range(
     ClassCharacter(..), ClassCharacter(..), _ -> Ok(Nil)
     _, _, Legacy -> Ok(Nil)
     _, _, Unicode | _, _, UnicodeSets -> Error(InvalidClassRange(pos))
+  }
+}
+
+fn first_unit(codepoint: Int) -> Int {
+  case codepoint > 0xFFFF {
+    True -> utf16.high(codepoint)
+    False -> codepoint
+  }
+}
+
+fn last_unit(codepoint: Int) -> Int {
+  case codepoint > 0xFFFF {
+    True -> utf16.low(codepoint)
+    False -> codepoint
   }
 }
 

@@ -10,6 +10,7 @@ import arc/rt/call.{NormalCompletion, ThrowCompletion, call, try_call} as rt_cal
 import arc/rt/elements
 import arc/rt/gc as rt_gc
 import arc/rt/iteration
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -20,10 +21,8 @@ import arc/rt/types.{
   DataProperty, Ends, HandsOn, IteratorRecord, KHandle, KNull, KStr, KUndef,
   MapIterEntries, MapIterKeys, MapIterValues, MapIterator, MapObj, SObject,
   SetIterEntries, SetIterValues, SetIterator, SetObj, StringIterator, Yields,
-  classify, map_key_to_js, mk_int, mk_object, mk_string, mk_undefined,
-  plain_object,
+  classify, map_key_to_js, mk_int, mk_object, mk_undefined, plain_object,
 }
-import arc/rt/utf8
 import arc/rt/val.{is_callable} as rt_val
 import gleam/bool
 import gleam/list
@@ -999,7 +998,7 @@ pub fn string_iterator_step(
 ) -> #(Option(JsVal), Agent) {
   case cell {
     SObject(kind: StringIterator(source:, index:), ..) if index >= 0 ->
-      case utf8.char_at_offset(source, index) {
+      case js_string.char_at_offset(source, index) {
         None -> #(
           None,
           rt_store.cell_set(
@@ -1009,7 +1008,7 @@ pub fn string_iterator_step(
           ),
         )
         Some(#(ch, next)) -> #(
-          Some(mk_string(ch)),
+          Some(ch),
           rt_store.cell_set(
             st,
             h,

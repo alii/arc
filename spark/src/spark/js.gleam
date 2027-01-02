@@ -26098,7 +26098,6 @@ class TextEncoder {
     return new Uint8Array(native.encode(`${input}`));
   }
 
-  // `read` counts string positions the way this engine indexes strings
   #encodeInto(src, dest) {
     const whole = new Uint8Array(native.encode(src));
     if (whole.length <= dest.length) {
@@ -36559,8 +36558,7 @@ module.exports = load(\"net\");
 pub fn querystring_internal() -> String {
   "\"use strict\";
 
-// node's lib/internal/querystring.js, with one addition. A character beyond
-// U+FFFF arrives here as one code point, not as a surrogate pair
+// node's lib/internal/querystring.js
 
 const { uriError } = require(\"spark:errors\");
 
@@ -36626,14 +36624,6 @@ function encodeStr(str, noEscapeTable, hexTable) {
     if (c < 0x800) {
       lastPos = i + 1;
       out += hexTable[0xC0 | (c >> 6)] +
-             hexTable[0x80 | (c & 0x3F)];
-      continue;
-    }
-    if (c > 0xFFFF) {
-      lastPos = i + 1;
-      out += hexTable[0xF0 | (c >> 18)] +
-             hexTable[0x80 | ((c >> 12) & 0x3F)] +
-             hexTable[0x80 | ((c >> 6) & 0x3F)] +
              hexTable[0x80 | (c & 0x3F)];
       continue;
     }
@@ -115764,8 +115754,6 @@ function decode (str) {
       const decoded = scanStringLiteral(str);
       // Filter to exclude non-matching UTF-16 surrogate strings
       for (let i = 0; i < decoded.length; i++) {
-        // Arc's strings hold whole characters, not halves
-        if (decoded.charCodeAt(i) > 0xFFFF) continue;
         const surrogatePrefix = decoded.charCodeAt(i) & 0xFC00;
         if (surrogatePrefix < 0xD800) {
           // Not a surrogate
@@ -117038,21 +117026,7 @@ function scanHexEscapeSequence (source, index) {
   return String.fromCodePoint(a * 16 + b);
 }
 
-// Arc's strings can't hold half a character, so both halves are read together
 function scanUnicodeEscapeSequence (source, index) {
-  const high = scanCodeUnit(source, index);
-  if ((high & 0xFC00) !== 0xD800 || !source.startsWith('\\\\u', index.v))
-    return String.fromCodePoint(high);
-  const start = index.v;
-  index.v += 2;
-  const low = scanCodeUnit(source, index);
-  if ((low & 0xFC00) === 0xDC00)
-    return String.fromCharCode(high, low);
-  index.v = start;
-  return String.fromCodePoint(high);
-}
-
-function scanCodeUnit (source, index) {
   let result = 0;
   if (source[index.v] === '{') {
     ++index.v;
@@ -117070,7 +117044,7 @@ function scanCodeUnit (source, index) {
       ++index.v;
     }
   }
-  return result;
+  return String.fromCodePoint(result);
 }
 
 function scanOctalEscapeSequence (char, source, index) {

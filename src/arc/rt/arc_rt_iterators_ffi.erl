@@ -19,7 +19,7 @@ made(St, Which, This) when ?IS_HANDLE(This) ->
         _ -> miss
     end;
 made(St, string_prototype_symbol_iterator, This) when ?IS_STR(This) ->
-    Text = arc_rt_js_string_ffi:text(This),
+    Text = arc_rt_js_string_ffi:wtf8(This),
     iterator(St, ?REALM_STRING_ITER_PROTO, {?STRINGITERATOR_TAG, Text, 0});
 made(_, _, _) -> miss.
 

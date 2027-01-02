@@ -3,12 +3,16 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
+// Halves of surrogate pairs that are by themselves stay as they are in both, see
+// `js_string.wtf8`
+
 // final sigma rule, which utf8.lowercase lacks
 pub fn to_lower_case(s: String) -> String {
   use <- option.lazy_unwrap(utf8.ascii_lower(s))
-  case utf8.index_of(s, "\u{03A3}", 0) {
-    None -> utf8.lowercase(s)
-    Some(_) -> {
+  use s <- around_halves(s)
+  case utf8.contains(s, "\u{03A3}", 0) {
+    False -> utf8.lowercase(s)
+    True -> {
       let cps =
         string.to_utf_codepoints(s) |> list.map(string.utf_codepoint_to_int)
       sigma_assemble(split_cps_on_sigma(cps, [], []), is_first: True)
@@ -18,8 +22,12 @@ pub fn to_lower_case(s: String) -> String {
 
 pub fn to_upper_case(s: String) -> String {
   use <- option.lazy_unwrap(utf8.ascii_upper(s))
-  utf8.uppercase(s)
+  around_halves(s, utf8.uppercase)
 }
+
+/// the text with each part that has no half by itself in it mapped
+@external(erlang, "arc_rt_wtf8_ffi", "around_halves")
+pub fn around_halves(s: String, map: fn(String) -> String) -> String
 
 fn split_cps_on_sigma(
   cps: List(Int),

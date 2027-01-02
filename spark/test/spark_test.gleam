@@ -2850,6 +2850,51 @@ pub fn buffer_number_methods_match_node_test() {
     ]
 }
 
+// half of a surrogate pair is in a buffer's utf-16, and is U+FFFD in its utf-8.
+// every expected line is what node 22 prints
+pub fn halves_of_surrogate_pairs_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const querystring = require('querystring'), { StringDecoder } = require('string_decoder'), { inspect } = require('util');
+      const high = '\\ud83c', low = '\\udf10', units = s => Array.from({ length: s.length }, (_, i) => s.charCodeAt(i).toString(16)).join(' ');
+      out.push(Buffer.from(high).toString('hex'), Buffer.from(high, 'utf16le').toString('hex'), Buffer.from('🌐', 'utf16le').toString('hex'), Buffer.from('🌐', 'latin1').toString('hex'));
+      out.push(units(Buffer.from('3cd8', 'hex').toString('utf16le')), units(Buffer.from('3cd810df', 'hex').toString('utf16le')), Buffer.byteLength('a🌐', 'utf16le'), Buffer.byteLength(high));
+      const decoder = new StringDecoder('utf16le');
+      out.push(units(decoder.write(Buffer.from('61003cd8', 'hex'))), units(decoder.end(Buffer.from('10df', 'hex'))));
+      out.push(new TextEncoder().encode(high + 'a').join(' '), JSON.stringify(new TextEncoder().encodeInto('🌐a', new Uint8Array(4))), new TextEncoder().encode(high + low).join(' '));
+      out.push(Buffer.from('a🌐b').indexOf(low), Buffer.from('a🌐b', 'utf16le').indexOf(low, 0, 'utf16le'), Buffer.alloc(5, high + 'a', 'utf16le').toString('hex'));
+      out.push(querystring.escape('🌐'), (() => { try { return querystring.escape(high) } catch (e) { return e.name + ' ' + e.code } })(), units(Buffer.from('x' + low, 'ucs2').toString('ucs2')));
+      out.push(new URLSearchParams({ a: high + 'b' }).toString(), inspect([high, '🌐', low + high]));
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "efbfbd",
+      "3cd8",
+      "3cd810df",
+      "3c10",
+      "d83c",
+      "d83c df10",
+      "6",
+      "3",
+      "61",
+      "d83c df10",
+      "239 191 189 97",
+      "{\"read\":2,\"written\":4}",
+      "240 159 140 144",
+      "-1",
+      "4",
+      "3cd861003c",
+      "%F0%9F%8C%90",
+      "URIError ERR_INVALID_URI",
+      "78 df10",
+      "a=%EF%BF%BDb",
+      "[ '\\ud83c', '🌐', '\\udf10\\ud83c' ]",
+    ]
+}
+
 pub fn buffer_module_exports_test() {
   let rt =
     run_commonjs(

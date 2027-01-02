@@ -2,7 +2,6 @@ import arc/bytecode/key.{type PropertyKey, named}
 import arc/bytecode/names
 import arc/internal/bytes
 import arc/internal/digits
-import arc/internal/utf16
 import arc/parser/regex
 import arc/parser/regex_error
 import arc/rt/builtins/common
@@ -18,21 +17,23 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Cell, type CompiledRegExp, type GroupNames,
   type Handle, type JsVal, type LegacyStatic, type LegacyStatics, type Match,
-  type Property, type RegExpFlag, type RegExpMemo, type RegExpNative,
-  type UntouchedProto, Agent, ArrayObj, CompiledRegExp, DataProperty, DotAllFlag,
-  GlobalFlag, GroupNames, HasIndicesFlag, IgnoreCaseFlag, KHandle, KNull, KStr,
-  KUndef, LegacyInput, LegacyLastMatch, LegacyLastParen, LegacyLeftContext,
-  LegacyParen1, LegacyParen2, LegacyParen3, LegacyParen4, LegacyParen5,
-  LegacyParen6, LegacyParen7, LegacyParen8, LegacyParen9, LegacyRightContext,
-  LegacyStatics, Match, MultilineFlag, NativeFn, NoGroupNames, NoMatch,
-  NotCompiled, Ordinary, RegExpConstructor, RegExpEscape, RegExpGetFlag,
-  RegExpGetFlags, RegExpGetSource, RegExpLegacyGetter, RegExpLegacyInputSetter,
-  RegExpMemo, RegExpN, RegExpObj, RegExpPrototypeCompile, RegExpPrototypeExec,
+  type Property, type Reading, type RegExpFlag, type RegExpMemo,
+  type RegExpNative, type UntouchedProto, Agent, ArrayObj, AsItIs,
+  CompiledRegExp, DataProperty, DotAllFlag, GlobalFlag, GroupNames, Halves,
+  HasIndicesFlag, IgnoreCaseFlag, KHandle, KNull, KUndef, LegacyInput,
+  LegacyLastMatch, LegacyLastParen, LegacyLeftContext, LegacyParen1,
+  LegacyParen2, LegacyParen3, LegacyParen4, LegacyParen5, LegacyParen6,
+  LegacyParen7, LegacyParen8, LegacyParen9, LegacyRightContext, LegacyStatics,
+  Match, MultilineFlag, NativeFn, NoGroupNames, NoMatch, NotCompiled, Ordinary,
+  RegExpConstructor, RegExpEscape, RegExpGetFlag, RegExpGetFlags,
+  RegExpGetSource, RegExpLegacyGetter, RegExpLegacyInputSetter, RegExpMemo,
+  RegExpN, RegExpObj, RegExpPrototypeCompile, RegExpPrototypeExec,
   RegExpPrototypeTest, RegExpPrototypeToString, RegExpSymbolMatch,
   RegExpSymbolMatchAll, RegExpSymbolReplace, RegExpSymbolSearch,
-  RegExpSymbolSplit, SObject, StickyFlag, UnicodeFlag, UnicodeSetsFlag,
-  UntouchedProto, classify, handle_id, mk_bool, mk_built_string, mk_int, mk_null,
-  mk_object, mk_string, mk_undefined, plain_object,
+  RegExpSymbolSplit, SObject, SeenSubject, StickyFlag, UnicodeFlag,
+  UnicodeSetsFlag, Units, UntouchedProto, classify, handle_id, mk_bool,
+  mk_built_string, mk_int, mk_null, mk_object, mk_string, mk_undefined,
+  plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -319,7 +320,7 @@ fn legacy_static_set_input(
   case is_handle(this, ctor) {
     False -> rt_val.throw_type_error(st, legacy_receiver_error)
     True -> {
-      let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+      let #(s, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
       let LegacyStatics(subject:, found:, ..) = legacy_statics(st, ctor)
       let regexp_statics = legacy_statics_with(st, ctor, s, subject, found)
       #(mk_undefined(), Agent(..st, regexp_statics:))
@@ -481,13 +482,13 @@ fn legacy_static_value(statics: LegacyStatics, which: LegacyStatic) -> String {
   }
   case which {
     types.LegacyInput -> input
-    types.LegacyLastMatch -> bytes.unsafe_slice(s, start, len)
+    types.LegacyLastMatch -> part(s, start, start + len)
     types.LegacyLastParen ->
       list.last(groups)
       |> result.map(capture_to_legacy_string(s, _))
       |> result.unwrap("")
-    types.LegacyLeftContext -> bytes.unsafe_slice(s, 0, start)
-    types.LegacyRightContext -> bytes.drop_start(s, start + len)
+    types.LegacyLeftContext -> part(s, 0, start)
+    types.LegacyRightContext -> part(s, start + len, string.byte_size(s))
     types.LegacyParen1 -> paren(1)
     types.LegacyParen2 -> paren(2)
     types.LegacyParen3 -> paren(3)
@@ -502,69 +503,34 @@ fn legacy_static_value(statics: LegacyStatics, which: LegacyStatic) -> String {
 
 fn capture_to_legacy_string(s: String, cap: #(Int, Int)) -> String {
   case cap {
-    #(start, len) if start >= 0 -> bytes.unsafe_slice(s, start, len)
+    #(start, len) if start >= 0 -> part(s, start, start + len)
     _ -> ""
   }
 }
 
+/// from one byte to another of a text, which can both be halfway a codepoint
+@external(erlang, "arc_rt_wtf8_ffi", "part")
+fn part(text: String, from: Int, until: Int) -> String
+
 fn get_source(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case require_regexp_or_proto(st, this, "source") {
-    ReadRegExp(s, _) -> #(mk_string(source_string(s)), st)
+    ReadRegExp(s, _) -> #(mk_string(escaped_source(s)), st)
     ReadRegExpProto -> #(mk_string("(?:)"), st)
   }
 }
 
-fn source_string(pattern: String) -> String {
-  case pattern {
-    "" -> "(?:)"
-    p ->
-      case needs_escape(p, False) {
-        True -> escape_pattern(bit_array.from_string(p), False, "")
-        False -> p
-      }
-  }
-}
-
-// whether a literal couldn't hold the pattern as it is, for a line terminator or for
-// a slash that has no backslash and is in no class
-@external(erlang, "arc_rt_regexp_ffi", "needs_escape")
-fn needs_escape(pattern: String, in_class: Bool) -> Bool
-
-fn escape_pattern(chars: BitArray, in_class: Bool, acc: String) -> String {
-  case chars {
-    <<"\\":utf8, next:utf8_codepoint, rest:bits>> ->
-      escape_pattern(rest, in_class, acc <> "\\" <> escape_terminator(next))
-    <<"/":utf8, rest:bits>> if !in_class ->
-      escape_pattern(rest, in_class, acc <> "\\/")
-    <<"[":utf8, rest:bits>> -> escape_pattern(rest, True, acc <> "[")
-    <<"]":utf8, rest:bits>> -> escape_pattern(rest, False, acc <> "]")
-    <<"\n":utf8, rest:bits>> -> escape_pattern(rest, in_class, acc <> "\\n")
-    <<"\r":utf8, rest:bits>> -> escape_pattern(rest, in_class, acc <> "\\r")
-    <<"\u{2028}":utf8, rest:bits>> ->
-      escape_pattern(rest, in_class, acc <> "\\u2028")
-    <<"\u{2029}":utf8, rest:bits>> ->
-      escape_pattern(rest, in_class, acc <> "\\u2029")
-    <<ch:utf8_codepoint, rest:bits>> ->
-      escape_pattern(rest, in_class, acc <> string.from_utf_codepoints([ch]))
-    _ -> acc
-  }
-}
-
-fn escape_terminator(cp: UtfCodepoint) -> String {
-  case string.utf_codepoint_to_int(cp) {
-    0x0A -> "n"
-    0x0D -> "r"
-    0x2028 -> "u2028"
-    0x2029 -> "u2029"
-    _ -> string.from_utf_codepoints([cp])
-  }
-}
+@external(erlang, "arc_rt_regexp_ffi", "escaped_source")
+fn escaped_source(pattern: String) -> String
 
 // §22.2.5.1
 fn regexp_escape(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  case classify(helpers.first_arg_or_undefined(args)) {
-    KStr(s) -> #(mk_string(escape_string(bit_array.from_string(s))), st)
-    _ -> rt_val.throw_type_error(st, "RegExp.escape requires a string")
+  let s = helpers.first_arg_or_undefined(args)
+  case js_string.is_str(s) {
+    True -> {
+      let text = bit_array.from_string(js_string.wtf8(s))
+      #(mk_string(escape_string(text)), st)
+    }
+    False -> rt_val.throw_type_error(st, "RegExp.escape requires a string")
   }
 }
 
@@ -577,7 +543,7 @@ fn escape_string(chars: BitArray) -> String {
         False -> escape_chars(chars, "")
       }
     }
-    _ -> ""
+    _ -> escape_chars(chars, "")
   }
 }
 
@@ -591,6 +557,9 @@ fn escape_chars(chars: BitArray, acc: String) -> String {
     <<"\f":utf8, rest:bits>> -> escape_chars(rest, acc <> "\\f")
     <<"\r":utf8, rest:bits>> -> escape_chars(rest, acc <> "\\r")
     <<c:utf8_codepoint, rest:bits>> -> escape_chars(rest, acc <> escape_char(c))
+    // half of a surrogate pair
+    <<0xED, 2:2, high:6, 2:2, low:6, rest:bits>> ->
+      escape_chars(rest, acc <> "\\u" <> lower_hex(0xD000 + high * 64 + low, 4))
     _ -> acc
   }
 }
@@ -600,11 +569,7 @@ fn escape_char(c: UtfCodepoint) -> String {
   let text = string.from_utf_codepoints([c])
   use <- bool.lazy_guard(regex.is_syntax_char(text), fn() { "\\" <> text })
   let hex =
-    is_other_punctuator(text)
-    || is_white_space(n)
-    || is_line_terminator(n)
-    || utf16.is_high(n)
-    || utf16.is_low(n)
+    is_other_punctuator(text) || is_white_space(n) || is_line_terminator(n)
   case hex, n <= 0xFF {
     False, _ -> text
     True, True -> "\\x" <> lower_hex(n, 2)
@@ -703,7 +668,7 @@ fn to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
       )
   }
   let #(src_v, st) = rt_val.get_named(st, this, names.source, None)
-  let #(src, st) = rt_val.to_string(st, src_v)
+  let #(src, st) = rt_val.to_wtf8(st, src_v)
   let #(flags, st) = read_flags(st, this)
   #(mk_built_string("/" <> src <> "/" <> flags), st)
 }
@@ -715,7 +680,7 @@ fn pattern_and_flags_from_strings(
 ) -> #(String, String, Agent) {
   let #(source, st) = case classify(pattern_v) {
     types.KUndef -> #("", st)
-    _ -> rt_val.to_string(st, pattern_v)
+    _ -> rt_val.to_wtf8(st, pattern_v)
   }
   let #(flags, st) = case classify(flags_v) {
     types.KUndef -> #("", st)
@@ -857,20 +822,20 @@ fn compile(
 ) -> #(types.RegExpProgram, Int, List(#(String, Int)))
 
 @external(erlang, "arc_regexp_ffi", "run")
-fn run_long(
+fn run_on_text(
   program: types.RegExpProgram,
   group_count: Int,
-  s: String,
+  text: String,
   from: Int,
   sticky: Bool,
   well_formed: Bool,
 ) -> Match
 
 @external(erlang, "arc_regexp_ffi", "find_all")
-fn run_all(
+fn run_all_on_text(
   program: types.RegExpProgram,
   group_count: Int,
-  s: String,
+  text: String,
   from: Int,
   sticky: Bool,
   well_formed: Bool,
@@ -899,9 +864,17 @@ fn by_name(
 @external(erlang, "arc_rt_regexp_ffi", "captures")
 pub fn captures(subject: JsVal, groups: List(#(Int, Int))) -> List(JsVal)
 
-/// a string ready for any number of runs on it
-pub type Subject {
-  Subject(value: JsVal, text: String, well_formed: Bool)
+/// what the matcher reads for a string that isn't all ascii
+type Subject {
+  Subject(text: String, well_formed: Bool, places: Places)
+}
+
+/// where the matcher finds in `text` what is in a string's own text
+type Places {
+  InPlace
+  /// `map` tells for a longer string, which this one is without its first `cut`
+  /// bytes. Those are the first `cut_there` of what the matcher reads for that
+  Moved(reading: Reading, map: BitArray, cut: Int, cut_there: Int)
 }
 
 // the matcher has to look through a string before it runs on it, unless it is
@@ -910,29 +883,85 @@ const long_subject = 96
 
 /// goes through a long string once, and remembers it, so a loop over the matches
 /// in one doesn't do so at every match. Nor does one that cuts off what it matched
-pub fn subject(st: Agent, value: JsVal) -> #(Subject, Agent) {
-  let text = js_string.text(value)
-  let well_formed = js_string.is_ascii(value)
-  case well_formed || string.byte_size(text) < long_subject {
-    True -> #(Subject(value:, text:, well_formed:), st)
-    False -> long_subject_of(st, value, text)
+fn subject(
+  st: Agent,
+  program: types.RegExpProgram,
+  value: JsVal,
+) -> #(Subject, Agent) {
+  let text = js_string.wtf8(value)
+  case reading(program, value) {
+    AsItIs ->
+      case string.byte_size(text) < long_subject {
+        True -> #(Subject(text:, well_formed: False, places: InPlace), st)
+        False -> long_subject_of(st, value, text)
+      }
+    reading -> subject_with_stand_ins(st, reading, value, text)
   }
 }
 
 fn long_subject_of(st: Agent, value: JsVal, text: String) -> #(Subject, Agent) {
-  let meta = st.store.meta
-  let checked = js_string.text(meta.checked_subject)
-  let known = text == checked
-  let cut = string.byte_size(checked) - string.byte_size(text)
-  case known || utf8.is_at(checked, text, cut) || is_well_formed(text) {
-    False -> #(Subject(value:, text:, well_formed: False), st)
-    True if known -> #(Subject(value:, text:, well_formed: True), st)
-    True -> #(
-      Subject(value:, text:, well_formed: True),
-      rt_store.with_meta(st, types.StoreMeta(..meta, checked_subject: value)),
-    )
+  let SeenSubject(reading:, text: seen, ..) = st.store.meta.seen_subject
+  let known = reading == AsItIs && text == seen
+  let cut = string.byte_size(seen) - string.byte_size(text)
+  let well_formed =
+    known
+    || { reading == AsItIs && utf8.is_at(seen, text, cut) }
+    || is_well_formed(text)
+  let st = case well_formed && !known {
+    True ->
+      remember_subject(
+        st,
+        SeenSubject(value:, reading: AsItIs, text:, places: <<>>),
+      )
+    False -> st
+  }
+  #(Subject(text:, well_formed:, places: InPlace), st)
+}
+
+fn subject_with_stand_ins(
+  st: Agent,
+  reading: Reading,
+  value: JsVal,
+  text: String,
+) -> #(Subject, Agent) {
+  let seen = st.store.meta.seen_subject
+  let seen_text = js_string.wtf8(seen.value)
+  let cut = string.byte_size(seen_text) - string.byte_size(text)
+  case seen.reading == reading && utf8.is_at(seen_text, text, cut) {
+    True -> {
+      let cut_there = there(seen.places, cut)
+      let text = bytes.drop_start(seen.text, cut_there)
+      let places = Moved(reading:, map: seen.places, cut:, cut_there:)
+      #(Subject(text:, well_formed: True, places:), st)
+    }
+    False -> {
+      let #(text_there, map) = stand_ins(text, reading)
+      let st = case string.byte_size(text) < long_subject {
+        True -> st
+        False ->
+          remember_subject(
+            st,
+            SeenSubject(value:, reading:, text: text_there, places: map),
+          )
+      }
+      let places = Moved(reading:, map:, cut: 0, cut_there: 0)
+      #(Subject(text: text_there, well_formed: True, places:), st)
+    }
   }
 }
+
+fn remember_subject(st: Agent, seen_subject: types.SeenSubject) -> Agent {
+  rt_store.with_meta(st, types.StoreMeta(..st.store.meta, seen_subject:))
+}
+
+@external(erlang, "arc_rt_regexp_ffi", "reading")
+fn reading(program: types.RegExpProgram, s: JsVal) -> Reading
+
+@external(erlang, "arc_rt_wtf8_ffi", "stand_ins")
+fn stand_ins(text: String, reading: Reading) -> #(String, BitArray)
+
+@external(erlang, "arc_rt_wtf8_ffi", "there")
+fn there(map: BitArray, at: Int) -> Int
 
 /// the byte offset of an index, or one past the end
 @external(erlang, "arc_rt_regexp_ffi", "offset")
@@ -956,36 +985,81 @@ pub fn find_long(
   s: JsVal,
   from: Int,
 ) -> #(Match, Agent) {
-  case compiled {
-    CompiledRegExp(program:, group_count:, sticky:, ..) -> {
-      let #(Subject(text:, well_formed:, ..), st) = subject(st, s)
-      #(run_long(program, group_count, text, from, sticky, well_formed), st)
+  case compiled, js_string.is_ascii(s) {
+    NotCompiled, _ -> #(NoMatch, st)
+    CompiledRegExp(program:, group_count:, sticky:, ..), True -> {
+      let text = js_string.wtf8(s)
+      #(run_on_text(program, group_count, text, from, sticky, True), st)
     }
-    NotCompiled -> #(NoMatch, st)
+    CompiledRegExp(program:, group_count:, sticky:, ..), False -> {
+      let program = program_from(program, s, from)
+      let #(Subject(text:, well_formed:, places:), st) = subject(st, program, s)
+      let found = case places {
+        InPlace ->
+          run_on_text(program, group_count, text, from, sticky, well_formed)
+        Moved(reading:, map:, cut:, cut_there:) -> {
+          let from = there(map, cut + from) - cut_there
+          program_for(program, reading)
+          |> run_on_text(group_count, text, from, sticky, True)
+          |> in_original(map, cut, cut_there)
+        }
+      }
+      #(found, st)
+    }
   }
 }
 
 /// the first `at_most` matches from a byte offset on, or those that follow on from
 /// each other right there if sticky. The last comes first
 pub fn find_all(
+  st: Agent,
   compiled: CompiledRegExp,
-  subject: Subject,
+  s: JsVal,
   from from: Int,
   sticky sticky: Bool,
   at_most at_most: Int,
-) -> List(Match) {
-  case compiled {
-    CompiledRegExp(program:, group_count:, ..) ->
-      run_all(
-        program,
-        group_count,
-        subject.text,
-        from,
-        sticky,
-        subject.well_formed,
-        at_most,
-      )
-    NotCompiled -> []
+) -> #(List(Match), Agent) {
+  case compiled, js_string.is_ascii(s) {
+    NotCompiled, _ -> #([], st)
+    CompiledRegExp(program:, group_count:, ..), True -> {
+      let text = js_string.wtf8(s)
+      let found =
+        run_all_on_text(program, group_count, text, from, sticky, True, at_most)
+      #(found, st)
+    }
+    CompiledRegExp(program:, group_count:, ..), False -> {
+      let program = program_from(program, s, from)
+      let #(Subject(text:, well_formed:, places:), st) = subject(st, program, s)
+      let found = case places {
+        InPlace ->
+          run_all_on_text(
+            program,
+            group_count,
+            text,
+            from,
+            sticky,
+            well_formed,
+            at_most,
+          )
+        Moved(reading:, map:, cut:, cut_there:) -> {
+          let from = there(map, cut + from) - cut_there
+          program_for(program, reading)
+          |> run_all_on_text(group_count, text, from, sticky, True, at_most)
+          |> all_in_original(map, cut, cut_there)
+        }
+      }
+      #(found, st)
+    }
+  }
+}
+
+fn program_for(
+  program: types.RegExpProgram,
+  reading: Reading,
+) -> types.RegExpProgram {
+  case reading {
+    Halves -> for_halves(program)
+    AsItIs | Units -> program
   }
 }
 
@@ -997,11 +1071,30 @@ pub fn find_rest(
   s: JsVal,
   from: Int,
 ) -> #(List(Match), Agent) {
-  let #(subject, st) = subject(st, s)
   let sticky = is_sticky(compiled)
-  let at_most = limits.max_string_bytes
-  #(find_all(compiled, subject, from:, sticky:, at_most:), st)
+  find_all(st, compiled, s, from:, sticky:, at_most: limits.max_string_bytes)
 }
+
+@external(erlang, "arc_rt_regexp_ffi", "program_from")
+fn program_from(
+  program: types.RegExpProgram,
+  s: JsVal,
+  from: Int,
+) -> types.RegExpProgram
+
+@external(erlang, "arc_rt_regexp_ffi", "for_halves")
+fn for_halves(program: types.RegExpProgram) -> types.RegExpProgram
+
+@external(erlang, "arc_rt_regexp_ffi", "in_original")
+fn in_original(found: Match, map: BitArray, cut: Int, cut_there: Int) -> Match
+
+@external(erlang, "arc_rt_regexp_ffi", "all_in_original")
+fn all_in_original(
+  found: List(Match),
+  map: BitArray,
+  cut: Int,
+  cut_there: Int,
+) -> List(Match)
 
 pub fn set_last_index(st: Agent, h: Handle, v: JsVal) -> Agent {
   rt_obj.set_named(st, mk_object(h), names.last_index, v, strict: True)

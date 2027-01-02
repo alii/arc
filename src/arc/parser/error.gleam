@@ -49,6 +49,7 @@ pub type ParseError {
   DuplicateParameterName(pos: Int, name: String)
   DuplicateBindingLexical(pos: Int, name: String)
   DuplicateExport(pos: Int, name: String)
+  UnpairedSurrogateInModuleName(pos: Int)
   DuplicateImportBinding(pos: Int, name: String)
   DuplicateImportAttribute(pos: Int, key: String)
   DuplicateLabel(pos: Int, label: String)
@@ -209,6 +210,8 @@ pub fn to_string(error: ParseError) -> String {
     DuplicateBindingLexical(name:, ..) ->
       "Duplicate binding '" <> name <> "' in lexical declaration"
     DuplicateExport(name:, ..) -> "Duplicate export of '" <> name <> "'"
+    UnpairedSurrogateInModuleName(_) ->
+      "Invalid module export name: contains unpaired surrogate character"
     DuplicateImportBinding(name:, ..) ->
       "Duplicate import binding '" <> name <> "'"
     DuplicateImportAttribute(key:, ..) ->

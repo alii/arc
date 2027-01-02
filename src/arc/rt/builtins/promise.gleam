@@ -14,6 +14,7 @@ import arc/rt/call.{
 import arc/rt/elements
 import arc/rt/gather
 import arc/rt/iteration.{Observable, Plain}
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -882,7 +883,7 @@ fn create_keyed_result(
 
 fn key_of_value(v: JsVal) -> option.Option(PropertyKey) {
   case classify(v) {
-    types.KStr(s) -> Some(key.canonical(s))
+    types.KStr(_) -> Some(key.canonical(js_string.wtf8(v)))
     types.KSym(sym) -> Some(key.symbol(sym))
     _ -> None
   }

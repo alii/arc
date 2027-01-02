@@ -6,7 +6,12 @@
 -export([vinter/2, vsubtract/2]).
 -export([vfold/2, vfold_str/2, vclose/1, character_complement/2, vsplit_singles/2]).
 -export([scf/1]).
--export([emit_complement/2, emit_vclass/2, vstrip_surrogates/1, vrender_ranges/1]).
+-export([emit_complement/2, emit_vclass/3, readable/2, class_body/2, vrender_ranges/1]).
+
+-include("../rt/arc_rt_wtf8.hrl").
+
+-define(ALL_HALVES, {16#D800, 16#DFFF}).
+-define(ALL_STAND_INS, {?STAND_IN(16#D800), ?STAND_IN(16#DFFF)}).
 
 vdigit() -> [{16#30, 16#39}].
 vword() -> [{16#30, 16#39}, {16#41, 16#5A}, {16#5F, 16#5F}, {16#61, 16#7A}].
@@ -112,8 +117,22 @@ scf(CP) ->
 
 scf_domain() -> arc_regex_uni17_ffi:scf_domain().
 
-%% pcre2 rejects surrogates in utf patterns
-vstrip_surrogates(Ranges) -> vsubtract(Ranges, [{16#D800, 16#DFFF}]).
+%% ranges as a pattern can have them, since pcre takes no halves of surrogate pairs.
+%% Halves is what the text has for one, which is one of
+%%   absent     nothing, as there is none in it
+%%   stand_ins  the codepoint that arc_rt_wtf8_ffi:stand_ins/2 puts in its place
+readable(Ranges, absent) -> vsubtract(Ranges, [?ALL_HALVES]);
+readable(Ranges, stand_ins) ->
+    StandIns = [{?STAND_IN(Lo), ?STAND_IN(Hi)} || {Lo, Hi} <- vinter(Ranges, [?ALL_HALVES])],
+    vnorm(StandIns ++ vsubtract(Ranges, [?ALL_HALVES, ?ALL_STAND_INS])).
+
+%% ranges for between the brackets of a class
+class_body(Ranges, Halves) ->
+    case readable(Ranges, Halves) of
+        %% which no text has
+        [] -> "\\p{Cs}";
+        Readable -> vrender_ranges(Readable)
+    end.
 
 %% close over scf first so caseless pcre cannot fold back onto a member
 emit_complement(Set, CI) ->
@@ -121,13 +140,13 @@ emit_complement(Set, CI) ->
                  true -> vclose(Set);
                  false -> vnorm(Set)
              end,
-    Ranges = vstrip_surrogates(vcomplement(Closed)),
+    Ranges = readable(vcomplement(Closed), absent),
     unicode:characters_to_list(iolist_to_binary(vrender_ranges(Ranges))).
 
 %% longest strings first, then the class, then empty
-emit_vclass(Ranges0, Strings0) ->
-    Ranges = vstrip_surrogates(vnorm(Ranges0)),
-    Strings = [S || S <- lists:usort(Strings0), not has_surrogate(S)],
+emit_vclass(Ranges0, Strings0, Halves) ->
+    Ranges = readable(Ranges0, Halves),
+    Strings = [S || S0 <- lists:usort(Strings0), {ok, S} <- [readable_string(S0, Halves)]],
     NonEmpty = [S || S <- Strings, S =/= []],
     HasEmpty = lists:member([], Strings),
     Sorted = lists:sort(
@@ -149,8 +168,13 @@ emit_vclass(Ranges0, Strings0) ->
           end,
     unicode:characters_to_list(iolist_to_binary(Txt)).
 
-has_surrogate(CPs) ->
-    lists:any(fun(CP) -> CP >= 16#D800 andalso CP =< 16#DFFF end, CPs).
+readable_string(CPs, stand_ins) ->
+    {ok, [if ?IS_HALF(CP) -> ?STAND_IN(CP); true -> CP end || CP <- CPs]};
+readable_string(CPs, absent) ->
+    case lists:any(fun(CP) -> ?IS_HALF(CP) end, CPs) of
+        true -> none;
+        false -> {ok, CPs}
+    end.
 
 vrender_string(CPs) ->
     [["\\x{", integer_to_list(CP, 16), "}"] || CP <- CPs].

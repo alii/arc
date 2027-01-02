@@ -5,6 +5,7 @@ import arc/internal/unsafe
 import arc/rt/bytecode.{type CallView, type FnFlags, FnFlags}
 import arc/rt/elements.{type Callback}
 import arc/rt/integrity
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
@@ -999,9 +1000,9 @@ fn bound_from(
         Some(_) -> rt_obj.get_prop(st, target_v, names.length)
         None -> #(mk_undefined(), st)
       }
-      let #(name, st) = rt_obj.get_prop(st, target_v, names.name)
-      let name = case classify(name) {
-        KStr(s) -> s
+      let #(target_name, st) = rt_obj.get_prop(st, target_v, names.name)
+      let name = case classify(target_name) {
+        KStr(_) -> js_string.wtf8(target_name)
         _ -> ""
       }
       #(proto, length, name, st)

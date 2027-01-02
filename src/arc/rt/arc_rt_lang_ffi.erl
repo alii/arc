@@ -193,8 +193,8 @@ iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, _, Offset}, St, _,
     {advanced, true, undefined, St};
 iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, Text, Offset},
                St, Cells, IterId, IterCell) ->
-    {Done, V, Next} = case arc_rt_utf8_ffi:char_at_offset(Text, Offset) of
-        {?SOME, {Char, After}} -> {false, arc_rt_js_string_ffi:from_text(Char), After};
+    {Done, V, Next} = case arc_rt_js_string_ffi:char_at_offset(Text, Offset) of
+        {?SOME, {Char, After}} -> {false, Char, After};
         ?NONE -> {true, undefined, -1}
     end,
     Moved = setelement(?SOBJECT_KIND, IterCell, {?STRINGITERATOR_TAG, Text, Next}),
@@ -312,14 +312,14 @@ array_iter_next(St, {?ARC_ITER, T, I, _, View} = R) when ?IS_HANDLE(T) ->
         _ -> iter_miss
     end;
 array_iter_next(_, {?ARC_ITER, S, Off, _, _} = R) when ?IS_STR(S) ->
-    case arc_rt_js_string_ffi:text(S) of
+    case arc_rt_js_string_ffi:wtf8(S) of
         <<_:Off/binary, C, _/binary>> when C < 16#80 ->
             {iter_step, false, ?ASCII_CHAR(C), setelement(3, R, Off + 1)};
-        <<_:Off/binary, C/utf8, _/binary>> ->
-            Ch = <<C/utf8>>,
-            {iter_step, false, arc_rt_js_string_ffi:from_text(Ch),
-             setelement(3, R, Off + byte_size(Ch))};
-        _ -> {iter_step, true, undefined, undefined}
+        Text ->
+            case arc_rt_js_string_ffi:char_at_offset(Text, Off) of
+                {?SOME, {Char, Next}} -> {iter_step, false, Char, setelement(3, R, Next)};
+                ?NONE -> {iter_step, true, undefined, undefined}
+            end
     end;
 array_iter_next(_, {?ARC_ITER, [{K, V} | Rows], _, _, _} = R) ->
     {iter_pair, K, V, setelement(2, R, Rows)};

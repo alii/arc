@@ -131,7 +131,7 @@ tagged(_, null) -> <<"[object Null]">>;
 tagged(St, V) when ?IS_HANDLE(V) ->
     case arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_STRING_TAG) of
         miss -> miss;
-        Tag when ?IS_STR(Tag) -> in_brackets(arc_rt_js_string_ffi:text(Tag));
+        Tag when ?IS_STR(Tag) -> in_brackets(arc_rt_js_string_ffi:wtf8(Tag));
         _ -> tagged_by_kind(St, V)
     end;
 tagged(St, V) ->
@@ -161,7 +161,7 @@ tagged_by_kind(St, V) ->
 in_brackets(Tag) -> arc_rt_val_ffi:mk_built_string(<<"[object ", Tag/binary, "]">>).
 
 text_or(Default, undefined) -> Default;
-text_or(_, V) when ?IS_STR(V) -> arc_rt_js_string_ffi:text(V);
+text_or(_, V) when ?IS_STR(V) -> arc_rt_js_string_ffi:wtf8(V);
 text_or(_, _) -> miss.
 
 %% what an object is, and none for a primitive

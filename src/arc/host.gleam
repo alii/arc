@@ -11,6 +11,7 @@ import arc/rt/builtins/realm_ops
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/integrity.{type Integrity}
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -23,6 +24,7 @@ import arc/rt/types.{
   classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -115,6 +117,20 @@ pub fn validate_string(
   case classify(val) {
     KStr(text) -> cont(text, ctx)
     _ -> invalid_arg_type(ctx, name, "string", val)
+  }
+}
+
+/// the same for who reads bytes: half a surrogate pair is the 3 bytes that utf-8 would
+/// have for it, where validate_string has U+FFFD
+pub fn validate_wtf8(
+  ctx: Context(host),
+  val: JsVal,
+  name: String,
+  cont: fn(BitArray, Context(host)) -> #(Result(JsVal, JsVal), Context(host)),
+) -> #(Result(JsVal, JsVal), Context(host)) {
+  case js_string.is_str(val) {
+    True -> cont(bit_array.from_string(js_string.wtf8(val)), ctx)
+    False -> invalid_arg_type(ctx, name, "string", val)
   }
 }
 

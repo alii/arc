@@ -1,6 +1,7 @@
 import arc/bytecode/error_kind.{JsError, UriError}
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
+import arc/rt/js_string
 import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -88,11 +89,11 @@ pub fn dispatch(
     GlobalDecodeUri -> uri_decode_dispatch(st, args, whole: True)
     GlobalDecodeUriComponent -> uri_decode_dispatch(st, args, whole: False)
     GlobalEscape -> {
-      let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+      let #(s, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
       #(escape(s), st)
     }
     GlobalUnescape -> {
-      let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+      let #(s, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
       #(mk_string(unescape(s)), st)
     }
   }
@@ -101,9 +102,9 @@ pub fn dispatch(
 fn indirect_eval(st: Agent, realm: Int, args: List(JsVal)) -> #(JsVal, Agent) {
   let x = helpers.first_arg_or_undefined(args)
   case types.classify(x) {
-    KStr(source) -> {
+    KStr(_) -> {
       use st <- rt_realm.with_realm(st, realm)
-      st.store.ops.eval_hook(st, source, IndirectEval)
+      st.store.ops.eval_hook(st, js_string.wtf8(x), IndirectEval)
     }
     _ -> #(x, st)
   }
@@ -166,8 +167,11 @@ fn uri_encode_dispatch(
   args: List(JsVal),
   whole whole: Bool,
 ) -> #(JsVal, Agent) {
-  let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  #(uri_encode(s, whole), st)
+  let #(s, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
+  case uri_encode(s, whole) {
+    Ok(encoded) -> #(encoded, st)
+    Error(Nil) -> rt_val.throw(st, JsError(UriError, "URI malformed"))
+  }
 }
 
 fn uri_decode_dispatch(
@@ -175,7 +179,7 @@ fn uri_decode_dispatch(
   args: List(JsVal),
   whole whole: Bool,
 ) -> #(JsVal, Agent) {
-  let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+  let #(s, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
   case uri_decode(s, whole) {
     Ok(decoded) -> #(mk_string(decoded), st)
     Error(Nil) -> rt_val.throw(st, JsError(UriError, "URI malformed"))
@@ -183,7 +187,7 @@ fn uri_decode_dispatch(
 }
 
 @external(erlang, "arc_rt_uri_ffi", "encode")
-fn uri_encode(text: String, whole: Bool) -> JsVal
+fn uri_encode(text: String, whole: Bool) -> Result(JsVal, Nil)
 
 @external(erlang, "arc_rt_uri_ffi", "decode")
 fn uri_decode(text: String, whole: Bool) -> Result(String, Nil)

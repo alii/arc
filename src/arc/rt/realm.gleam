@@ -104,7 +104,7 @@ pub fn dispatch_test262(
 }
 
 fn eval_script(st: Agent, realm: Int, args: List(JsVal)) -> #(JsVal, Agent) {
-  let #(source, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+  let #(source, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
   use st <- with_realm(st, realm)
   st.store.ops.eval_hook(st, source, ScriptEval)
 }

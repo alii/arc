@@ -191,6 +191,7 @@ test-buffer-arraybuffer.js
 test-buffer-ascii.js
 test-buffer-badhex.js
 test-buffer-bigint64.js
+test-buffer-bytelength.js
 test-buffer-compare-offset.js
 test-buffer-compare.js
 test-buffer-concat.js
@@ -223,10 +224,12 @@ test-buffer-set-inspect-max-bytes.js
 test-buffer-sharedarraybuffer.js
 test-buffer-slice.js
 test-buffer-slow.js
+test-buffer-stringlength.js
 test-buffer-swap.js
 test-buffer-tojson.js
 test-buffer-tostring-range.js
 test-buffer-tostring.js
+test-buffer-write-utf8-two-byte.js
 test-buffer-write.js
 test-buffer-writedouble.js
 test-buffer-writefloat.js
@@ -1788,8 +1791,10 @@ test-promise-unhandled-warn-no-hook.js
 test-promises-unhandled-proxy-rejections.js
 test-promises-unhandled-symbol-rejections.js
 test-punycode.js
+test-querystring-escape.js
 test-querystring-maxKeys-non-finite.js
 test-querystring-multichar-separator.js
+test-querystring.js
 test-queue-microtask.js
 test-readable-from-iterator-closing.js
 test-readable-from-web-enqueue-then-close.js
@@ -1810,8 +1815,10 @@ test-readline-keys.js
 test-readline-line-separators.js
 test-readline-position.js
 test-readline-promises-csi.mjs
+test-readline-promises-tab-complete.js
 test-readline-reopen.js
 test-readline-set-raw-mode.js
+test-readline-tab-complete.js
 test-readline-undefined-columns.js
 test-readline.js
 test-ref-unref-return.js
@@ -2175,6 +2182,7 @@ test-stream3-cork-uncork.js
 test-stream3-pause-then-read.js
 test-stream3-pipeline-async-iterator.js
 test-streams-highwatermark.js
+test-string-decoder-end.js
 test-string-decoder-fuzz.js
 test-structuredClone-domexception.js
 test-sync-fileread.js

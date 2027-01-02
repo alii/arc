@@ -246,7 +246,7 @@ spread(St, {?ARC_ITER, V, From, _, View}) when ?IS_HANDLE(V) ->
         _ -> observable
     end;
 spread(_, {?ARC_ITER, S, From, _, _}) when ?IS_STR(S) ->
-    <<_:From/binary, Left/binary>> = arc_rt_js_string_ffi:text(S),
+    <<_:From/binary, Left/binary>> = arc_rt_js_string_ffi:wtf8(S),
     arc_rt_js_string_ffi:chars(Left);
 spread(St, {?ARC_ITER, Rows, _, _, _}) when is_list(Rows) -> changed(pairs(Rows, St));
 spread(_, {?ARC_ITER, _, _, _, _}) -> observable;

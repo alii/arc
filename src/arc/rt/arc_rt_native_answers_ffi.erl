@@ -72,8 +72,8 @@ first([V | _]) -> V;
 first([]) -> undefined.
 
 locale_compare(St, This, [That]) when ?IS_STR(This), ?IS_STR(That) ->
-    {'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
-                                                    arc_rt_js_string_ffi:text(That)), St};
+    {'arc@rt@builtins@intl_collate':default_compare(
+       arc_rt_js_string_ffi:distinct_text(This), arc_rt_js_string_ffi:distinct_text(That)), St};
 locale_compare(_, _, _) -> miss.
 
 of_function(St, function_call, Fn, [This | Args]) ->
@@ -283,7 +283,7 @@ of_json(St, {json_stringify, Realm} = Which, [V])
     arc_rt_string_ffi:made(?JSON_WRITE:stringify_alone(St, V), Which);
 of_json(St, {json_parse, Realm}, [S])
   when ?IS_STR(S), Realm =:= element(?REALM_ID, element(?AGENT_REALM, St)) ->
-    case arc_rt_json_ffi:plain_parse(St, arc_rt_js_string_ffi:text(S)) of
+    case arc_rt_json_ffi:plain_parse(St, arc_rt_js_string_ffi:wtf8(S)) of
         {parsed, V, St1} -> {V, St1};
         parse_miss -> miss
     end;
