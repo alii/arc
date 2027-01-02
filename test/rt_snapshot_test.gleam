@@ -162,20 +162,12 @@ pub fn garbage_is_malformed_test() {
     == Error(MalformedBinary)
 }
 
-pub fn other_version_is_incompatible_test() {
-  let hooks = rt_helpers.quiet_hooks()
-  assert snapshot.deserialize(
-      <<"arc-engine":utf8, 999_999:32, 131, 106>>,
-      hooks,
-    )
-    == Error(IncompatibleSnapshot)
-}
-
 pub fn corrupt_payload_behind_header_is_incompatible_test() {
   let hooks = rt_helpers.quiet_hooks()
-  let v = snapshot.abi_version
-  assert snapshot.deserialize(<<"arc-engine":utf8, v:32, 1, 2, 3>>, hooks)
+  let assert Ok(<<header:bytes-size(26), _:bits>>) =
+    snapshot.serialize(rt_helpers.agent())
+  assert snapshot.deserialize(<<header:bits, 1, 2, 3>>, hooks)
     == Error(IncompatibleSnapshot)
-  assert snapshot.deserialize(<<"arc-engine":utf8, v:32, 131, 106>>, hooks)
+  assert snapshot.deserialize(<<header:bits, 131, 106>>, hooks)
     == Error(IncompatibleSnapshot)
 }

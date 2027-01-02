@@ -1,7 +1,7 @@
 -module(arc_rt_store_ffi).
 -export([throw/2, is_handle/1,
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3,
-         kept_set/3, code_set/3, box_get/2, box_set/3, set_stored/3,
+         kept_set/3, code_set/3, box_get/2, box_set/3,
          global_written/1, watched/2, is_watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
          shared_start/1, once_for_start/2, shared_as/2, with_room/2, binaries_piled_up/0, collected/0, free_after/0,
          without_garbage/1,
@@ -13,7 +13,7 @@
 -include("arc_rt_arena.hrl").
 
 -compile({inline, [opened/1, compact_shaped/1, compact_view/1, compact_buffer/1, made/2,
-                   put_cell/3]}).
+                   put_cell/3, set_stored/3]}).
 
 %% in words
 -define(ROOM, 46422).
@@ -221,14 +221,14 @@ made(St, Cell) ->
 cells_new(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE ->
     First = element(?AGENT_NEXT_ID, St),
     Arena = arc_rt_arena_ffi:add(First, Cells, element(?AGENT_CELLS, St)),
-    setelement(?AGENT_NEXT_ID, setelement(?AGENT_CELLS, St, Arena), First + length(Cells)).
+    setelement(?AGENT_NEXT_ID, ?SET_AGENT(?AGENT_CELLS, St, Arena), First + length(Cells)).
 
 weighed_bytes(St, Size) ->
     Size > ?LONG andalso put(?LONG_MADE, true),
     weighed(St, Size bsr 3).
 
 weighed(St, Elements) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_GC_AT, St,
+    ?SET_AGENT(?AGENT_GC_AT, St,
                element(?AGENT_GC_AT, St) - (Elements bsr ?ELEMENTS_PER_CELL_BITS)).
 
 %% the agent after it got an object with these of its own
@@ -279,7 +279,7 @@ with_made(St, V) ->
     end.
 
 weighed_text(St, Bytes) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_GC_AT, St, element(?AGENT_GC_AT, St) - (Bytes bsr ?TEXT_PER_CELL_BITS)).
+    ?SET_AGENT(?AGENT_GC_AT, St, element(?AGENT_GC_AT, St) - (Bytes bsr ?TEXT_PER_CELL_BITS)).
 
 %% a persistent term is on no process's heap, so neither collecting nor sending
 %% copies it. new code for anything that may have made it makes it again
@@ -651,25 +651,25 @@ forget(St, Store, Id)
     St;
 forget(St, Store, Id) ->
     Store1 = case ?IN_MAP(Id, element(?STORE_PLAIN_WRITE_PROTOS, Store)) of
-        true -> setelement(?STORE_PLAIN_WRITE_PROTOS, Store, #{});
+        true -> ?SET_STORE(?STORE_PLAIN_WRITE_PROTOS, Store, #{});
         false -> Store
     end,
     Meta = element(?STORE_META, Store),
     Store2 = case ?IN_MAP(Id, element(?STOREMETA_PLAIN_INDEX_PROTOS, Meta)) of
         true ->
-            setelement(?STORE_META, Store1,
+            ?SET_STORE(?STORE_META, Store1,
                        setelement(?STOREMETA_PLAIN_INDEX_PROTOS, Meta, #{}));
         false -> Store1
     end,
-    setelement(?AGENT_STORE, St, Store2).
+    ?SET_AGENT(?AGENT_STORE, St, Store2).
 
 global_written(St) when tuple_size(St) =:= ?AGENT_SIZE ->
     case element(?AGENT_STORE, St) of
         Store when tuple_size(Store) =:= ?STORE_SIZE ->
             Epoch = element(?STORE_GLOBAL_EPOCH, Store) + 1,
             setelement(?AGENT_GLOBALS,
-                       setelement(?AGENT_STORE, St,
-                                  setelement(?STORE_GLOBAL_EPOCH, Store, Epoch)),
+                       ?SET_AGENT(?AGENT_STORE, St,
+                                  ?SET_STORE(?STORE_GLOBAL_EPOCH, Store, Epoch)),
                        #{})
     end.
 
@@ -742,8 +742,7 @@ as_assigned(Props, Id, Text) ->
         _ -> none
     end.
 
-set_stored(Field, St, V) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_STORE, St, setelement(Field, element(?AGENT_STORE, St), V)).
+set_stored(Field, St, V) -> ?SET_STORED(Field, St, V).
 
 box_get(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
@@ -765,4 +764,4 @@ box_set(St, Id, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
     with_cells(St, Cells).
 
 with_cells(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St, Cells).
+    ?SET_AGENT(?AGENT_CELLS, St, Cells).

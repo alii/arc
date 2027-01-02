@@ -1453,8 +1453,8 @@ fn resolved_to(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
 }
 
 fn wrapped(st: Agent, value: JsVal) -> #(Completion(Handle), Agent) {
-  let #(h, st) = new_promise(st)
-  #(NormalCompletion(h), promise_resolve(st, h, value))
+  let #(h, st) = resolved(st, value)
+  #(NormalCompletion(h), st)
 }
 
 fn perform_then_handlers(
@@ -2097,29 +2097,18 @@ pub fn run(st: Agent, resume: Resume) -> #(Handle, Agent) {
 
 /// the promise of an async function that got as far as step without waiting
 pub fn started(st: Agent, step: Step) -> #(Handle, Agent) {
-  let plain = case step {
-    StepReturn(v) ->
-      case rt_val.is_object(v) {
-        True -> None
-        False -> Some(v)
-      }
-    StepThrow(_) | StepAwait(..) | StepYield(..) | StepHandOn(..) -> None
-  }
-  case plain {
-    Some(value) -> new_fulfilled(st, st.realm.shared.promise_proto, value)
-    None -> {
+  case step {
+    StepReturn(v) -> resolved(st, v)
+    StepThrow(_) | StepAwait(..) | StepYield(..) | StepHandOn(..) -> {
       let #(h, st) = new_promise(st)
       #(h, drive_async_step(st, None, h, step))
     }
   }
 }
 
-@external(erlang, "arc_rt_async_ffi", "new_fulfilled")
-fn new_fulfilled(
-  st: Agent,
-  proto: Option(Handle),
-  value: JsVal,
-) -> #(Handle, Agent)
+/// a new promise that was resolved with value
+@external(erlang, "arc_rt_async_ffi", "resolved")
+pub fn resolved(st: Agent, value: JsVal) -> #(Handle, Agent)
 
 pub fn drive_async_step(
   st: Agent,

@@ -263,7 +263,7 @@ entered(St, Id, Cell, K, Desc) ->
         _ ->
             Seq = element(?AGENT_PROP_SEQ, St),
             Entry = entry(K, Desc, undefined, ?NONE, ?NONE, 0, Seq),
-            with_entry(setelement(?AGENT_PROP_SEQ, St, Seq + 1), Id, Cell,
+            with_entry(?SET_AGENT(?AGENT_PROP_SEQ, St, Seq + 1), Id, Cell,
                        Props#{?KEY_ID(K) => Entry})
     end.
 
@@ -294,7 +294,7 @@ flag(?FALSE, _, _) -> 0;
 flag(?NONE, Flags, Bit) -> Flags band Bit.
 
 put_cell(St, Id, Cell) ->
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
+    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
 
 %% §20.1.2.8
 described(St, Id, K) ->

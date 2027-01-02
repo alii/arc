@@ -48,8 +48,8 @@ class Handle {
   // collects
   #draining = false;
   #writing = false;
-  // for one that only gives as much output as there's room for: whether it has
-  // more, and how much of its last input came after the end
+  // for one that doesn't give all its output at once: whether it has more, and how
+  // much of its last input came after the end
   hasMore = false;
   unread = 0;
   // the arguments for onerror once the output before it is gone
@@ -69,23 +69,30 @@ class Handle {
   #step(flush, input, inOff, inLen, out, outOff, outLen) {
     if (inLen > 0 && inOff + inLen > lengthOf(input)) throw outOfBounds("input");
     if (outLen < 0 || outOff + outLen > lengthOf(out)) throw outOfBounds("output");
-    if (!this.#draining || this.hasMore) {
-      const chunk =
-        inLen > 0
-          ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
-          : EMPTY;
-      const produced = this.produce(chunk, flush, outLen);
-      if (produced === undefined) return false;
-      this.#pending = produced;
-    }
-    const count = Math.min(outLen, this.#pending.length);
-    if (count > 0) {
-      new Uint8Array(out.buffer, out.byteOffset + outOff, count).set(
-        this.#pending.subarray(0, count),
-      );
-      this.#pending = this.#pending.subarray(count);
-    }
-    this.#draining = outLen - count === 0;
+    let chunk =
+      inLen > 0 && !this.#draining
+        ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
+        : EMPTY;
+    let isNew = !this.#draining;
+    let count = 0;
+    do {
+      if (this.#pending.length === 0 && (isNew || this.hasMore)) {
+        const produced = this.produce(chunk, flush, outLen - count);
+        if (produced === undefined) return false;
+        this.#pending = produced;
+        chunk = EMPTY;
+        isNew = false;
+      }
+      const size = Math.min(outLen - count, this.#pending.length);
+      if (size > 0) {
+        new Uint8Array(out.buffer, out.byteOffset + outOff + count, size).set(
+          this.#pending.subarray(0, size),
+        );
+        this.#pending = this.#pending.subarray(size);
+        count += size;
+      }
+    } while (count < outLen && this.hasMore);
+    this.#draining = count === outLen;
     if (this.failure !== undefined && !this.#draining) {
       this.onerror(...this.failure);
       return false;
@@ -133,6 +140,11 @@ function outOfBounds(what) {
 }
 
 const ended = ["unexpected end of file", constants.Z_BUF_ERROR, "Z_BUF_ERROR"];
+const junk = [
+  "Trailing junk found after the end of the compressed stream",
+  1,
+  "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+];
 
 const formats = {
   __proto__: null,
@@ -145,9 +157,11 @@ const formats = {
   [constants.UNZIP]: "either",
 };
 
-// how many bytes an inflating stream keeps before the embedder is asked to go on
-// with it
+// how many bytes an inflating stream keeps, or gives at once, before the embedder is
+// asked to go on with it
 const KEPT = 262144;
+// with more output than this it takes too long to find out what exactly is wrong
+const MANY = 16777216;
 
 // a program may let go of a stream without closing it
 const forgotten = new FinalizationRegistry((stream) => native.hangup(stream));
@@ -174,8 +188,14 @@ class Zlib extends Handle {
   #kept = 0;
   #emitted = 0;
   #ended = false;
-  // the embedder's number for the stream, once it has that
+  // the embedder's number for the stream, once it has that, and how much it still
+  // gives of what is out
   #stream;
+  #again = 0;
+  // the input, as long as the embedder got all of it at once, and whether that was
+  // with the last of it
+  #whole;
+  #wasLast = false;
 
   constructor(mode) {
     super();
@@ -233,6 +253,7 @@ class Zlib extends Handle {
     this.#kept = 0;
     this.#emitted = 0;
     this.#ended = ended;
+    this.#whole = undefined;
     this.close();
   }
 
@@ -262,7 +283,7 @@ class Zlib extends Handle {
 
   #inflate(chunk, flush) {
     const isLast = flush === constants.Z_FINISH;
-    if (this.#stream !== undefined) return this.#feed(chunk, isLast, 0);
+    if (this.#stream !== undefined) return this.#feed(chunk, isLast);
     if (this.#ended) {
       // only gzip data can go on after its end, with another member. Zeros there
       // are padding
@@ -275,14 +296,25 @@ class Zlib extends Handle {
     }
     if (chunk.length > 0) this.#chunks.push(chunk);
     this.#kept += chunk.length;
-    if (this.#kept > KEPT && !isLast && this.#handOver()) {
-      return this.#feed(joined(this.#chunks.splice(0)), isLast, this.#emitted);
+    if (this.#kept > KEPT && !isLast && this.#handOver(false)) {
+      return this.#feed(this.#whole, false);
     }
+    return this.#read(isLast, this.#kept < 0 ? 0 : KEPT);
+  }
+
+  // reads it all from the beginning
+  #read(isLast, most) {
     const [buffer, left, code] = native.inflate(
       ...this.#settings,
       this.#emitted,
+      most,
       ...this.#chunks,
     );
+    if (left === -2) {
+      return this.#handOver(isLast)
+        ? this.#feed(this.#whole, isLast)
+        : this.#read(isLast, 0);
+    }
     const output = new Uint8Array(buffer);
     this.#emitted += output.length;
     if (code !== undefined) {
@@ -297,9 +329,15 @@ class Zlib extends Handle {
   }
 
   // has the embedder go on with the stream, if it can
-  #handOver() {
+  #handOver(isLast) {
+    const [format, windowBits, dictionary, isSingle] = this.#settings;
+    const [first] = this.#chunks;
+    const isGzip = format === "gzip" || (format === "either" && first[0] === 0x1f);
+    const kind = isGzip ? "gzip" : format === "raw" ? "raw" : "deflate";
+    // how much comes after the end of other formats only shows when that's wrong
+    const isOne = isSingle || (isLast && !isGzip);
     try {
-      this.#stream = native.startUnpacking(...this.#settings.slice(0, 3));
+      this.#stream = native.startUnpacking(kind, windowBits, dictionary, isOne);
     } catch (thrown) {
       if (typeof thrown !== "string") throw thrown;
       // there's no use in asking again
@@ -307,21 +345,54 @@ class Zlib extends Handle {
       return false;
     }
     forgotten.register(this, this.#stream, this);
+    this.#again = this.#emitted;
+    this.#whole = joined(this.#chunks.splice(0));
+    this.#wasLast = isLast;
     return true;
   }
 
-  #feed(chunk, isLast, skip) {
+  // the next piece of what the embedder has
+  #piece(chunk) {
+    return new Uint8Array(native.feed(this.#stream, chunk, false));
+  }
+
+  #feed(chunk, isLast) {
+    if (chunk.length > 0 && chunk !== this.#whole) this.#whole = undefined;
     try {
-      const output = new Uint8Array(native.feed(this.#stream, chunk, isLast));
-      if (isLast) this.#startOver(true);
-      return output.subarray(skip);
+      let output = this.#piece(chunk);
+      while (this.#again > 0 && output.length > 0) {
+        const count = Math.min(this.#again, output.length);
+        this.#again -= count;
+        output = count < output.length ? output.subarray(count) : this.#piece(EMPTY);
+      }
+      this.#emitted += output.length;
+      this.hasMore = output.length > 0;
+      if (isLast && !this.hasMore) {
+        this.unread = native.feed(this.#stream, EMPTY, true);
+        this.#startOver(true);
+      }
+      return output;
     } catch (thrown) {
       if (typeof thrown !== "string") throw thrown;
-      const isTrailing = thrown === "trailing";
-      const code = isTrailing ? "Z_DATA_ERROR" : thrown;
-      const reason = isTrailing ? "incorrect header check" : reasons[code] ?? code;
-      this.onerror(reason, constants[code] ?? constants.Z_STREAM_ERROR, code);
+      this.hasMore = false;
+      if (this.#whole !== undefined && (this.#wasLast || this.#emitted < MANY)) {
+        // with all of the input we can say what's wrong exactly
+        this.#chunks = [this.#whole];
+        this.close();
+        return this.#read(isLast, 0);
+      }
+      this.#fail(thrown);
       return undefined;
+    }
+  }
+
+  #fail(why) {
+    if (why === "trailing" && this.#settings[3]) {
+      this.onerror(...junk);
+    } else if (why === "trailing") {
+      this.onerror("incorrect header check", constants.Z_DATA_ERROR, "Z_DATA_ERROR");
+    } else {
+      this.onerror(reasons[why] ?? why, constants[why] ?? constants.Z_STREAM_ERROR, why);
     }
   }
 }
@@ -498,11 +569,7 @@ class ZstdDecompress extends Handle {
     // too little to say whether it's another frame
     const isJunkAtEnd = isEnd && this.#hasRead && left > 0 && left < 4;
     if (this.#rejects && (isJunk || isJunkAtEnd)) {
-      this.onerror(
-        "Trailing junk found after the end of the compressed stream",
-        1,
-        "ERR_TRAILING_JUNK_AFTER_STREAM_END",
-      );
+      this.onerror(...junk);
       return undefined;
     }
     if (isJunk) {
@@ -1751,10 +1818,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error("no module " + name + " in this port");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,

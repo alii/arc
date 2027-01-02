@@ -112,7 +112,7 @@ set_named(St, Obj, K, V, Strict)
         Cell when ?IS_SHAPED(Cell) ->
             case writable_slot(Cell, K) of
                 Off when is_integer(Off) ->
-                    setelement(?AGENT_CELLS, St,
+                    ?SET_AGENT(?AGENT_CELLS, St,
                                arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells));
                 _ -> arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict)
             end;
@@ -123,11 +123,11 @@ set_named(St, Obj, K, V, Strict)
             case Props of
                 #{?KEY_ID(K) := [_ | Meta]} when ?IS_WRITABLE(Meta) ->
                     NewCell = setelement(?SOBJECT_PROPS, Cell, Props#{?KEY_ID(K) := [V | Meta]}),
-                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Obj, NewCell, Cells));
+                    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Obj, NewCell, Cells));
                 #{?KEY_ID(K) := {T, _, Meta}} when ?IS_TEXT_OF(T, K), ?IS_WRITABLE(Meta) ->
                     NewCell = setelement(?SOBJECT_PROPS, Cell,
                                          Props#{?KEY_ID(K) := {T, V, Meta}}),
-                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Obj, NewCell, Cells));
+                    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Obj, NewCell, Cells));
                 _ ->
                     arc_rt_obj_ffi:set_named(St, Obj, K, V,
                                                     Strict)
@@ -149,7 +149,7 @@ set_named_ic(St, Obj, K, V, Strict, Site)
                                 [K], [V], Strict, Site);
                 miss -> arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict);
                 Off ->
-                    setelement(?AGENT_CELLS, St,
+                    ?SET_AGENT(?AGENT_CELLS, St,
                                arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells))
             end;
         _ -> set_named(St, Obj, K, V, Strict)
@@ -193,7 +193,7 @@ shaped_init(St, Cells, Id, Cell, Obj, Keys, Vals, Strict, Site)
             case chain_same(Cells, Proto, Chain) of
                 true ->
                     NewCell = with_slots(Blank, Cell, Vals),
-                    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
+                    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells));
                 false ->
                     init_fill(set_named_many(St, Obj, Keys, Vals, Strict),
                               Id, Sid, Proto, Keys, Site)
@@ -302,7 +302,7 @@ shaped_run(St, Cells, Id, _, Cell, _, _, _, _, Dirty) -> commit(St, Cells, Id, C
 
 commit(St, _, _, _, false) -> St;
 commit(St, Cells, Id, Cell, true) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)).
+    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)).
 
 each_named(St, Obj, [K | Ks], [V | Vs], Strict) ->
     each_named(arc_rt_obj_ffi:set_named(St, Obj, K, V, Strict), Obj,
@@ -341,7 +341,7 @@ alloc_object_props(St, Keys, Vals)
     Cell = {?SOBJECT_TAG, ?ORDINARY, Proto, Props, ?ELEMS_NONE, true},
     Id = element(?AGENT_NEXT_ID, St),
     St1 = ?ALLOC_CELL(St, element(?AGENT_CELLS, St), Id, Cell),
-    St2 = setelement(?AGENT_PROP_SEQ, St1, Seq1),
+    St2 = ?SET_AGENT(?AGENT_PROP_SEQ, St1, Seq1),
     {Id, St2}.
 
 props_of([K | Ks], [V | Vs], Seq, Acc) ->
