@@ -112,3 +112,26 @@ pub fn module_syntax_in_a_script_is_named_test() {
       "Cannot use import statement outside a module|Unexpected token 'export'|Cannot use 'import.meta' outside a module",
     )
 }
+
+// what node 26 says of the same script
+pub fn constructors_have_their_small_properties_test() {
+  assert eval_js(
+      "var out = [Map, Set].map(function (C) {
+         var d = Object.getOwnPropertyDescriptor(C, Symbol.species);
+         return [d.get.name, d.set, d.enumerable, C[Symbol.species] === C].join();
+       });
+       [EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError, AggregateError, SuppressedError].forEach(function (E) {
+         var d = Object.getOwnPropertyDescriptor(E.prototype, 'message');
+         if (d.value !== '' || !d.writable || d.enumerable || !d.configurable) out.push(E.name);
+       });
+       class Big extends BigInt {}
+       out.push(Reflect.construct(Object, [], BigInt) instanceof BigInt);
+       [() => new BigInt(1), () => new Big(1)].forEach(function (make) {
+         try { out.push(make()); } catch (e) { out.push(String(e)); }
+       });
+       out.join('|');",
+    )
+    == KStr(
+      "get [Symbol.species],,false,true|get [Symbol.species],,false,true|true|TypeError: BigInt is not a constructor|TypeError: BigInt is not a constructor",
+    )
+}
