@@ -1,9 +1,10 @@
 import arc/bytecode/binop
 import arc/bytecode/opcode
 import arc/parser/ast
+import arc/rt/limits
 import arc/rt/types.{
-  type JsNum, type JsVal, JFloat, JInt, JNegInf, JPosInf, mk_bigint, mk_bool,
-  mk_int, mk_number, mk_undefined,
+  type JsNum, type JsVal, JFloat, JInt, JNegInf, JPosInf, KNum, classify,
+  mk_bigint, mk_bool, mk_int, mk_number, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/float
@@ -70,6 +71,40 @@ pub fn fold_unary(op: ast.UnaryOp, arg: ast.Expression) -> Option(JsVal) {
       literal_truthy(arg) |> option.map(fn(t) { mk_bool(!t) })
     ast.Void, _ -> literal_truthy(arg) |> option.map(fn(_) { mk_undefined() })
     _, _ -> None
+  }
+}
+
+/// programs write out sums of whole numbers, like 60 * 60 * 1000 or 2 ** 32 - 1
+pub fn fold_binary(op: ast.BinaryOp, a: JsVal, b: JsVal) -> Option(JsVal) {
+  case classify(a), classify(b) {
+    KNum(JInt(a)), KNum(JInt(b)) -> {
+      use n <- option.then(sum(op, a, b))
+      case int.absolute_value(n) <= limits.max_safe_integer {
+        True -> Some(mk_int(n))
+        False -> None
+      }
+    }
+    _, _ -> None
+  }
+}
+
+fn sum(op: ast.BinaryOp, a: Int, b: Int) -> Option(Int) {
+  case op {
+    ast.Add -> Some(a + b)
+    ast.Subtract -> Some(a - b)
+    // that would be -0
+    ast.Multiply if a == 0 && b < 0 || a < 0 && b == 0 -> None
+    ast.Multiply -> Some(a * b)
+    ast.Exponentiation if b >= 0 && b <= 53 -> Some(power(a, b, 1))
+    _ -> None
+  }
+}
+
+// stops once it is too big, since the playground's integers end at 256 bits
+fn power(base: Int, exponent: Int, acc: Int) -> Int {
+  case exponent {
+    _ if exponent == 0 || acc > limits.max_safe_integer -> acc
+    _ -> power(base, exponent - 1, acc * base)
   }
 }
 
