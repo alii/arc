@@ -150,7 +150,7 @@ skip(_, 0, Off) -> Off;
 skip(<<_, R/binary>>, N, Off) -> skip(R, N - 1, Off + 1).
 
 %% the text from a byte offset, both ends on a boundary
-byte_slice(B, Off, Size) when is_binary(B) -> binary:part(B, Off, Size);
+byte_slice(B, Off, Size) when is_binary(B) -> ?PIECE(B, Off, Size);
 byte_slice({?STR_TAG, B, _, _}, Off, Size) -> from_text(binary:part(B, Off, Size)).
 
 %% codepoint index of byte offset Off, Off on a boundary
@@ -287,7 +287,7 @@ order(_, _) -> 0.
 
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;
-substring(B, Start, N) when is_binary(B) -> binary:part(B, Start, N);
+substring(B, Start, N) when is_binary(B) -> ?PIECE(B, Start, N);
 substring({?STR_TAG, B, _, Index} = S, Start, N) ->
     From = byte_offset(S, Start),
     Size = byte_offset(S, Start + N) - From,
