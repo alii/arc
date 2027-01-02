@@ -16,12 +16,12 @@ import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type IteratorRecord, type JsElements,
-  type JsVal, type ObjKind, type Property, ArrayObj, AsyncFromSyncIterator,
-  DataProperty, Ends, HandsOn, IteratorRecord, KHandle, KNull, KStr, KUndef,
-  MapIterEntries, MapIterKeys, MapIterValues, MapIterator, MapObj, SObject,
-  SetIterEntries, SetIterValues, SetIterator, SetObj, StringIterator, Yields,
-  classify, map_key_to_js, mk_int, mk_object, mk_string, mk_undefined,
-  plain_object,
+  type JsVal, type ObjKind, type Property, type Walk, ArrayObj,
+  AsyncFromSyncIterator, DataProperty, Ends, HandsOn, IteratorRecord, KHandle,
+  KNull, KStr, KUndef, MapIterEntries, MapIterKeys, MapIterValues, MapIterator,
+  MapObj, SObject, SetIterEntries, SetIterValues, SetIterator, SetObj,
+  StringIterator, Yields, classify, map_key_to_js, mk_int, mk_object, mk_string,
+  mk_undefined, plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val.{is_callable} as rt_val
@@ -286,39 +286,11 @@ pub type Stepper =
 
 /// iterator_step_value for who takes many steps. What stays the same between them is
 /// looked up once
-pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper {
-  let IteratorRecord(iterator:, next_method:) = rec
-  case rt_call.try_prepare_closure_call(st, next_method, iterator) {
-    Some(next) -> fn(st) {
-      let #(result, st) = next(st, [])
-      case iteration.plain_result(st, result) {
-        iteration.PlainValue(v) -> #(Some(v), st)
-        iteration.PlainDone -> #(None, st)
-        iteration.ResultMiss -> value_in(st, result)
-      }
-    }
-    None ->
-      case
-        iteration.iter_step(st, as_stack_record(rec)),
-        intrinsic_next(st, rec)
-      {
-        iteration.ResumeGenerator(generator), _ -> generator_step_value(
-          _,
-          generator,
-        )
-        iteration.StepHelper(helper_h), _ -> helper_step(_, helper_h)
-        _, Some(#(types.WrapForValidIteratorNext, iter_h)) ->
-          case rt_store.cell_get(st, iter_h) {
-            SObject(kind: types.WrapForValidIteratorObj(record:), ..) ->
-              stepper(st, record)
-            _ -> iterator_step_value(_, rec)
-          }
-        _, _ -> iterator_step_value(_, rec)
-      }
-  }
-}
+@external(erlang, "arc_rt_iterate_ffi", "stepper")
+pub fn stepper(st: Agent, rec: IteratorRecord) -> Stepper
 
-/// what is in a result of somebody's own. Called by name from arc_rt_lang_ffi
+/// what is in a result of somebody's own. Called by name from arc_rt_lang_ffi and
+/// arc_rt_iterate_ffi
 pub fn value_in(st: Agent, result: JsVal) -> #(Option(JsVal), Agent) {
   let #(#(done, v), st) = read_step(st, result)
   case done {
@@ -430,32 +402,10 @@ fn array_source_length(st: Agent, target: Handle) -> #(Int, Agent) {
   }
 }
 
-/// the same when that runs no code of anyone's
-pub fn unseen_step(
-  st: Agent,
-  rec: IteratorRecord,
-) -> Option(#(Option(JsVal), Agent)) {
-  case iteration.iter_step(st, as_stack_record(rec)) {
-    iteration.Advanced(done: False, value:, st:) -> Some(#(Some(value), st))
-    iteration.Advanced(done: True, value: _, st:) -> Some(#(None, st))
-    iteration.PairAdvanced(key:, value:, st:) -> {
-      let #(pair, st) = rt_obj.new_array(st, [key, value])
-      Some(#(Some(pair), st))
-    }
-    iteration.ResumeGenerator(..)
-    | iteration.StepHelper(..)
-    | iteration.IterMiss -> None
-  }
-}
-
 // how lang keeps a record nobody else sees
 fn as_stack_record(rec: IteratorRecord) -> JsVal {
   unsafe.coerce(rec)
 }
-
-/// Going through an iterable for a builtin that calls back in between, as for-of
-/// does: there is no iterator for as long as nobody could tell
-pub type Walk
 
 // by name, since lang is built on the builtins
 @external(erlang, "arc@rt@lang", "for_of_start")
@@ -480,10 +430,33 @@ fn is_started(walk: Walk) -> Bool
 fn walk_on(st: Agent, walk: Walk) -> #(#(Bool, JsVal, Walk), Agent)
 
 @external(erlang, "arc@rt@lang", "iter_close")
-fn leave(st: Agent, walk: Walk, abrupt abrupt: Bool) -> Agent
+pub fn leave(st: Agent, walk: Walk, abrupt abrupt: Bool) -> Agent
 
 pub fn walk_from(rec: IteratorRecord) -> Walk {
   unsafe.coerce(rec)
+}
+
+/// the next value and the walk from there on
+pub fn walk_step(st: Agent, walk: Walk) -> #(Option(#(JsVal, Walk)), Agent) {
+  let #(#(done, v, walk), st) = walk_on(st, walk)
+  case done {
+    True -> #(None, st)
+    False -> #(Some(#(v, walk)), st)
+  }
+}
+
+/// all that is left of it
+pub fn walk_to_list(st: Agent, walk: Walk) -> #(List(JsVal), Agent) {
+  case record_of(walk) {
+    Some(rec) -> iterator_to_list(st, rec)
+    None -> {
+      let #(#(newest_first, _count), st) =
+        walk_through(st, walk, adds: 1, step: fn(st, held, v, _) {
+          #([v, ..held], st)
+        })
+      #(list.reverse(newest_first), st)
+    }
+  }
 }
 
 /// the iterator that it goes through, if there is one
@@ -585,13 +558,13 @@ pub fn iterator_to_list(
     Some(iter_h) -> array_values_to_list(st, rec, iter_h, [])
     None ->
       case intrinsic_next(st, rec) {
-        Some(#(next, iter_h)) -> {
+        Some(#(next, iter_h)) if next != types.WrapForValidIteratorNext -> {
           let rest = iteration.values(st, rec.iterator)
           use <- iteration.when_observable(rest, fn(st, rest) { #(rest, st) })
           use <- option.lazy_unwrap(rest_of_helper(st, next, iter_h))
           native_to_list(st, rec, next, iter_h, [], 0, rt_gc.watch(st))
         }
-        None -> {
+        _ -> {
           let #(all, st) = rest_of(st, gathering(st, rec))
           #(list.reverse(all.values), st)
         }
@@ -847,7 +820,8 @@ fn match_all_step(
 @external(erlang, "arc_rt_helper_steps_ffi", "step")
 pub fn helper_step(st: Agent, helper_h: Handle) -> #(Option(JsVal), Agent)
 
-@external(erlang, "arc@rt@builtins@iterator", "helper_rest")
+/// all that a helper has yet to give, or None when it's executing or has ended
+@external(erlang, "arc_rt_helper_steps_ffi", "rest")
 fn helper_rest(st: Agent, helper_h: Handle) -> Option(#(List(JsVal), Agent))
 
 fn array_iterator_step(

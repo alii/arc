@@ -9,8 +9,6 @@ import arc/rt/builtins/iter_protocol.{
 }
 import arc/rt/builtins/realm_ops
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
-import arc/rt/elements
-import arc/rt/gc as rt_gc
 import arc/rt/integrity
 import arc/rt/limits
 import arc/rt/obj as rt_obj
@@ -21,17 +19,17 @@ import arc/rt/types.{
   type Agent, type ArrayIterKind, type BuiltinPair, type ConcatItem,
   type GeneratorState, type Handle, type HelperBody, type IteratorHelperKind,
   type IteratorNative, type IteratorRecord, type JsVal, type NativeToken,
-  type Undersized, type ZipMember, type ZipMode, AllowPartial, ArrayIterator,
-  AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn, AsyncFromSyncThrow,
-  AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper, ConcatItem, GenCompleted,
-  GenExecuting, GenSuspendedStart, GenSuspendedYield, HelperChunks, HelperDrop,
-  HelperFilter, HelperFlatMap, HelperMap, HelperTake, HelperWindows,
-  IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt, JNan, JNegInf,
-  JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator, NoElements, OnlyFull,
-  Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis, SObject, SetIterator,
-  StringIterator, WrapForValidIteratorObj, ZipExhausted, ZipHelper, ZipLongest,
-  ZipOpen, ZipShortest, ZipStrict, classify, mk_bool, mk_int, mk_object,
-  mk_string, mk_undefined,
+  type Undersized, type Walk, type ZipMember, type ZipMode, AllowPartial,
+  ArrayIterator, AsyncFromSyncClose, AsyncFromSyncNext, AsyncFromSyncReturn,
+  AsyncFromSyncThrow, AsyncFromSyncUnwrap, ClassicHelper, ConcatHelper,
+  ConcatItem, GenCompleted, GenExecuting, GenSuspendedStart, GenSuspendedYield,
+  HelperChunks, HelperDrop, HelperFilter, HelperFlatMap, HelperMap, HelperTake,
+  HelperWindows, IteratorConstructor, IteratorHelperObj, IteratorN, JFloat, JInt,
+  JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef, MapIterator,
+  NoElements, OnlyFull, Ordinary, PromiseFinallyValueThunk, PromiseN, ReturnThis,
+  SObject, SetIterator, StringIterator, WrapForValidIteratorObj, ZipExhausted,
+  ZipHelper, ZipLongest, ZipOpen, ZipShortest, ZipStrict, classify, mk_bool,
+  mk_int, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -668,7 +666,7 @@ fn helper_resumed_whole(
   use st <- resume(st, helper_h, gen_state)
   case body {
     ClassicHelper(kind:, underlying:, counter:) ->
-      gathering_helper_next(st, helper_h, kind, underlying, counter)
+      classic_helper_next(st, helper_h, kind, underlying, counter)
     ZipHelper(members:, mode:, keys:) ->
       zip_next(st, helper_h, members, mode, keys)
     ConcatHelper(remaining:, inner:) ->
@@ -765,7 +763,7 @@ fn map_gen_state(
   })
 }
 
-fn gathering_helper_next(
+fn classic_helper_next(
   st: Agent,
   helper_h: Handle,
   kind: IteratorHelperKind,
@@ -775,14 +773,15 @@ fn gathering_helper_next(
   case kind {
     HelperFlatMap(func:, inner:) ->
       step_flat_map(st, helper_h, underlying, func, inner, counter)
-    HelperChunks(size:) -> step_chunks(st, helper_h, underlying, size, [], 0)
     HelperWindows(size:, undersized:, buffer:) -> {
       let filled = list.length(buffer)
       step_windows(st, helper_h, underlying, size, undersized, buffer, filled)
     }
-    HelperDrop(remaining:) -> step_drop(st, helper_h, underlying, remaining)
-    HelperMap(..) | HelperFilter(..) | HelperTake(..) ->
-      panic as "a step that helper_step takes itself"
+    HelperMap(..)
+    | HelperFilter(..)
+    | HelperTake(..)
+    | HelperDrop(..)
+    | HelperChunks(..) -> panic as "a step that helper_step takes itself"
   }
 }
 
@@ -806,8 +805,8 @@ fn classic_helper_return(
   underlying: IteratorRecord,
 ) -> #(Option(JsVal), Agent) {
   let #(inner_res, st) = case kind {
-    HelperFlatMap(inner: Some(inner), func: _) ->
-      close_normal_catch(st, inner.iterator)
+    HelperFlatMap(inner: Some(walk), func: _) ->
+      closed_normally(st, iter_protocol.leave(_, walk, abrupt: False))
     HelperFlatMap(inner: None, func: _)
     | HelperMap(func: _)
     | HelperFilter(func: _)
@@ -835,211 +834,53 @@ pub fn close_taken(
   finish_after_close(st, helper_h, close_res)
 }
 
-fn step_drop(
+/// a list of all that the iterable gives which the function of flatMap returned. Called by
+/// name from arc_rt_iterate_ffi
+pub fn flattened(st: Agent, mapped: JsVal) -> #(List(JsVal), Agent) {
+  let #(rec, st) = flat_map_iterator(st, mapped)
+  iter_protocol.iterator_to_list(st, rec)
+}
+
+fn flat_map_iterator(st: Agent, mapped: JsVal) -> #(IteratorRecord, Agent) {
+  iter_protocol.get_iterator_flattenable(
+    st,
+    mapped,
+    RejectPrimitives,
+    "flatMap callback result",
+  )
+}
+
+/// what is left of an iterable that flatMap is in the middle of. This and the next are
+/// called by name from arc_rt_helper_steps_ffi
+pub fn flat_map_inner_rest(
   st: Agent,
   helper_h: Handle,
   underlying: IteratorRecord,
-  remaining: Int,
-) -> #(Option(JsVal), Agent) {
-  let #(done, st) =
-    pass_over(st, helper_h, underlying, remaining, rt_gc.watch(st))
-  let #(step, st) = case done {
-    True -> #(None, st)
-    False -> {
-      let next = iter_protocol.iterator_step_value(_, underlying)
-      pull(st, helper_h, underlying, next)
-    }
-  }
-  case step {
-    None -> finish(st, helper_h)
-    Some(v) -> #(
-      Some(v),
-      write_waiting(st, helper_h, HelperDrop(0), underlying, 0),
-    )
-  }
-}
-
-// whether the iterator ended before giving so many. Nothing reads the values
-fn pass_over(
-  st: Agent,
-  helper_h: Handle,
-  rec: IteratorRecord,
-  remaining: Int,
-  watch: rt_gc.Watch,
-) -> #(Bool, Agent) {
-  case remaining > 0 {
-    False -> #(False, st)
-    True -> {
-      let #(done, st) = case iter_protocol.unseen_step(st, rec) {
-        Some(#(value, st)) -> #(option.is_none(value), st)
-        None ->
-          or_broken(st, helper_h, iter_protocol.iterator_step_done(_, rec))
-      }
-      case done {
-        True -> #(True, st)
-        False -> {
-          let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-          pass_over(st, helper_h, rec, remaining - 1, watch)
-        }
-      }
-    }
-  }
-}
-
-// what the underlying iterator gives the executing helper next, by `next` where that
-// could be seen
-@external(erlang, "arc_rt_helper_steps_ffi", "pull_for")
-fn pull(
-  st: Agent,
-  helper_h: Handle,
-  rec: IteratorRecord,
-  next: iter_protocol.Stepper,
-) -> #(Option(JsVal), Agent)
-
-// when next() throws, the iterator is already broken and isn't closed
-fn or_broken(
-  st: Agent,
-  helper_h: Handle,
-  next: fn(Agent) -> #(a, Agent),
-) -> #(a, Agent) {
-  let #(step, st) = rt_call.try_run(st, next)
-  case step {
-    NormalCompletion(v) -> #(v, st)
-    ThrowCompletion(thrown) -> rt_store.throw(mark_done(st, helper_h), thrown)
-  }
-}
-
-// what the next step starts from
-fn write_waiting(
-  st: Agent,
-  helper_h: Handle,
-  kind: IteratorHelperKind,
-  underlying: IteratorRecord,
-  counter: Int,
-) -> Agent {
-  let body = ClassicHelper(kind:, underlying:, counter:)
-  let kind = IteratorHelperObj(gen_state: GenSuspendedYield, body:)
-  iter_protocol.set_iter_kind(st, helper_h, kind)
-}
-
-type Stage {
-  Maps(call: elements.Callback)
-  Filters(call: elements.Callback)
-  Takes(remaining: Int)
-  Drops(first: Int)
-}
-
-/// All that a helper has yet to give, when that is map, filter, take or drop. It's
-/// executing all along then, as nobody gets to see it in between. Called by name from
-/// iter_protocol
-pub fn helper_rest(
-  st: Agent,
-  helper_h: Handle,
-) -> Option(#(List(JsVal), Agent)) {
-  case rt_store.cell_get(st, helper_h) {
-    SObject(
-      kind: IteratorHelperObj(
-        gen_state:,
-        body: ClassicHelper(kind:, underlying:, counter:),
-      ),
-      ..,
-    )
-      if gen_state == GenSuspendedStart || gen_state == GenSuspendedYield
-    -> {
-      use stage <- option.map(stage_of(st, kind))
-      let st = set_gen_state(st, helper_h, GenExecuting)
-      let next = iter_protocol.stepper(st, underlying)
-      let watch = rt_gc.watch(st)
-      let #(done, st) = case stage {
-        Drops(first:) -> pass_over(st, helper_h, underlying, first, watch)
-        Maps(..) | Filters(..) | Takes(..) -> #(False, st)
-      }
-      case done {
-        True -> {
-          let #(_, st) = finish(st, helper_h)
-          #([], st)
-        }
-        False ->
-          drain(st, helper_h, stage, underlying, next, counter, [], 0, watch)
-      }
-    }
-    _ -> None
-  }
-}
-
-fn stage_of(st: Agent, kind: IteratorHelperKind) -> Option(Stage) {
-  let prepared = rt_call.prepare_call(st, _, mk_undefined())
-  case kind {
-    HelperMap(func:) -> Some(Maps(prepared(func)))
-    HelperFilter(func:) -> Some(Filters(prepared(func)))
-    HelperTake(remaining:) -> Some(Takes(remaining))
-    HelperDrop(remaining:) -> Some(Drops(remaining))
-    HelperFlatMap(..) | HelperChunks(..) | HelperWindows(..) -> None
-  }
-}
-
-fn drain(
-  st: Agent,
-  helper_h: Handle,
-  stage: Stage,
-  rec: IteratorRecord,
-  next: iter_protocol.Stepper,
-  count: Int,
-  acc: List(JsVal),
-  kept: Int,
-  watch: rt_gc.Watch,
+  inner: Walk,
 ) -> #(List(JsVal), Agent) {
-  let #(step, st) = case stage {
-    Takes(remaining) if remaining <= 0 -> close_taken(st, helper_h, rec)
-    _ -> {
-      let #(step, st) = pull(st, helper_h, rec, next)
-      case step {
-        Some(_) -> #(step, st)
-        None -> finish(st, helper_h)
-      }
-    }
-  }
-  case step {
-    None -> #(list.reverse(acc), st)
-    Some(v) -> {
-      let #(stage, result, st) = case stage {
-        Maps(call) -> {
-          let #(mapped, st) = call_stage(st, helper_h, rec, call, v, count)
-          #(stage, Some(mapped), st)
-        }
-        Filters(call) -> {
-          let #(chosen, st) = call_stage(st, helper_h, rec, call, v, count)
-          case rt_val.to_boolean(chosen) {
-            True -> #(stage, Some(v), st)
-            False -> #(stage, None, st)
-          }
-        }
-        Takes(remaining) -> #(Takes(remaining - 1), Some(v), st)
-        Drops(..) -> #(stage, Some(v), st)
-      }
-      let #(acc, kept) = case result {
-        Some(result) -> #([result, ..acc], kept + 1)
-        None -> #(acc, kept)
-      }
-      let #(watch, st) = rt_gc.between_calls(st, watch, held: acc, count: kept)
-      drain(st, helper_h, stage, rec, next, count + 1, acc, kept, watch)
-    }
+  case rt_call.try_run(st, iter_protocol.walk_to_list(_, inner)) {
+    #(NormalCompletion(rest), st) -> #(rest, st)
+    #(ThrowCompletion(thrown), st) ->
+      close_throw_done(st, helper_h, underlying, thrown)
   }
 }
 
-fn call_stage(
+/// the step of a flatMap whose function just returned `mapped`
+pub fn flat_map_opens(
   st: Agent,
   helper_h: Handle,
-  rec: IteratorRecord,
-  call: elements.Callback,
-  v: JsVal,
-  count: Int,
-) -> #(JsVal, Agent) {
-  case rt_call.try_run(st, call(_, [v, mk_int(count)])) {
-    #(NormalCompletion(result), st) -> #(result, st)
-    #(ThrowCompletion(thrown), st) ->
-      close_throw_done(st, helper_h, rec, thrown)
-  }
+  mapped: JsVal,
+) -> #(Option(JsVal), Agent) {
+  use st <- resume(st, helper_h, GenSuspendedYield)
+  let assert SObject(
+    kind: IteratorHelperObj(
+      body: ClassicHelper(kind: HelperFlatMap(func:, ..), underlying:, counter:),
+      ..,
+    ),
+    ..,
+  ) = rt_store.cell_get(st, helper_h)
+    as "flat_map_opens: handle is not a flatMap helper"
+  step_flat_map_into(st, helper_h, underlying, func, mapped, counter)
 }
 
 fn step_flat_map(
@@ -1047,19 +888,19 @@ fn step_flat_map(
   helper_h: Handle,
   underlying: IteratorRecord,
   func: JsVal,
-  inner: Option(IteratorRecord),
+  inner: Option(Walk),
   count: Int,
 ) -> #(Option(JsVal), Agent) {
   case inner {
-    Some(inner_rec) -> {
-      let #(step, st) =
-        rt_call.try_run(st, fn(st) {
-          iter_protocol.iterator_step_value(st, inner_rec)
-        })
+    Some(walk) -> {
+      let #(step, st) = rt_call.try_run(st, iter_protocol.walk_step(_, walk))
       case step {
         ThrowCompletion(thrown) ->
           close_throw_done(st, helper_h, underlying, thrown)
-        NormalCompletion(Some(v)) -> #(Some(v), st)
+        NormalCompletion(Some(#(v, walk))) -> {
+          let kind = HelperFlatMap(func:, inner: Some(walk))
+          #(Some(v), write_kind(st, helper_h, kind))
+        }
         NormalCompletion(None) -> {
           let st = write_kind(st, helper_h, HelperFlatMap(func:, inner: None))
           step_flat_map(st, helper_h, underlying, func, None, count)
@@ -1076,42 +917,53 @@ fn step_flat_map(
           case rt_call.try_call(st, func, mk_undefined(), [v, idx]) {
             #(rt_call.ThrowCompletion(thrown), st) ->
               close_throw_done(st, helper_h, underlying, thrown)
-            #(rt_call.NormalCompletion(mapped), st) -> {
-              let #(open, st) =
-                rt_call.try_run(st, fn(st) {
-                  iter_protocol.get_iterator_flattenable(
-                    st,
-                    mapped,
-                    RejectPrimitives,
-                    "flatMap callback result",
-                  )
-                })
-              case open {
-                ThrowCompletion(thrown) ->
-                  close_throw_done(st, helper_h, underlying, thrown)
-                NormalCompletion(new_inner) -> {
-                  let st =
-                    write_kind(
-                      st,
-                      helper_h,
-                      HelperFlatMap(func:, inner: Some(new_inner)),
-                    )
-                  step_flat_map(
-                    st,
-                    helper_h,
-                    underlying,
-                    func,
-                    Some(new_inner),
-                    count + 1,
-                  )
-                }
-              }
-            }
+            #(rt_call.NormalCompletion(mapped), st) ->
+              step_flat_map_into(
+                st,
+                helper_h,
+                underlying,
+                func,
+                mapped,
+                count + 1,
+              )
           }
         }
       }
     }
   }
+}
+
+fn step_flat_map_into(
+  st: Agent,
+  helper_h: Handle,
+  underlying: IteratorRecord,
+  func: JsVal,
+  mapped: JsVal,
+  count: Int,
+) -> #(Option(JsVal), Agent) {
+  case rt_call.try_run(st, flat_map_iterator(_, mapped)) {
+    #(ThrowCompletion(thrown), st) ->
+      close_throw_done(st, helper_h, underlying, thrown)
+    #(NormalCompletion(rec), st) -> {
+      let inner = Some(iter_protocol.walk_from(rec))
+      let st = write_kind(st, helper_h, HelperFlatMap(func:, inner:))
+      step_flat_map(st, helper_h, underlying, func, inner, count)
+    }
+  }
+}
+
+/// a chunk that has `filled` of its values, the newest first. Called by name from
+/// arc_rt_helper_steps_ffi
+pub fn chunk_goes_on(
+  st: Agent,
+  helper_h: Handle,
+  underlying: IteratorRecord,
+  size: Int,
+  buffer: List(JsVal),
+  filled: Int,
+) -> #(Option(JsVal), Agent) {
+  use st <- resume(st, helper_h, GenSuspendedYield)
+  step_chunks(st, helper_h, underlying, size, buffer, filled)
 }
 
 // a trailing partial chunk is the last yield, so complete early
@@ -1215,82 +1067,50 @@ fn to_array(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 
 fn for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use rec, func, st <- consumer_with_callback(st, this, args, "forEach")
-  let call = rt_call.prepare_call(st, func, mk_undefined())
-  let next = iter_protocol.stepper(st, rec)
-  for_each_loop(st, rec, next, call, 0, rt_gc.watch(st))
+  over(st, Each, rec, func, mk_undefined(), 0)
 }
 
-fn for_each_loop(
+/// Calls func with each value that the iterator still gives and how many came before it. A
+/// throw from it closes the iterator. Ends in what `way` makes of acc
+@external(erlang, "arc_rt_iterate_ffi", "over")
+fn over(
   st: Agent,
+  way: Way,
   rec: IteratorRecord,
-  next: iter_protocol.Stepper,
-  call: elements.Callback,
+  func: JsVal,
+  acc: JsVal,
   counter: Int,
-  watch: rt_gc.Watch,
-) -> #(JsVal, Agent) {
-  case next(st) {
-    #(None, st) -> #(mk_undefined(), st)
-    #(Some(v), st) -> {
-      let #(_result, st) = call_or_close(st, rec, call, [v, mk_int(counter)])
-      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-      for_each_loop(st, rec, next, call, counter + 1, watch)
-    }
-  }
+) -> #(JsVal, Agent)
+
+type Way {
+  // leaves acc as it is
+  Each
+  // acc goes in front of the value, and the result is the next acc
+  Reduce
 }
 
-// a throw from the callback closes the iterator
-fn call_or_close(
+/// the same until the truth of a result is stop_on. Ends in the value it was for
+@external(erlang, "arc_rt_iterate_ffi", "until")
+fn until(
   st: Agent,
   rec: IteratorRecord,
-  call: elements.Callback,
-  args: List(JsVal),
-) -> #(JsVal, Agent) {
-  case rt_call.try_run(st, call(_, args)) {
-    #(NormalCompletion(result), st) -> #(result, st)
-    #(ThrowCompletion(thrown), st) ->
-      iter_protocol.close_throw(st, rec.iterator, thrown)
-  }
-}
+  func: JsVal,
+  stop_on: Bool,
+) -> #(Option(JsVal), Agent)
 
 fn reduce(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use rec, func, st <- consumer_with_callback(st, this, args, "reduce")
-  let call = rt_call.prepare_call(st, func, mk_undefined())
-  let next = iter_protocol.stepper(st, rec)
-  let watch = rt_gc.watch(st)
   case args {
-    [_, initial, ..] -> reduce_loop(st, rec, next, call, initial, 0, watch)
+    [_, initial, ..] -> over(st, Reduce, rec, func, initial, 0)
     _ ->
-      case next(st) {
+      case iter_protocol.iterator_step_value(st, rec) {
         #(None, st) ->
           rt_val.throw_type_error(
             st,
             "Reduce of empty iterator with no initial value",
           )
-        #(Some(seed), st) -> reduce_loop(st, rec, next, call, seed, 1, watch)
+        #(Some(seed), st) -> over(st, Reduce, rec, func, seed, 1)
       }
-  }
-}
-
-fn reduce_loop(
-  st: Agent,
-  rec: IteratorRecord,
-  next: iter_protocol.Stepper,
-  call: elements.Callback,
-  acc: JsVal,
-  counter: Int,
-  watch: rt_gc.Watch,
-) -> #(JsVal, Agent) {
-  case next(st) {
-    #(None, st) -> #(acc, st)
-    #(Some(v), st) -> {
-      let args = [acc, v, mk_int(counter)]
-      let #(acc, st) = call_or_close(st, rec, call, args)
-      let counter = counter + 1
-      // each result may be new
-      let #(watch, st) =
-        rt_gc.between_calls(st, watch, held: [acc], count: counter)
-      reduce_loop(st, rec, next, call, acc, counter, watch)
-    }
   }
 }
 
@@ -1306,10 +1126,7 @@ fn every_some(
     Every -> False
     AtLeastOne -> True
   }
-  let call = rt_call.prepare_call(st, func, mk_undefined())
-  let next = iter_protocol.stepper(st, rec)
-  let #(stopped_at, st) =
-    step_until(st, rec, next, call, 0, rt_gc.watch(st), stop_on:)
+  let #(stopped_at, st) = step_until(st, rec, func, stop_on:)
   let result = case quantifier {
     Every -> option.is_none(stopped_at)
     AtLeastOne -> option.is_some(stopped_at)
@@ -1321,36 +1138,21 @@ fn every_some(
 fn step_until(
   st: Agent,
   rec: IteratorRecord,
-  next: iter_protocol.Stepper,
-  call: elements.Callback,
-  counter: Int,
-  watch: rt_gc.Watch,
+  func: JsVal,
   stop_on stop_on: Bool,
 ) -> #(Option(JsVal), Agent) {
-  case next(st) {
-    #(None, st) -> #(None, st)
-    #(Some(v), st) -> {
-      let #(result, st) = call_or_close(st, rec, call, [v, mk_int(counter)])
-      case rt_val.to_boolean(result) == stop_on {
-        True -> #(
-          Some(v),
-          iter_protocol.iterator_close_normal(st, rec.iterator),
-        )
-        False -> {
-          let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-          step_until(st, rec, next, call, counter + 1, watch, stop_on:)
-        }
-      }
-    }
+  case until(st, rec, func, stop_on) {
+    #(None, _) as ended -> ended
+    #(stopped_at, st) -> #(
+      stopped_at,
+      iter_protocol.iterator_close_normal(st, rec.iterator),
+    )
   }
 }
 
 fn find(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use rec, func, st <- consumer_with_callback(st, this, args, "find")
-  let call = rt_call.prepare_call(st, func, mk_undefined())
-  let next = iter_protocol.stepper(st, rec)
-  let #(matched, st) =
-    step_until(st, rec, next, call, 0, rt_gc.watch(st), stop_on: True)
+  let #(matched, st) = step_until(st, rec, func, stop_on: True)
   #(option.unwrap(matched, mk_undefined()), st)
 }
 
@@ -1643,10 +1445,14 @@ pub fn close_throw_done(
 }
 
 fn close_normal_catch(st: Agent, iter: JsVal) -> #(Result(Nil, JsVal), Agent) {
-  let #(out, st) =
-    rt_call.try_run(st, fn(st) {
-      #(Nil, iter_protocol.iterator_close_normal(st, iter))
-    })
+  closed_normally(st, iter_protocol.iterator_close_normal(_, iter))
+}
+
+fn closed_normally(
+  st: Agent,
+  close: fn(Agent) -> Agent,
+) -> #(Result(Nil, JsVal), Agent) {
+  let #(out, st) = rt_call.try_run(st, fn(st) { #(Nil, close(st)) })
   case out {
     NormalCompletion(Nil) -> #(Ok(Nil), st)
     ThrowCompletion(e) -> #(Error(e), st)
@@ -2022,7 +1828,23 @@ fn zip_next(
   }
 }
 
-fn zip_round(
+/// the step of a zip whose members in prev, the last first, have given results. This and
+/// the next are called by name from arc_rt_helper_steps_ffi
+pub fn zip_goes_on(
+  st: Agent,
+  helper_h: Handle,
+  mode: ZipMode,
+  keys: Option(List(PropertyKey)),
+  prev: List(ZipMember),
+  rest: List(ZipMember),
+  results: List(JsVal),
+) -> #(Option(JsVal), Agent) {
+  use st <- resume(st, helper_h, GenSuspendedYield)
+  zip_round(st, helper_h, mode, keys, prev, rest, results)
+}
+
+/// the same when it is executing already
+pub fn zip_round(
   st: Agent,
   helper_h: Handle,
   mode: ZipMode,
@@ -2138,16 +1960,21 @@ fn zip_emit(
   results: List(JsVal),
 ) -> #(Option(JsVal), Agent) {
   let st = zip_write_members(st, helper_h, members)
-  case keys {
-    None -> {
-      let #(arr, st) = realm_ops.alloc_array(st, results)
-      #(Some(mk_object(arr)), st)
-    }
-    Some(ks) -> {
-      let #(obj, st) = alloc_zip_keyed_result(st, ks, results)
-      #(Some(mk_object(obj)), st)
-    }
+  let #(result, st) = zip_result(st, keys, results)
+  #(Some(result), st)
+}
+
+/// what a round of zip gives, by name from arc_rt_helper_steps_ffi too
+pub fn zip_result(
+  st: Agent,
+  keys: Option(List(PropertyKey)),
+  results: List(JsVal),
+) -> #(JsVal, Agent) {
+  let #(h, st) = case keys {
+    None -> realm_ops.alloc_array(st, results)
+    Some(ks) -> alloc_zip_keyed_result(st, ks, results)
   }
+  #(mk_object(h), st)
 }
 
 fn alloc_zip_keyed_result(
@@ -2343,29 +2170,25 @@ fn concat_open_next(
   case remaining {
     [] -> #(None, concat_mark_done(st, helper_h))
     [ConcatItem(open_method: method, iterable:), ..rest] ->
-      case rt_call.try_call(st, method, iterable, []) {
-        #(rt_call.ThrowCompletion(thrown), st) ->
+      case rt_call.try_run(st, concat_opens(_, method, iterable)) {
+        #(ThrowCompletion(thrown), st) ->
           rt_store.throw(concat_mark_done(st, helper_h), thrown)
-        #(rt_call.NormalCompletion(iter), st) -> {
-          let #(open, st) =
-            rt_call.try_run(st, fn(st) {
-              iter_protocol.get_iterator_direct(
-                st,
-                iter,
-                "Result of the Symbol.iterator method is not an object",
-              )
-            })
-          case open {
-            ThrowCompletion(thrown) ->
-              rt_store.throw(concat_mark_done(st, helper_h), thrown)
-            NormalCompletion(inner) -> {
-              let st = concat_write(st, helper_h, rest, Some(inner))
-              concat_next(st, helper_h, rest, Some(inner))
-            }
-          }
+        #(NormalCompletion(inner), st) -> {
+          let st = concat_write(st, helper_h, rest, Some(inner))
+          concat_next(st, helper_h, rest, Some(inner))
         }
       }
   }
+}
+
+/// the iterator of the next iterable, by name from arc_rt_helper_steps_ffi too
+pub fn concat_opens(
+  st: Agent,
+  method: JsVal,
+  iterable: JsVal,
+) -> #(IteratorRecord, Agent) {
+  let #(iter, st) = rt_call.call(st, method, iterable, [])
+  iter_protocol.iterator_returned(st, iter)
 }
 
 fn concat_return(

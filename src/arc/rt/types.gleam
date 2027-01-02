@@ -1603,6 +1603,10 @@ pub type IteratorRecord {
   IteratorRecord(iterator: JsVal, next_method: JsVal)
 }
 
+/// Going through an iterable for a builtin that calls back in between, as for-of
+/// does: there is no iterator for as long as nobody could tell
+pub type Walk
+
 // how what matchAll gives finds the next match
 pub type MatchAllStep {
   // from this byte offset, with a regexp that nobody can get at. Ahead are the next
@@ -1618,7 +1622,7 @@ pub type IteratorHelperKind {
   HelperFilter(func: JsVal)
   HelperTake(remaining: Int)
   HelperDrop(remaining: Int)
-  HelperFlatMap(func: JsVal, inner: Option(IteratorRecord))
+  HelperFlatMap(func: JsVal, inner: Option(Walk))
   HelperChunks(size: Int)
   HelperWindows(size: Int, undersized: Undersized, buffer: List(JsVal))
 }
