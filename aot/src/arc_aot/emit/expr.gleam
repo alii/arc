@@ -1819,9 +1819,9 @@ fn emit_call_with_direct_callee(
       }
     }
   }
-  anf.let_if(is_direct, direct_call, {
-    use args_l <- anf.then(cons_args)
-    anf.host("call", [f, this, args_l])
+  anf.let_if(is_direct, direct_call, case args {
+    Consed(args_l) -> emit_call(f, this, args_l)
+    Positional(pos) -> emit_call_pos(f, this, pos)
   })
 }
 

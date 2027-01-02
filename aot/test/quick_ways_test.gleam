@@ -31,6 +31,10 @@ pub fn closing_test() {
   same_as_node("closing")
 }
 
+pub fn endless_test() {
+  same_as_node("endless")
+}
+
 pub fn generators_test() {
   same_as_node("generators")
 }

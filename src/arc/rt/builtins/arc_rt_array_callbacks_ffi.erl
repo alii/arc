@@ -23,7 +23,7 @@ call(St, Which, Obj, [Fn | More])
     end,
     case ?CELL_AT(St, Fn) of
         {?SOBJECT_TAG, Kind, _, _, _, _} when Len =< ?MOST_ROUNDS ->
-            over(Which, St, Obj, Len, Proto, Fn, Kind, More);
+            ?COUNTED(St, St1, over(Which, St1, Obj, Len, Proto, Fn, Kind, More));
         _ -> miss
     end;
 call(St, Which, Obj, [])

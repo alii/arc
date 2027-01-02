@@ -18,7 +18,7 @@ get(St, Obj, {?KEY_PRIVATE, Id, _} = K) when ?IS_HANDLE(Obj) ->
             end;
         {?SOBJECT_TAG, _, _, #{Id := {_, {?ACCESSORPROPERTY_TAG, {?SOME, Getter}, _, _, _, _}}},
          _, _} ->
-            arc_rt_call_ic_ffi:call_by_kind0(St, Getter, Obj);
+            arc_rt_call_ic_ffi:getter(St, Getter, Obj);
         {?SOBJECT_TAG, _, _, #{Id := {_, V, _}}, _, _} -> {V, St};
         _ -> ?CLASS:private_get(St, Obj, K)
     end;
@@ -38,7 +38,7 @@ set(St, Obj, {?KEY_PRIVATE, Id, _} = K, V)
             end;
         {?SOBJECT_TAG, _, _,
          #{Id := {_, {?ACCESSORPROPERTY_TAG, _, {?SOME, Setter}, _, _, _}}}, _, _} ->
-            {_, St1} = arc_rt_call_ic_ffi:call_by_kind1(St, Setter, Obj, V),
+            {_, St1} = arc_rt_call_ic_ffi:setter(St, Setter, Obj, V),
             {V, St1};
         _ -> ?CLASS:private_set(St, Obj, K, V)
     end;

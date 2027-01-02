@@ -67,7 +67,7 @@ first([V | _]) -> V;
 first([]) -> undefined.
 
 of_function(St, function_call, Fn, [This | Args]) ->
-    arc_rt_call_ic_ffi:call_by_kind(St, Fn, This, Args);
+    called(St, Fn, This, Args);
 of_function(St, function_apply, Fn, [This | More]) ->
     Listed = case More of
         [V | _] when ?IS_HANDLE(V) -> arc_rt_elements_ffi:arg_list(St, V);
@@ -75,10 +75,13 @@ of_function(St, function_apply, Fn, [This | More]) ->
         _ -> {?SOME, []}
     end,
     case Listed of
-        {?SOME, Args} -> arc_rt_call_ic_ffi:call_by_kind(St, Fn, This, Args);
+        {?SOME, Args} -> called(St, Fn, This, Args);
         ?NONE -> miss
     end;
 of_function(_, _, _, _) -> miss.
+
+called(St, Fn, This, Args) ->
+    ?COUNTED(St, St1, arc_rt_call_ic_ffi:call_by_kind(St1, Fn, This, Args)).
 
 of_string(St, string_prototype_char_code_at, This, [I], _)
   when is_binary(This), is_integer(I), I >= 0, I < byte_size(This) ->

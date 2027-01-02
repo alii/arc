@@ -140,7 +140,7 @@ read_wrapper(St, Which, Recv, K) ->
 %% of an object that has no such value
 get_computed(St, Recv, K) ->
     case arc_rt_accessors_ffi:find(St, Recv, K) of
-        {accessor, {?SOME, Getter}, _} -> arc_rt_call_ic_ffi:call_by_kind0(St, Getter, Recv);
+        {accessor, {?SOME, Getter}, _} -> arc_rt_call_ic_ffi:getter(St, Getter, Recv);
         {accessor, ?NONE, _} -> {undefined, St};
         no_accessor -> general_get(St, Recv, K)
     end.
@@ -436,7 +436,7 @@ set_named(St, Obj, K, V, Strict) ->
         miss ->
             {_, St1} = case arc_rt_accessors_ffi:find(St, Obj, K) of
                 {accessor, _, {?SOME, Setter}} ->
-                    arc_rt_call_ic_ffi:call_by_kind1(St, Setter, Obj, V);
+                    arc_rt_call_ic_ffi:setter(St, Setter, Obj, V);
                 _ when Strict -> 'arc@rt@obj':set_prop_strict(St, Obj, K, V);
                 _ -> 'arc@rt@obj':set_prop(St, Obj, K, V)
             end,
