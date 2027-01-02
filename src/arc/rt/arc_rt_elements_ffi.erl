@@ -294,9 +294,10 @@ walk(St, Obj, Idx, End, Step, How, Call, Acc)
                 none -> absent(St, Obj, Idx, End, Step, How, Call, Acc, Cells, Cell)
             end;
         {?SOBJECT_TAG, Kind, _, _, _, _} = Cell when element(1, Kind) =:= ?TYPEDARRAYOBJ_TAG ->
-            case arc_rt_buffer_ffi:number_at(Cells, Kind, Idx) of
+            case arc_rt_buffer_ffi:numbers_at(Cells, Kind, Idx) of
                 miss -> {Idx, Acc, St};
-                V -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {V}, Cells, Cell)
+                {Base, Run} ->
+                    walk(St, Obj, Idx, End, Step, How, Call, Acc, Idx - Base + 1, Run, Cells, Cell)
             end;
         %% they have a length of their own, for which an iterator looks
         {?SOBJECT_TAG, {?ARGUMENTSOBJ_TAG, _, _}, _, _, _, _} when How =:= from; How =:= keyed ->
@@ -412,6 +413,10 @@ sparse_gap(M, Idx, End, Step, Left) -> sparse_gap(M, Idx + Step, End, Step, Left
 lacks_index(St, Proto, Idx) ->
     Idx =< ?MAX_ARRAY_INDEX andalso chain_lacks_index(element(?AGENT_CELLS, St), Proto, Idx, ?MAX_PROTO_HOPS).
 
+-define(IS_TYPED_ARRAY(Cell),
+        (element(1, Cell) =:= ?SOBJECT_TAG
+         andalso element(1, element(?SOBJECT_KIND, Cell)) =:= ?TYPEDARRAYOBJ_TAG)).
+
 %% Run is the part of the array that holds element Idx, in slot K, when the heap is Cells
 %% and the array is Cell. A heap is a new tuple after any write
 walk(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell)
@@ -466,6 +471,8 @@ walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
     case element(?AGENT_CELLS, St) of
         Cells ->
             walk(St, Obj, Idx + Step, End, Step, How, Call, Acc, K + Step, Run, Cells, Cell);
+        Now when ?IS_TYPED_ARRAY(Cell) ->
+            walk_on(St, Obj, Idx + Step, End, Step, How, Call, Acc, Now);
         Now ->
             case arena_get(Obj, Now) of
                 Cell ->
@@ -473,6 +480,18 @@ walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
                 _ -> walk(St, Obj, Idx + Step, End, Step, How, Call, Acc)
             end
     end.
+
+%% a callback that wrote once may well do so each time, so this takes one element only
+walk_on(St, Obj, Idx, End, Step, How, Call, Acc, Cells) when Idx =/= End ->
+    case arena_get(Obj, Cells) of
+        Cell when ?IS_TYPED_ARRAY(Cell) ->
+            case arc_rt_buffer_ffi:number_at(Cells, element(?SOBJECT_KIND, Cell), Idx) of
+                miss -> {Idx, Acc, St};
+                V -> walk(St, Obj, Idx, End, Step, How, Call, Acc, 1, {V}, Cells, Cell)
+            end;
+        _ -> walk(St, Obj, Idx, End, Step, How, Call, Acc)
+    end;
+walk_on(St, _, Idx, _, _, _, _, Acc, _) -> {Idx, Acc, St}.
 
 %% Acc with V, or with all that V holds when that is an array
 flattened(St, V, [Count | Values]) when ?IS_HANDLE(V) ->

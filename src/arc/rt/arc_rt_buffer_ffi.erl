@@ -4,7 +4,8 @@
 %% the tree until another one is written
 -module(arc_rt_buffer_ffi).
 -export([chunked/2, zeros/1, join/1, locate/3, read_region/3, write_region/3, update/4,
-         element_at/5, next_element/3, number_at/3, elements_from/3, is_in_bounds/2, size_of/1, with_element/6]).
+         element_at/5, next_element/3, number_at/3, numbers_at/3, elements_from/3,
+         is_in_bounds/2, size_of/1, with_element/6]).
 
 -include("arc_rt_layout.hrl").
 
@@ -253,6 +254,51 @@ next_element(_, _, _) -> miss.
 %% its element at Idx when it has that one and holds numbers, else miss
 number_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, Length}, Idx) ->
     element_at(storage_at(Cells, Buf), Kind, Offset, Length, Idx).
+
+-define(IN_A_RUN, 16).
+
+%% {From, some of its elements side by side from there on, Idx's among them}, or miss
+numbers_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, {num_kind, Kind}, Offset, {?SOME, Len}} = Array, Idx)
+  when 0 =< Idx, Idx < Len ->
+    case is_in_bounds(Cells, Array) of
+        true ->
+            From = Idx band bnot (?IN_A_RUN - 1),
+            Count = min(?IN_A_RUN, Len - From),
+            Size = size_bits(Kind),
+            Off = Offset + (From bsl Size),
+            Storage = storage_at(Cells, Buf),
+            Bytes = case Storage of
+                {bytes, Bin, _} -> binary:part(Bin, Off, Count bsl Size);
+                _ -> read_region(Storage, Off, Count bsl Size)
+            end,
+            Numbers = case numbers_of(Kind, Bytes) of
+                All when length(All) =:= Count -> All;
+                _ ->
+                    elements(Storage, {num_kind, Kind}, Offset, {?SOME, Len}, From,
+                             From + Count - 1, [])
+            end,
+            case Numbers of
+                miss -> miss;
+                _ -> {From, list_to_tuple(Numbers)}
+            end;
+        false -> miss
+    end;
+numbers_at(_, _, _) -> miss.
+
+%% without those that are no numbers for bit syntax
+numbers_of(Kind, Bytes) ->
+    case Kind of
+        uint8_kind -> binary_to_list(Bytes);
+        uint8_clamped_kind -> binary_to_list(Bytes);
+        int8_kind -> [V || <<V:8/signed>> <= Bytes];
+        int16_kind -> [V || <<V:16/little-signed>> <= Bytes];
+        uint16_kind -> [V || <<V:16/little>> <= Bytes];
+        int32_kind -> [V || <<V:32/little-signed>> <= Bytes];
+        uint32_kind -> [V || <<V:32/little>> <= Bytes];
+        float32_kind -> [V || <<V:32/float-little>> <= Bytes];
+        float64_kind -> [V || <<V:64/float-little>> <= Bytes];
+        _ -> []
+    end.
 
 %% all its elements from Idx on, or miss
 elements_from(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len} = Length} = Array, Idx) ->
