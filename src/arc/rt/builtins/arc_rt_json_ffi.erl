@@ -323,11 +323,13 @@ number(Bin, P, Src) ->
     end,
     {{json_number, Num, Source}, P4}.
 
+%% past 15 digits the text is read again for a double, so nobody needs their sum, which
+%% takes longer to add to with every digit
 int_digits(Bin, P, Acc) ->
     case Bin of
-        <<_:P/binary, D, _/binary>> when ?DIGIT(D) ->
+        <<_:P/binary, D, _/binary>> when ?DIGIT(D), Acc < 1_000_000_000_000_000 ->
             int_digits(Bin, P + 1, Acc * 10 + (D - $0));
-        _ -> {P, Acc}
+        _ -> {digits(Bin, P), Acc}
     end.
 
 digits(Bin, P) ->
