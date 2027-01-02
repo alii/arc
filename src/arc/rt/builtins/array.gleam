@@ -520,12 +520,15 @@ fn inherited_index(
   }
 }
 
+@external(erlang, "arc_rt_has_ffi", "in")
+fn has_index(st: Agent, idx: JsVal, this: JsVal) -> #(Bool, Agent)
+
 fn generic_index_if_present(
   st: Agent,
   this: JsVal,
   idx: Int,
 ) -> #(Option(JsVal), Agent) {
-  let #(has, st) = rt_obj.has_prop(st, this, key.index(idx))
+  let #(has, st) = has_index(st, mk_int(idx), this)
   case has {
     False -> #(None, st)
     True -> {
