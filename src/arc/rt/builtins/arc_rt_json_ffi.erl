@@ -7,6 +7,7 @@
 
 -compile({inline, [hex/1]}).
 
+-define(MOST, 1.7976931348623157e308).
 -define(DIGIT(C), (C >= $0 andalso C =< $9)).
 
 %% §10.1.11 order over a props map: indices ascending, names by seq
@@ -290,7 +291,10 @@ number(Bin, P, Src) ->
         true -> {j_int, Int};
         false when P3 > P2 ->
             Text = binary:part(Bin, P, P4 - P),
-            try {j_float, binary_to_float(Text)}
+            try binary_to_float(Text) of
+                %% an infinite one, which the browser playground's vm gives in place of badarg
+                F when F > ?MOST; F < -?MOST -> arc_rt_val_ffi:string_to_number(Text);
+                F -> {j_float, F}
             catch error:badarg -> arc_rt_val_ffi:string_to_number(Text)
             end;
         false -> arc_rt_val_ffi:string_to_number(binary:part(Bin, P, P4 - P))
