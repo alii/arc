@@ -265,6 +265,8 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     unit_origins:,
     kept:,
   ) = image
+  // writing them one by one left old versions of some
+  let cells = arena.settled(next_id, cells)
   let meta =
     types.StoreMeta(
       ..start.store.meta,
@@ -290,7 +292,10 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
       ),
       roots: types.Roots(
         pinned: pinned_roots,
-        fresh: pinned_roots,
+        fresh: case kept {
+          None -> pinned_roots
+          Some(_) -> set.new()
+        },
         host: start.store.roots.host,
         seen: None,
       ),

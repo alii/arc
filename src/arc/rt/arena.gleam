@@ -41,6 +41,11 @@ pub fn keep_marked(
   arena: Arena(a),
 ) -> Arena(a)
 
+/// the same without the old versions that writes leave behind, and ready for
+/// writes from `next` on
+@external(erlang, "arc_rt_arena_ffi", "settled")
+pub fn settled(next: Int, arena: Arena(a)) -> Arena(a)
+
 @external(erlang, "arc_rt_arena_ffi", "diff_below")
 pub fn diff_below(watermark: Int, old: Arena(a), new: Arena(a)) -> List(Int)
 
