@@ -13,6 +13,7 @@ import arc/rt/types.{
   GatherErrors, GatherOutcomes, GatherValues, NoStack, SGather, SObject,
   mk_object, mk_string, mk_undefined,
 }
+import gleam/bool
 import gleam/list
 
 pub type Gathered {
@@ -41,6 +42,9 @@ pub fn add(
 ) -> #(Gathered, Agent) {
   let assert SGather(kind:, promise:, remaining:, values:) =
     rt_store.cell_get(st, gather)
+  use <- bool.lazy_guard(!fulfilled && kind == GatherValues, fn() {
+    #(Reject(promise:, reason: value), st)
+  })
   let #(value, st) = case kind {
     GatherOutcomes -> settled_record(st, fulfilled:, value:)
     GatherValues | GatherErrors -> #(value, st)
@@ -55,6 +59,40 @@ pub fn add(
   }
 }
 
+/// whether each of values is a primitive or a promise that is_plain
+@external(erlang, "arc_rt_gather_ffi", "all_plain")
+pub fn all_plain(st: Agent, values: List(JsVal)) -> Bool
+
+/// has promise settled by all of values, which are all_plain, where awaiting any of them
+/// would run none of the program's code
+@external(erlang, "arc_rt_gather_ffi", "at_once")
+pub fn at_once(
+  st: Agent,
+  kind: GatherKind,
+  promise: Handle,
+  values: List(JsVal),
+) -> Agent
+
+/// all of them have been fulfilled, with values
+pub fn all_fulfilled(
+  st: Agent,
+  kind: GatherKind,
+  promise: Handle,
+  values: TreeArray(JsVal),
+) -> #(Gathered, Agent) {
+  case kind {
+    GatherValues | GatherErrors -> finish(st, kind, promise, values)
+    GatherOutcomes -> {
+      let #(st, records) =
+        list.map_fold(tree_array.to_list(values), st, fn(st, value) {
+          let #(record, st) = settled_record(st, fulfilled: True, value:)
+          #(st, record)
+        })
+      finish(st, kind, promise, tree_array.from_list(records))
+    }
+  }
+}
+
 pub fn of_none(
   st: Agent,
   kind: GatherKind,
@@ -63,7 +101,7 @@ pub fn of_none(
   finish(st, kind, promise, tree_array.new())
 }
 
-fn finish(
+pub fn finish(
   st: Agent,
   kind: GatherKind,
   promise: Handle,
@@ -87,7 +125,6 @@ fn array_of(st: Agent, values: TreeArray(JsVal)) -> #(JsVal, Agent) {
         kind: ArrayObj(tree_array.size(values)),
         proto: st.realm.shared.array_proto,
         props: prop_map.new(),
-        symbol_props: [],
         elements: Dense(values),
         extensible: integrity.True,
       ),
@@ -105,7 +142,7 @@ pub fn settled_record(
     False -> #("rejected", "reason")
   }
   let #(obj_h, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [
+    common.alloc_plain_object(st, [
       #("status", mk_string(status)),
       #(field, value),
     ])

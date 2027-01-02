@@ -1,6 +1,6 @@
 import arc/bytecode/opcode
+import arc/bytecode/packed_ops
 import arc/compiler
-import arc/internal/tuple_array
 import arc/interp/entry
 import arc/module
 import arc/module/dynamic_import
@@ -667,7 +667,7 @@ fn long(source: String) -> String {
 }
 
 fn waiting_functions(compiled: module.CompiledModule) -> Int {
-  use op <- list.count(tuple_array.to_list(compiled.template.bytecode))
+  use op <- list.count(packed_ops.to_list(compiled.template.bytecode))
   case op {
     opcode.MakeLazyClosure(..) -> True
     _ -> False

@@ -11,7 +11,7 @@ fn eval(source: String) -> String {
 const every_kind =
   "
   const kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
-    Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array];
+    Uint32Array, Float16Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array];
   const same = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
   const made = (K, n, f) => K.from({ length: n }, (_, i) => K.name.startsWith('Big') ? BigInt(f(i)) : f(i));
 "
@@ -49,7 +49,7 @@ pub fn converted_like_single_writes_test() {
   assert eval(every_kind <> "const wrong = [];
       const source = Float64Array.from({ length: 1100 }, (_, i) =>
         [NaN, -0, Infinity, -Infinity, 0.5, 1.5, 254.5, -1.5, 2 ** 31, 2 ** 32 + 5, -(2 ** 53), 1e39, 1e-310, i, -i][i % 15]);
-      for (const K of kinds.slice(0, 9)) {
+      for (const K of kinds.slice(0, 10)) {
         const want = new K(1100);
         for (let i = 0; i < 1100; i++) want[i] = source[i];
         const set = new K(1102);
@@ -140,4 +140,62 @@ pub fn hex_and_base64_in_groups_test() {
         bad(() => Uint8Array.fromBase64('AQID-_')), bad(() => torn.setFromBase64('CQkJCQ*=')), torn.join('')].join()",
     )
     == "'true,true,true,true,true,10,5,4,3,SyntaxError,12345000,SyntaxError,SyntaxError,99945000'"
+}
+
+// the answers are node's
+pub fn half_floats_test() {
+  assert eval(
+      "const bits = new Uint16Array(65536).map((_, i) => i), all = new Float16Array(bits.buffer);
+       let sum = 0, back = 0;
+       const copy = new Uint16Array(new Float16Array([...all]).buffer);
+       for (let i = 0; i < 65536; i++) {
+         const v = all[i];
+         sum = (sum * 31 + (v === v ? v * 2 ** 24 : 7)) % 1000003 || 0;
+         if (v === v && copy[i] !== i) back++;
+       }
+       // halfway cases go to the even one, and nothing is rounded twice
+       const odd = [65504, 65519.99, 65520, -65520, 2 ** -24, 2 ** -25, 2 ** -25 * (1 + 2 ** -52), 1 + 2 ** -11,
+         1 + 2 ** -11 + 2 ** -40, 1 + 3 * 2 ** -11, 2 ** -14 - 2 ** -26, 1e-310, -0, 2049, 2051, 1e300, NaN, -Infinity];
+       const show = (x) => Object.is(x, -0) ? '-0' : `${x}`;
+       const one = new Float16Array(1);
+       const ways = odd.map((x) => {
+         one[0] = x;
+         return [one[0], Math.f16round(x), Float16Array.of(x)[0], new Float16Array([x]).at(0)].map(show);
+       });
+       [sum, back, ways.every((w) => new Set(w).size === 1), ways.map((w) => w[0]).join(), Float16Array.BYTES_PER_ELEMENT,
+         new Float16Array([3, -0, 0, NaN, -Infinity, 1.5]).sort().map((x) => x).join(), Object.prototype.toString.call(one)].join('|')",
+    )
+    == "'764470|0|true|65504,65504,Infinity,-Infinity,5.960464477539063e-8,0,5.960464477539063e-8,1,1.0009765625,1.001953125,0.00006103515625,0,-0,2048,2052,Infinity,NaN,-Infinity|2|-Infinity,0,0,1.5,3,NaN|[object Float16Array]'"
+}
+
+pub fn where_the_bytes_of_a_view_are_test() {
+  assert eval(
+      "const buffer = new ArrayBuffer(32, { maxByteLength: 64 });
+      const where = v => [v.length, v.byteLength, v.byteOffset, v.buffer === buffer].join();
+      const fixed = new Int32Array(buffer, 8, 3), rest = new Float64Array(buffer, 16), of = [fixed, rest];
+      const first = of.map(where);
+      buffer.resize(64);
+      const larger = of.map(where);
+      buffer.resize(12);
+      const cut = of.map(where);
+      const gone = new Uint8Array(new ArrayBuffer(8), 2);
+      const old = gone.buffer;
+      old.transfer();
+      let error;
+      try { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int8Array.prototype), 'byteLength').get.call([]); }
+      catch (e) { error = e.name; }
+      [first, larger, cut, [gone.length, gone.byteLength, gone.byteOffset, gone.buffer === old],
+        error].map(String).join('; ')",
+    )
+    == "'3,12,8,true,2,16,16,true; 3,12,8,true,6,48,16,true; 0,0,0,true,0,0,0,true; 0,0,0,true; TypeError'"
+}
+
+pub fn fill_of_any_length_test() {
+  assert eval(every_kind <> "const wrong = [];
+      for (const K of kinds) for (const n of [0, 1, 1023, 1024, 1025, 5000]) {
+        const v = K.name.startsWith('Big') ? 9n : 9, a = new K(n + 4).fill(v, 1, -3), want = new K(n + 4);
+        for (let i = 1; i < n + 1; i++) want[i] = v;
+        if (!same(a, want)) wrong.push(K.name + n);
+      }
+      wrong.join()") == "''"
 }

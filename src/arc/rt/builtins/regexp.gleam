@@ -11,32 +11,34 @@ import arc/rt/call as rt_call
 import arc/rt/elements
 import arc/rt/integrity
 import arc/rt/js_string
+import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type CompiledRegExp, type GroupNames,
-  type Handle, type JsVal, type LegacyStatic, type LegacyStatics, type Property,
-  type RegExpFlag, type RegExpNative, Agent, ArrayObj, CompiledRegExp,
-  DataProperty, DotAllFlag, GlobalFlag, GroupNames, HasIndicesFlag,
-  IgnoreCaseFlag, KHandle, KNull, KStr, KUndef, LegacyInput, LegacyLastMatch,
-  LegacyLastParen, LegacyLeftContext, LegacyParen1, LegacyParen2, LegacyParen3,
-  LegacyParen4, LegacyParen5, LegacyParen6, LegacyParen7, LegacyParen8,
-  LegacyParen9, LegacyRightContext, LegacyStatics, MultilineFlag, NativeFn,
-  NoGroupNames, NotCompiled, Ordinary, RegExpConstructor, RegExpEscape,
-  RegExpGetFlag, RegExpGetFlags, RegExpGetSource, RegExpLegacyGetter,
-  RegExpLegacyInputSetter, RegExpN, RegExpObj, RegExpPrototypeCompile,
-  RegExpPrototypeExec, RegExpPrototypeTest, RegExpPrototypeToString,
-  RegExpSymbolMatch, RegExpSymbolMatchAll, RegExpSymbolReplace,
-  RegExpSymbolSearch, RegExpSymbolSplit, SObject, StickyFlag, Store, UnicodeFlag,
-  UnicodeSetsFlag, classify, mk_bool, mk_built_string, mk_int, mk_null,
+  type Agent, type BuiltinPair, type Cell, type CompiledRegExp, type GroupNames,
+  type Handle, type JsVal, type LegacyStatic, type LegacyStatics, type Match,
+  type Property, type RegExpFlag, type RegExpMemo, type RegExpNative,
+  type UntouchedProto, Agent, ArrayObj, CompiledRegExp, DataProperty, DotAllFlag,
+  GlobalFlag, GroupNames, HasIndicesFlag, IgnoreCaseFlag, KHandle, KNull, KStr,
+  KUndef, LegacyInput, LegacyLastMatch, LegacyLastParen, LegacyLeftContext,
+  LegacyParen1, LegacyParen2, LegacyParen3, LegacyParen4, LegacyParen5,
+  LegacyParen6, LegacyParen7, LegacyParen8, LegacyParen9, LegacyRightContext,
+  LegacyStatics, Match, MultilineFlag, NativeFn, NoGroupNames, NoMatch,
+  NotCompiled, Ordinary, RegExpConstructor, RegExpEscape, RegExpGetFlag,
+  RegExpGetFlags, RegExpGetSource, RegExpLegacyGetter, RegExpLegacyInputSetter,
+  RegExpMemo, RegExpN, RegExpObj, RegExpPrototypeCompile, RegExpPrototypeExec,
+  RegExpPrototypeTest, RegExpPrototypeToString, RegExpSymbolMatch,
+  RegExpSymbolMatchAll, RegExpSymbolReplace, RegExpSymbolSearch,
+  RegExpSymbolSplit, SObject, StickyFlag, UnicodeFlag, UnicodeSetsFlag,
+  UntouchedProto, classify, handle_id, mk_bool, mk_built_string, mk_int, mk_null,
   mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bit_array
 import gleam/bool
-import gleam/dict.{type Dict}
+import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -78,35 +80,31 @@ pub fn init(
       object_proto,
       fn_proto,
       proto_props,
-      fn(_) {
-        RegExpN(RegExpConstructor(proto_props: None, compiled: dict.new()))
-      },
+      fn(_) { RegExpN(RegExpConstructor(types.new_regexp_memo())) },
       "RegExp",
       2,
       static_methods,
     )
   let st = install_legacy_accessors(st, fn_proto, bt.constructor)
   let st =
-    list.fold(
-      [
-        #(types.symbol_match, RegExpSymbolMatch, "[Symbol.match]", 1),
-        #(types.symbol_match_all, RegExpSymbolMatchAll, "[Symbol.matchAll]", 1),
-        #(types.symbol_replace, RegExpSymbolReplace, "[Symbol.replace]", 2),
-        #(types.symbol_search, RegExpSymbolSearch, "[Symbol.search]", 1),
-        #(types.symbol_split, RegExpSymbolSplit, "[Symbol.split]", 2),
-      ],
-      st,
-      fn(st, spec) {
-        let #(sym, tok, name, arity) = spec
-        let #(fn_h, st) =
-          common.alloc_rooted_native_fn(st, fn_proto, RegExpN(tok), name, arity)
-        let #(prop, st) = rt_store.builtin_property(st, mk_object(fn_h))
-        common.add_symbol_property(st, bt.prototype, sym, prop)
-      },
-    )
+    list.fold(symbol_methods, st, fn(st, spec) {
+      let #(sym, tok, name, arity) = spec
+      let #(fn_h, st) =
+        common.alloc_rooted_native_fn(st, fn_proto, RegExpN(tok), name, arity)
+      let #(prop, st) = rt_store.builtin_property(st, mk_object(fn_h))
+      common.add_symbol_property(st, bt.prototype, sym, prop)
+    })
   let st = common.add_species_accessor(st, fn_proto, bt.constructor)
   #(bt, st)
 }
+
+const symbol_methods = [
+  #(names.symbol_match, RegExpSymbolMatch, "[Symbol.match]", 1),
+  #(names.symbol_match_all, RegExpSymbolMatchAll, "[Symbol.matchAll]", 1),
+  #(names.symbol_replace, RegExpSymbolReplace, "[Symbol.replace]", 2),
+  #(names.symbol_search, RegExpSymbolSearch, "[Symbol.search]", 1),
+  #(names.symbol_split, RegExpSymbolSplit, "[Symbol.split]", 2),
+]
 
 fn install_legacy_accessors(
   st: Agent,
@@ -253,27 +251,26 @@ fn construct_regexp(
         False -> #(pattern, flags, st)
       }
   }
-  let #(proto, st) =
-    rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
-      r.regexp.prototype
-    })
+  let #(proto, st) = rt_call.instance_proto(st, new_target, fn(r) { r.regexp })
   let #(source, flags, st) = pattern_and_flags_from_strings(st, p, f)
-  validate_pattern_and_flags(st, source, flags)
-  alloc_regexp_with_proto(st, source, flags, proto)
+  let #(cell, st) = regexp_cell(st, source, flags)
+  let assert SObject(..) as cell = cell
+  rt_store.cell_new(st, SObject(..cell, proto:))
 }
 
 pub fn create(st: Agent, p: JsVal, f: JsVal) -> #(JsVal, Agent) {
   let #(source, flags, st) = pattern_and_flags_from_strings(st, p, f)
-  validate_pattern_and_flags(st, source, flags)
-  let #(h, st) =
-    alloc_regexp_with_proto(st, source, flags, st.realm.regexp.prototype)
+  let #(cell, st) = regexp_cell(st, source, flags)
+  let #(h, st) = rt_store.cell_new(st, cell)
   #(mk_object(h), st)
 }
 
 pub fn is_regexp(st: Agent, val: JsVal) -> #(Bool, Agent) {
+  let #(usual, st) = has_usual_methods(st, val)
   case classify(val) {
+    KHandle(_) if usual -> #(True, st)
     KHandle(_) -> {
-      let #(matcher, st) = rt_val.get_symbol(st, val, types.symbol_match)
+      let #(matcher, st) = rt_val.get_symbol(st, val, names.symbol_match)
       case classify(matcher) {
         KUndef -> #(is_regexp_object(st, val), st)
         _ -> #(rt_val.to_boolean(matcher), st)
@@ -323,8 +320,9 @@ fn legacy_static_set_input(
     False -> rt_val.throw_type_error(st, legacy_receiver_error)
     True -> {
       let #(s, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-      let statics = LegacyStatics(..legacy_statics(st, ctor), input: s)
-      #(mk_undefined(), set_legacy_statics(st, ctor, statics))
+      let LegacyStatics(subject:, found:, ..) = legacy_statics(st, ctor)
+      let regexp_statics = legacy_statics_with(st, ctor, s, subject, found)
+      #(mk_undefined(), Agent(..st, regexp_statics:))
     }
   }
 }
@@ -337,108 +335,119 @@ pub fn is_handle(v: JsVal, h: Handle) -> Bool {
 }
 
 fn legacy_statics(st: Agent, ctor: Handle) -> LegacyStatics {
-  dict.get(st.store.regexp_statics, ctor.id)
-  |> result.lazy_unwrap(types.empty_legacy_statics)
+  let last = st.regexp_statics
+  use <- bool.guard(last.constructor == handle_id(ctor), last)
+  dict.get(last.others, handle_id(ctor))
+  |> result.lazy_unwrap(fn() { types.no_legacy_statics(handle_id(ctor)) })
 }
 
-fn set_legacy_statics(
+fn legacy_statics_with(
   st: Agent,
   ctor: Handle,
-  statics: LegacyStatics,
-) -> Agent {
-  let store = st.store
-  let regexp_statics = dict.insert(store.regexp_statics, ctor.id, statics)
-  Agent(..st, store: Store(..store, regexp_statics:))
+  input: String,
+  subject: String,
+  found: Match,
+) -> LegacyStatics {
+  let last = st.regexp_statics
+  let others = case last.constructor == handle_id(ctor) {
+    True -> last.others
+    False ->
+      last.others
+      |> dict.delete(handle_id(ctor))
+      |> dict.insert(
+        last.constructor,
+        LegacyStatics(..last, others: dict.new()),
+      )
+  }
+  LegacyStatics(constructor: handle_id(ctor), input:, subject:, found:, others:)
 }
 
-type CtorState {
-  CtorState(
-    proto_props: Option(PropMap(Property)),
-    compiled: Dict(String, CompiledRegExp),
-  )
-}
-
-fn ctor_state(st: Agent) -> Option(CtorState) {
+fn memo(st: Agent) -> RegExpMemo {
   case rt_store.cell_get(st, st.realm.regexp.constructor) {
-    SObject(
-      kind: NativeFn(
-        token: RegExpN(RegExpConstructor(proto_props:, compiled:)),
-        ..,
-      ),
-      ..,
-    ) -> Some(CtorState(proto_props:, compiled:))
-    _ -> None
+    SObject(kind: NativeFn(token: RegExpN(RegExpConstructor(memo:)), ..), ..) ->
+      memo
+    _ -> types.new_regexp_memo()
   }
 }
 
-fn update_constructor(
-  st: Agent,
-  ctor: Handle,
-  update: fn(CtorState) -> CtorState,
-) -> Agent {
-  use cell <- rt_store.cell_update(st, ctor)
+fn remember(st: Agent, memo: RegExpMemo) -> Agent {
+  use cell <- rt_store.cell_update(st, st.realm.regexp.constructor)
   case cell {
-    SObject(
-      kind: NativeFn(
-        token: RegExpN(RegExpConstructor(proto_props:, compiled:)),
-        name:,
-        length:,
-        constructible:,
-      ),
-      ..,
-    ) -> {
-      let CtorState(proto_props:, compiled:) =
-        update(CtorState(proto_props:, compiled:))
+    SObject(kind: NativeFn(..) as kind, ..) ->
       SObject(
         ..cell,
-        kind: NativeFn(
-          token: RegExpN(RegExpConstructor(proto_props:, compiled:)),
-          name:,
-          length:,
-          constructible:,
-        ),
+        kind: NativeFn(..kind, token: RegExpN(RegExpConstructor(memo:))),
       )
-    }
     other -> other
   }
 }
 
-// usually takes one compare against the last props map we saw pristine
+/// whether the prototype still has the exec and the flags it came with
 pub fn proto_pristine(st: Agent) -> #(Bool, Agent) {
-  case rt_store.cell_get(st, st.realm.regexp.prototype), ctor_state(st) {
-    SObject(props:, ..), Some(CtorState(proto_props:, ..)) ->
-      case proto_props {
-        Some(seen) ->
-          case seen == props {
-            True -> #(True, st)
-            False -> verify_pristine(st, props)
-          }
-        None -> verify_pristine(st, props)
+  let #(untouched, st) = untouched_proto(st)
+  #(untouched != None, st)
+}
+
+// usually takes one compare against the prototype as we last saw it
+fn untouched_proto(st: Agent) -> #(Option(UntouchedProto), Agent) {
+  let cell = rt_store.cell_get(st, st.realm.regexp.prototype)
+  case memo(st) {
+    RegExpMemo(untouched: Some(UntouchedProto(cell: seen, ..)) as known, ..)
+      if seen == cell
+    -> #(known, st)
+    memo ->
+      case verify_untouched(st, cell) {
+        None -> #(None, st)
+        untouched -> #(untouched, remember(st, RegExpMemo(..memo, untouched:)))
       }
-    _, _ -> #(False, st)
   }
 }
 
-fn verify_pristine(st: Agent, props: PropMap(Property)) -> #(Bool, Agent) {
-  let exec = case prop_map.get(props, names.exec) {
-    Ok(DataProperty(value:, ..)) -> is_intrinsic_exec(st, value)
-    _ -> False
-  }
-  let pristine =
-    exec
-    && intrinsic_getter(st, props, "flags", RegExpGetFlags)
-    && list.all(all_flags, fn(f) {
-      intrinsic_getter(st, props, flag_property(f), RegExpGetFlag(f))
-    })
-  case pristine {
-    False -> #(False, st)
-    True -> {
-      let st = {
-        use state <- update_constructor(st, st.realm.regexp.constructor)
-        CtorState(..state, proto_props: Some(props))
-      }
-      #(True, st)
+fn verify_untouched(st: Agent, cell: Cell) -> Option(UntouchedProto) {
+  case cell {
+    SObject(props:, ..) -> {
+      let untouched =
+        is_intrinsic(st, prop_map.get(props, names.exec), RegExpPrototypeExec)
+        && intrinsic_getter(st, props, "flags", RegExpGetFlags)
+        && list.all(all_flags, fn(f) {
+          intrinsic_getter(st, props, flag_property(f), RegExpGetFlag(f))
+        })
+      use <- bool.guard(!untouched, None)
+      let symbols =
+        list.all(symbol_methods, fn(method) {
+          let #(symbol, native, _, _) = method
+          is_intrinsic(st, prop_map.get(props, symbol), native)
+        })
+      Some(UntouchedProto(cell:, symbols:))
     }
+    _ -> None
+  }
+}
+
+/// whether looking up Symbol.match, matchAll, replace, search or split on a
+/// value runs no code and finds what a regexp comes with
+pub fn has_usual_methods(st: Agent, v: JsVal) -> #(Bool, Agent) {
+  case classify(v) {
+    KHandle(h) ->
+      case rt_store.cell_get(st, h) {
+        SObject(kind: RegExpObj(..), proto: Some(proto), props:, ..)
+          if proto == st.realm.regexp.prototype
+        ->
+          // its own symbols would be among the properties
+          case prop_map.size(props) {
+            1 -> usual_symbols(st)
+            _ -> #(False, st)
+          }
+        _ -> #(False, st)
+      }
+    _ -> #(False, st)
+  }
+}
+
+pub fn usual_symbols(st: Agent) -> #(Bool, Agent) {
+  case untouched_proto(st) {
+    #(Some(UntouchedProto(symbols:, ..)), st) -> #(symbols, st)
+    #(None, st) -> #(False, st)
   }
 }
 
@@ -446,17 +455,25 @@ fn verify_pristine(st: Agent, props: PropMap(Property)) -> #(Bool, Agent) {
 pub fn update_legacy_statics(st: Agent, s: String, found: Match) -> Agent {
   case found {
     NoMatch -> st
-    Match(whole:, groups:) ->
-      set_legacy_statics(
-        st,
-        st.realm.regexp.constructor,
-        LegacyStatics(input: s, subject: s, whole:, groups:),
-      )
+    Match(..) -> Agent(..st, regexp_statics: legacy_statics_after(st, s, found))
   }
 }
 
+// called by name from arc_rt_regexp_ffi
+pub fn legacy_statics_after(
+  st: Agent,
+  s: String,
+  found: Match,
+) -> LegacyStatics {
+  legacy_statics_with(st, st.realm.regexp.constructor, s, s, found)
+}
+
 fn legacy_static_value(statics: LegacyStatics, which: LegacyStatic) -> String {
-  let LegacyStatics(input:, subject: s, whole: #(start, len), groups:) = statics
+  let LegacyStatics(input:, subject: s, found:, ..) = statics
+  let #(#(start, len), groups) = case found {
+    Match(whole:, groups:) -> #(whole, groups)
+    NoMatch -> #(#(0, 0), [])
+  }
   let paren = fn(n) {
     helpers.list_at(groups, n - 1)
     |> option.map(capture_to_legacy_string(s, _))
@@ -500,9 +517,18 @@ fn get_source(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn source_string(pattern: String) -> String {
   case pattern {
     "" -> "(?:)"
-    p -> escape_pattern(bit_array.from_string(p), False, "")
+    p ->
+      case needs_escape(p, False) {
+        True -> escape_pattern(bit_array.from_string(p), False, "")
+        False -> p
+      }
   }
 }
+
+// whether a literal couldn't hold the pattern as it is, for a line terminator or for
+// a slash that has no backslash and is in no class
+@external(erlang, "arc_rt_regexp_ffi", "needs_escape")
+fn needs_escape(pattern: String, in_class: Bool) -> Bool
 
 fn escape_pattern(chars: BitArray, in_class: Bool, acc: String) -> String {
   case chars {
@@ -616,11 +642,21 @@ fn lower_hex(n: Int, width: Int) -> String {
 }
 
 fn get_flags(st: Agent, this: JsVal) -> #(JsVal, Agent) {
+  let prototype = st.realm.regexp.prototype
   case classify(this) {
     KHandle(h) ->
-      case plain_flags(st, h) {
-        #(Some(flags), st) -> #(mk_string(flags), st)
-        #(None, st) -> build_flags(st, this, all_flags, "")
+      case rt_store.cell_get(st, h) {
+        SObject(kind: RegExpObj(flags:, ..), proto: Some(proto), props:, ..)
+          if proto == prototype
+        -> {
+          let #(pristine, st) = proto_pristine(st)
+          // the one is its lastIndex
+          case pristine && prop_map.size(props) == 1 {
+            True -> #(mk_string(flags), st)
+            False -> build_flags(st, this, all_flags, "")
+          }
+        }
+        _ -> build_flags(st, this, all_flags, "")
       }
     _ ->
       rt_val.throw_type_error(
@@ -688,41 +724,61 @@ fn pattern_and_flags_from_strings(
   #(source, flags, st)
 }
 
+/// the regexp of a pattern known to be valid, with its flags in order
 pub fn create_literal(
   st: Agent,
   source: String,
   flags: String,
 ) -> #(JsVal, Agent) {
-  let #(h, st) =
-    alloc_regexp_with_proto(st, source, flags, st.realm.regexp.prototype)
-  #(types.mk_object(h), st)
+  let #(cell, st) = case dict.get(memo(st).made, #(source, flags)) {
+    Ok(cell) -> #(cell, st)
+    Error(Nil) -> #(new_regexp(st, source, flags, NotCompiled), st)
+  }
+  let #(h, st) = rt_store.cell_new(st, cell)
+  #(mk_object(h), st)
 }
 
-fn alloc_regexp_with_proto(
+/// the cell for a regexp of any pattern and flags, or a SyntaxError. The ones
+/// that `made` has are known to be fine
+fn regexp_cell(st: Agent, source: String, flags: String) -> #(Cell, Agent) {
+  case dict.get(memo(st).made, #(source, flags)) {
+    Ok(cell) -> #(cell, st)
+    Error(Nil) -> {
+      let parsed = or_syntax_error(st, regex.validate_flags(flags))
+      let ordered = regex.ordered_flags(flags)
+      case ordered == flags, source {
+        False, _ -> regexp_cell(st, source, ordered)
+        True, "" -> regexp_cell(st, "(?:)", flags)
+        True, _ -> {
+          let bytes = <<source:utf8>>
+          let Nil =
+            regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
+            |> or_syntax_error(st, _)
+          #(new_regexp(st, source, flags, NotCompiled), st)
+        }
+      }
+    }
+  }
+}
+
+fn new_regexp(
   st: Agent,
   source: String,
   flags: String,
-  proto: Handle,
-) -> #(Handle, Agent) {
-  let source = case source {
-    "" -> "(?:)"
-    _ -> source
-  }
-  let flags = canonical_flags(flags)
-  alloc_regexp(
-    st,
-    RegExpObj(source:, flags:, compiled: NotCompiled),
-    Some(proto),
+  compiled: CompiledRegExp,
+) -> Cell {
+  plain_object(
+    RegExpObj(source:, flags:, compiled:),
+    st.realm.regexp.as_proto,
+    st.realm.shared.regexp_props,
   )
 }
 
-fn alloc_regexp(
-  st: Agent,
-  kind: types.ObjKind,
-  proto: Option(Handle),
-) -> #(Handle, Agent) {
+/// what every regexp begins with. They share it, as `lastIndex` comes before anything
+/// that is added to one
+pub fn instance_properties(st: Agent) -> #(PropMap(Property), Agent) {
   let #(seq, st) = rt_store.next_prop_seq(st)
-  let li_prop =
+  let last_index =
     types.DataProperty(
       value: mk_int(0),
       writable: True,
@@ -730,36 +786,23 @@ fn alloc_regexp(
       configurable: False,
       seq:,
     )
-  rt_store.cell_new(
-    st,
-    plain_object(
-      kind,
-      proto,
-      prop_map.from_list([#(names.last_index, li_prop)]),
-    ),
-  )
+  #(prop_map.from_list([#(names.last_index, last_index)]), st)
 }
 
-/// what `new RegExp(it, it.flags)` gives for a regexp with the usual prototype
-pub fn copy(st: Agent, h: Handle) -> #(Handle, Agent) {
-  let #(compiled, st) = matcher(st, h)
-  let assert SObject(kind: RegExpObj(source:, flags:, ..), proto:, ..) =
+/// what `new RegExp(it, it.flags)` gives for a regexp with the usual prototype,
+/// not yet in the heap
+pub fn copy(st: Agent, h: Handle) -> #(Cell, Agent) {
+  let assert SObject(kind: RegExpObj(source:, flags:, ..), ..) =
     rt_store.cell_get(st, h)
-  alloc_regexp(st, RegExpObj(source:, flags:, compiled:), proto)
+  made(st, source, flags)
 }
 
-fn validate_pattern_and_flags(
+fn or_syntax_error(
   st: Agent,
-  pattern: String,
-  flags: String,
-) -> Nil {
-  let bytes = <<pattern:utf8>>
-  let checked = {
-    use parsed <- result.try(regex.validate_flags(flags))
-    regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
-  }
+  checked: Result(a, regex_error.PatternError),
+) -> a {
   case checked {
-    Ok(Nil) -> Nil
+    Ok(value) -> value
     Error(err) ->
       rt_val.throw_syntax_error(st, regex_error.pattern_error_message(err))
   }
@@ -804,12 +847,6 @@ fn throw_receiver(st: Agent, op: String) -> a {
   )
 }
 
-/// where one run matched, in bytes; a group that took no part starts at -1
-pub type Match {
-  Match(whole: #(Int, Int), groups: List(#(Int, Int)))
-  NoMatch
-}
-
 @external(erlang, "arc_regexp_ffi", "has_flag")
 pub fn has_flag(flags: String, flag: String) -> Bool
 
@@ -819,19 +856,8 @@ fn compile(
   flags: String,
 ) -> #(types.RegExpProgram, Int, List(#(String, Int)))
 
-// find, once run_short has given up
 @external(erlang, "arc_regexp_ffi", "run")
 fn run_long(
-  program: types.RegExpProgram,
-  group_count: Int,
-  s: String,
-  from: Int,
-  sticky: Bool,
-  well_formed: Bool,
-) -> Match
-
-@external(erlang, "arc_regexp_ffi", "find")
-fn run_program(
   program: types.RegExpProgram,
   group_count: Int,
   s: String,
@@ -845,26 +871,14 @@ fn run_all(
   program: types.RegExpProgram,
   group_count: Int,
   s: String,
+  from: Int,
   sticky: Bool,
   well_formed: Bool,
   at_most: Int,
 ) -> List(Match)
 
-// only if it takes no more than a look at the text
-@external(erlang, "arc_regexp_ffi", "find_short")
-fn run_short(
-  program: types.RegExpProgram,
-  group_count: Int,
-  s: String,
-  from: Int,
-  sticky: Bool,
-) -> Result(Match, Nil)
-
 @external(erlang, "arc_regexp_ffi", "is_well_formed")
 fn is_well_formed(s: String) -> Bool
-
-@external(erlang, "arc_rt_regexp_ffi", "last_index")
-fn plain_last_index(props: PropMap(Property)) -> Int
 
 @external(erlang, "arc_rt_regexp_ffi", "exec_result")
 fn exec_result(
@@ -880,9 +894,6 @@ fn by_name(
   names: List(#(PropertyKey, List(Int))),
   values: List(JsVal),
 ) -> List(JsVal)
-
-@external(erlang, "erlang", "list_to_tuple")
-fn shape_slots(values: List(JsVal)) -> types.ShapeSlots
 
 /// the substrings some groups took
 @external(erlang, "arc_rt_regexp_ffi", "captures")
@@ -923,32 +934,43 @@ fn long_subject_of(st: Agent, value: JsVal, text: String) -> #(Subject, Agent) {
   }
 }
 
-/// the first match at or after a byte offset, or right at it if sticky
+/// the byte offset of an index, or one past the end
+@external(erlang, "arc_rt_regexp_ffi", "offset")
+fn offset(s: JsVal, index: Int) -> Int
+
+/// the first match at or after a byte offset, or right there if the regexp is
+/// sticky
+@external(erlang, "arc_rt_regexp_ffi", "find")
 pub fn find(
+  st: Agent,
   compiled: CompiledRegExp,
-  subject: Subject,
-  from from: Int,
-  sticky sticky: Bool,
-) -> Match {
+  s: JsVal,
+  from: Int,
+) -> #(Match, Agent)
+
+// called by name from arc_rt_regexp_ffi
+/// `find`, for what takes more than a look at the text
+pub fn find_long(
+  st: Agent,
+  compiled: CompiledRegExp,
+  s: JsVal,
+  from: Int,
+) -> #(Match, Agent) {
   case compiled {
-    CompiledRegExp(program:, group_count:, ..) ->
-      run_program(
-        program,
-        group_count,
-        subject.text,
-        from,
-        sticky,
-        subject.well_formed,
-      )
-    NotCompiled -> NoMatch
+    CompiledRegExp(program:, group_count:, sticky:, ..) -> {
+      let #(Subject(text:, well_formed:, ..), st) = subject(st, s)
+      #(run_long(program, group_count, text, from, sticky, well_formed), st)
+    }
+    NotCompiled -> #(NoMatch, st)
   }
 }
 
-/// the first `at_most` matches, or the first from the start on that follow on from
-/// each other if sticky. The last comes first
+/// the first `at_most` matches from a byte offset on, or those that follow on from
+/// each other right there if sticky. The last comes first
 pub fn find_all(
   compiled: CompiledRegExp,
   subject: Subject,
+  from from: Int,
   sticky sticky: Bool,
   at_most at_most: Int,
 ) -> List(Match) {
@@ -958,6 +980,7 @@ pub fn find_all(
         program,
         group_count,
         subject.text,
+        from,
         sticky,
         subject.well_formed,
         at_most,
@@ -966,24 +989,22 @@ pub fn find_all(
   }
 }
 
-pub fn set_last_index(st: Agent, h: Handle, v: JsVal) -> Agent {
-  rt_obj.set_named(st, mk_object(h), names.last_index, v, strict: True)
+// called by name from arc_rt_regexp_ffi
+/// every match from a byte offset on, the last first
+pub fn find_rest(
+  st: Agent,
+  compiled: CompiledRegExp,
+  s: JsVal,
+  from: Int,
+) -> #(List(Match), Agent) {
+  let #(subject, st) = subject(st, s)
+  let sticky = is_sticky(compiled)
+  let at_most = limits.max_string_bytes
+  #(find_all(compiled, subject, from:, sticky:, at_most:), st)
 }
 
-/// sets lastIndex to 0, writing nothing if that is what it is
-pub fn reset_last_index(st: Agent, h: Handle) -> Agent {
-  case rt_store.cell_get(st, h) {
-    SObject(props:, ..) ->
-      case prop_map.get(props, names.last_index) {
-        Ok(DataProperty(value:, writable: True, ..)) ->
-          case value == mk_int(0) {
-            True -> st
-            False -> set_last_index(st, h, mk_int(0))
-          }
-        _ -> set_last_index(st, h, mk_int(0))
-      }
-    _ -> set_last_index(st, h, mk_int(0))
-  }
+pub fn set_last_index(st: Agent, h: Handle, v: JsVal) -> Agent {
+  rt_obj.set_named(st, mk_object(h), names.last_index, v, strict: True)
 }
 
 pub fn require_object(st: Agent, v: JsVal, op: String) -> Handle {
@@ -1002,9 +1023,10 @@ pub fn exec_abstract(st: Agent, rx: JsVal, s: JsVal) -> #(JsVal, Agent) {
   let h = require_object(st, rx, ".exec")
   let #(exec_fn, st) = rt_val.get_named(st, rx, names.exec, None)
   let is_regexp = is_regexp_object(st, rx)
-  use <- bool.lazy_guard(is_regexp && is_intrinsic_exec(st, exec_fn), fn() {
-    builtin_exec(st, h, s)
-  })
+  use <- bool.lazy_guard(
+    is_regexp && is_native(st, exec_fn, RegExpPrototypeExec),
+    fn() { builtin_exec(st, h, s) },
+  )
   case rt_val.is_callable(st, exec_fn) {
     True -> {
       let store = st.store
@@ -1027,120 +1049,72 @@ pub fn exec_abstract(st: Agent, rx: JsVal, s: JsVal) -> #(JsVal, Agent) {
   }
 }
 
-fn is_intrinsic_exec(st: Agent, f: JsVal) -> Bool {
+fn is_intrinsic(
+  st: Agent,
+  found: Result(Property, Nil),
+  expected: RegExpNative,
+) -> Bool {
+  case found {
+    Ok(DataProperty(value:, ..)) -> is_native(st, value, expected)
+    Ok(types.AccessorProperty(..)) | Error(Nil) -> False
+  }
+}
+
+fn is_native(st: Agent, f: JsVal, expected: RegExpNative) -> Bool {
   case classify(f) {
-    KHandle(fh) ->
-      case rt_store.cell_get(st, fh) {
-        SObject(kind: NativeFn(token: RegExpN(RegExpPrototypeExec), ..), ..) ->
-          True
+    KHandle(h) ->
+      case rt_store.cell_get(st, h) {
+        SObject(kind: NativeFn(token: RegExpN(native), ..), ..) ->
+          native == expected
         _ -> False
       }
     _ -> False
   }
 }
 
+// §22.2.7.2 regexpbuiltinexec
 fn builtin_exec(st: Agent, h: Handle, s: JsVal) -> #(JsVal, Agent) {
-  let #(compiled, last_index, st) = ready_to_run(st, h)
-  exec_ready(st, h, compiled, last_index, s)
-}
-
-/// §22.2.7.2 regexpbuiltinexec on a regexp whose lastIndex has been read
-pub fn exec_ready(
-  st: Agent,
-  h: Handle,
-  compiled: CompiledRegExp,
-  last_index: Int,
-  s: JsVal,
-) -> #(JsVal, Agent) {
-  let #(found, s, st) = run_ready(st, h, compiled, last_index, s)
-  case found {
-    NoMatch -> #(mk_null(), st)
-    Match(whole:, groups:) -> build_exec_result(st, compiled, s, whole, groups)
-  }
-}
-
-/// the matcher and lastIndex of a regexp. Reading lastIndex can run anything,
-/// even something that gives the regexp another pattern
-pub fn ready_to_run(st: Agent, h: Handle) -> #(CompiledRegExp, Int, Agent) {
-  case rt_store.cell_get(st, h) {
-    SObject(
-      kind: RegExpObj(compiled: CompiledRegExp(..) as compiled, ..),
-      props:,
-      ..,
-    ) ->
-      case plain_last_index(props) {
-        -1 -> read_ready_to_run(st, h)
-        last_index -> #(compiled, last_index, st)
+  let #(plain, st) = plain(st, h, Itself)
+  case plain {
+    Plain(compiled:, last_index:) -> run(Exec, st, h, compiled, last_index, s)
+    NotPlain -> {
+      let #(last_index, st) =
+        rt_val.get_named(st, mk_object(h), names.last_index, None)
+      let #(last_index, st) = rt_val.to_length(st, last_index)
+      // reading it can have run anything, even what gave the regexp another
+      // pattern
+      let #(compiled, st) = matcher(st, h)
+      let moves = is_global(compiled) || is_sticky(compiled)
+      let from = case moves {
+        True -> offset(s, last_index)
+        False -> 0
       }
-    _ -> read_ready_to_run(st, h)
-  }
-}
-
-fn read_ready_to_run(st: Agent, h: Handle) -> #(CompiledRegExp, Int, Agent) {
-  let #(li_v, st) = rt_val.get_named(st, mk_object(h), names.last_index, None)
-  let #(last_index, st) = rt_val.to_length(st, li_v)
-  let #(compiled, st) = matcher(st, h)
-  #(compiled, last_index, st)
-}
-
-/// `exec_ready` up to the result array, with RegExp's statics left to set. The
-/// string comes back, as the value to read the match from
-pub fn run_ready(
-  st: Agent,
-  h: Handle,
-  compiled: CompiledRegExp,
-  last_index: Int,
-  s: JsVal,
-) -> #(Match, JsVal, Agent) {
-  case compiled {
-    CompiledRegExp(global: False, sticky: False, ..) -> {
-      run_once(st, compiled, s, 0, False)
-    }
-    CompiledRegExp(sticky:, ..) -> {
-      let #(found, s, st) = case last_index > js_string.length(s) {
-        True -> #(NoMatch, s, st)
-        False ->
-          run_once(
-            st,
-            compiled,
-            s,
-            js_string.byte_offset(s, last_index),
-            sticky,
-          )
+      let #(found, st) = find(st, compiled, s, from)
+      let st = case found {
+        _ if !moves -> st
+        NoMatch -> set_last_index(st, h, mk_int(0))
+        Match(whole: #(start, size), ..) ->
+          set_last_index(st, h, mk_int(js_string.index_at(s, start + size)))
       }
       case found {
-        NoMatch -> #(NoMatch, s, set_last_index(st, h, mk_int(0)))
-        Match(whole: #(start, size), ..) -> {
-          let end = js_string.index_at(s, start + size)
-          #(found, s, set_last_index(st, h, mk_int(end)))
-        }
+        NoMatch -> #(mk_null(), st)
+        Match(..) -> exec_answer(st, compiled, s, found)
       }
     }
-    NotCompiled -> #(NoMatch, s, st)
   }
 }
 
-/// one run from a byte offset. A long string is only gone through if that takes
-/// more than a look at it
-pub fn run_once(
-  st: Agent,
-  compiled: CompiledRegExp,
-  s: JsVal,
-  from: Int,
-  sticky: Bool,
-) -> #(Match, JsVal, Agent) {
+pub fn is_global(compiled: CompiledRegExp) -> Bool {
   case compiled {
-    CompiledRegExp(program:, group_count:, ..) ->
-      case run_short(program, group_count, js_string.text(s), from, sticky) {
-        Ok(found) -> #(found, s, st)
-        Error(Nil) -> {
-          let #(Subject(value:, text:, well_formed:), st) = subject(st, s)
-          let found =
-            run_long(program, group_count, text, from, sticky, well_formed)
-          #(found, value, st)
-        }
-      }
-    NotCompiled -> #(NoMatch, s, st)
+    CompiledRegExp(global:, ..) -> global
+    NotCompiled -> False
+  }
+}
+
+pub fn is_sticky(compiled: CompiledRegExp) -> Bool {
+  case compiled {
+    CompiledRegExp(sticky:, ..) -> sticky
+    NotCompiled -> False
   }
 }
 
@@ -1151,8 +1125,8 @@ pub fn matcher(st: Agent, h: Handle) -> #(CompiledRegExp, Agent) {
       st,
     )
     SObject(kind: RegExpObj(source:, flags:, ..), ..) as cell -> {
-      let #(compiled, st) = compile_cached(st, source, flags)
-      let kind = RegExpObj(source:, flags:, compiled:)
+      let #(made, st) = made(st, source, flags)
+      let assert SObject(kind: RegExpObj(compiled:, ..) as kind, ..) = made
       #(compiled, rt_store.cell_set(st, h, SObject(..cell, kind:)))
     }
     _ ->
@@ -1163,22 +1137,17 @@ pub fn matcher(st: Agent, h: Handle) -> #(CompiledRegExp, Agent) {
   }
 }
 
-fn compile_cached(
-  st: Agent,
-  source: String,
-  flags: String,
-) -> #(CompiledRegExp, Agent) {
-  let key = flags <> "/" <> source
-  let cached = case ctor_state(st) {
-    Some(CtorState(compiled:, ..)) -> dict.get(compiled, key)
-    None -> Error(Nil)
-  }
-  case cached {
-    Ok(compiled) -> #(compiled, st)
+/// what `create_literal` makes another of, which is a regexp that hasn't been
+/// touched and has its matcher
+fn made(st: Agent, source: String, flags: String) -> #(Cell, Agent) {
+  case dict.get(memo(st).made, #(source, flags)) {
+    Ok(cell) -> #(cell, st)
     Error(Nil) -> {
+      // a pattern out of a longer text would keep all of it alive
+      let source = copy_text(source)
       let #(program, group_count, named) = compile(source, flags)
       let #(names, st) = group_names(st, named)
-      let fresh =
+      let compiled =
         CompiledRegExp(
           program:,
           group_count:,
@@ -1187,15 +1156,14 @@ fn compile_cached(
           sticky: has_flag(flags, "y"),
           has_indices: has_flag(flags, "d"),
         )
-      let st = {
-        use state <- update_constructor(st, st.realm.regexp.constructor)
-        let cache = case dict.size(state.compiled) < 256 {
-          True -> state.compiled
-          False -> dict.new()
-        }
-        CtorState(..state, compiled: dict.insert(cache, key, fresh))
+      let cell = new_regexp(st, source, flags, compiled)
+      let memo = memo(st)
+      let made = case dict.size(memo.made) < 256 {
+        True -> memo.made
+        False -> dict.new()
       }
-      #(fresh, st)
+      let made = dict.insert(made, #(source, flags), cell)
+      #(cell, remember(st, RegExpMemo(..memo, made:)))
     }
   }
 }
@@ -1221,24 +1189,31 @@ fn group_names(st: Agent, named: List(#(String, Int))) -> #(GroupNames, Agent) {
 fn copy_text(text: String) -> String
 
 /// the array for a match, which is also what RegExp's statics are then about
-pub fn build_exec_result(
+@external(erlang, "arc_rt_regexp_ffi", "exec_answer")
+fn exec_answer(
+  st: Agent,
+  compiled: CompiledRegExp,
+  s: JsVal,
+  found: Match,
+) -> #(JsVal, Agent)
+
+// called by name from arc_rt_regexp_ffi
+/// `exec_answer` when the array tells of names or indices
+pub fn exec_with_names(
   st: Agent,
   compiled: CompiledRegExp,
   s: JsVal,
   whole: #(Int, Int),
   groups: List(#(Int, Int)),
 ) -> #(JsVal, Agent) {
-  let index = js_string.index_at(s, whole.0)
   let #(start, size) = whole
-  let matched = js_string.byte_slice(s, start, size)
+  let index = js_string.index_at(s, start)
   let captured = captures(s, groups)
-  let values = [matched, ..captured]
+  let values = [js_string.byte_slice(s, start, size), ..captured]
   let #(groups_value, st) = groups_object(st, compiled, captured)
   let #(h, st) = case compiled {
     CompiledRegExp(has_indices: True, names:, ..) -> {
       let #(indices, st) = make_indices(st, s, whole, groups, names)
-      let st =
-        update_legacy_statics(st, js_string.text(s), Match(whole:, groups:))
       alloc_array_with_props(st, values, [
         #(names.index, mk_int(index)),
         #(names.input, s),
@@ -1246,19 +1221,7 @@ pub fn build_exec_result(
         #(named("indices"), indices),
       ])
     }
-    _ -> {
-      let cell = exec_result(st, values, index, s, groups_value)
-      let text = js_string.text(s)
-      let statics = LegacyStatics(input: text, subject: text, whole:, groups:)
-      let regexp_statics =
-        dict.insert(
-          st.store.regexp_statics,
-          st.realm.regexp.constructor.id,
-          statics,
-        )
-      let store = Store(..st.store, regexp_statics:)
-      rt_store.cell_new_storing(st, store, cell)
-    }
+    _ -> rt_store.cell_new(st, exec_result(st, values, index, s, groups_value))
   }
   #(mk_object(h), st)
 }
@@ -1282,17 +1245,14 @@ pub fn groups_object(
 fn named_values_object(
   st: Agent,
   names: List(#(PropertyKey, List(Int))),
-  shape: Option(#(Int, types.ShapeOffsets)),
+  shape: Option(types.HeldShape),
   values: List(JsVal),
 ) -> #(JsVal, Agent) {
   case shape {
-    Some(#(shape_id, offsets)) -> {
-      let slots = shape_slots(by_name(names, values))
+    Some(shape) -> {
+      let slots = rt_obj.shape_slots_from(by_name(names, values))
       let #(h, st) =
-        rt_store.cell_new(
-          st,
-          types.SShapedObject(shape_id:, proto: None, slots:, offsets:),
-        )
+        rt_store.cell_new(st, types.SShapedObject(shape:, proto: None, slots:))
       #(mk_object(h), st)
     }
     None -> {
@@ -1367,7 +1327,6 @@ fn alloc_array_with_props(
     kind: ArrayObj(list.length(values)),
     proto: array_proto,
     props: prop_map.from_list(props),
-    symbol_props: [],
     elements: elements.from_list(values),
     extensible: integrity.True,
   )
@@ -1387,15 +1346,10 @@ fn regexp_exec(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
 fn regexp_test(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   let h = require_object(st, this, ".test")
   let #(s, st) = rt_val.to_js_string(st, helpers.first_arg_or_undefined(args))
-  let #(pristine, st) = pristine_exec(st, h)
-  case pristine {
-    True -> {
-      let #(compiled, last_index, st) = ready_to_run(st, h)
-      let #(found, s, st) = run_ready(st, h, compiled, last_index, s)
-      let st = update_legacy_statics(st, js_string.text(s), found)
-      #(mk_bool(found != NoMatch), st)
-    }
-    False -> {
+  let #(plain, st) = plain(st, h, ItselfAndPrototype)
+  case plain {
+    Plain(compiled:, last_index:) -> run(Test, st, h, compiled, last_index, s)
+    NotPlain -> {
       let #(result, st) = exec_abstract(st, this, s)
       #(mk_bool(classify(result) != KNull), st)
     }
@@ -1435,23 +1389,12 @@ fn prototype_compile(
       }
     _ -> pattern_and_flags_from_strings(st, pattern_v, flags_v)
   }
-  validate_pattern_and_flags(st, source, flags)
-  let source = case source {
-    "" -> "(?:)"
-    _ -> source
-  }
+  let #(fresh, st) = regexp_cell(st, source, flags)
+  let assert SObject(kind:, ..) = fresh
   let st =
     rt_store.cell_update(st, h, fn(cell) {
       case cell {
-        SObject(kind: RegExpObj(..), ..) ->
-          SObject(
-            ..cell,
-            kind: RegExpObj(
-              source:,
-              flags: canonical_flags(flags),
-              compiled: NotCompiled,
-            ),
-          )
+        SObject(kind: RegExpObj(..), ..) -> SObject(..cell, kind:)
         _ -> cell
       }
     })
@@ -1466,70 +1409,60 @@ fn not_regexp(st: Agent, method: String) -> a {
   )
 }
 
-/// the matcher of a regexp that has only its lastIndex, a writable one, with
-/// nothing changed on the prototype, so that nobody can tell what is read of it
-/// or called on it
-pub fn plain_matcher(st: Agent, h: Handle) -> #(Option(CompiledRegExp), Agent) {
-  case plain_flags(st, h) {
-    #(Some(_), st) -> {
-      let #(compiled, st) = matcher(st, h)
-      #(Some(compiled), st)
-    }
-    #(None, st) -> #(None, st)
+/// a regexp with its matcher, and its lastIndex if that is an index that can be
+/// written. Nobody can tell what is read of it or called on it
+pub type Plain {
+  Plain(compiled: CompiledRegExp, last_index: Int)
+  NotPlain
+}
+
+/// what is read of a regexp: its lastIndex, or also exec and the flags, which its
+/// prototype has, or also what that has under symbols
+pub type Read {
+  Itself
+  ItselfAndPrototype
+  ItselfAndSymbols
+}
+
+@external(erlang, "arc_rt_regexp_ffi", "plain")
+pub fn plain(st: Agent, h: Handle, read: Read) -> #(Plain, Agent)
+
+// called by name from arc_rt_regexp_ffi
+/// with what `plain` needs to know about a regexp, unless somebody has changed the
+/// prototype
+pub fn looked_into(st: Agent, h: Handle) -> Agent {
+  case untouched_proto(st) {
+    #(None, st) -> st
+    #(Some(_), st) -> matcher(st, h).1
   }
 }
 
-/// whether asking if a regexp is one, as `new RegExp(it)` does, runs no code.
-/// proto_pristine doesn't see a prototype's symbols
-pub fn inherits_plain_match(st: Agent) -> Bool {
-  case rt_store.cell_get(st, st.realm.regexp.prototype) {
-    SObject(symbol_props:, ..) ->
-      case list.key_find(symbol_props, types.symbol_match) {
-        Ok(DataProperty(..)) -> True
-        Ok(types.AccessorProperty(..)) | Error(Nil) -> False
-      }
-    _ -> False
-  }
+pub type Want {
+  Test
+  Exec
+  Search
 }
 
-/// the flags of a regexp that is plain in the way plain_matcher says
-fn plain_flags(st: Agent, h: Handle) -> #(Option(String), Agent) {
-  let proto = st.realm.regexp.prototype
-  case rt_store.cell_get(st, h) {
-    SObject(
-      kind: RegExpObj(flags:, ..),
-      proto: Some(p),
-      props:,
-      symbol_props: [],
-      ..,
-    )
-      if p == proto
-    ->
-      case prop_map.size(props), prop_map.get(props, names.last_index) {
-        1, Ok(DataProperty(writable: True, ..)) ->
-          case proto_pristine(st) {
-            #(True, st) -> #(Some(flags), st)
-            #(False, st) -> #(None, st)
-          }
-        _, _ -> #(None, st)
-      }
-    _ -> #(None, st)
-  }
-}
+/// what a method of a plain regexp gives for a string
+@external(erlang, "arc_rt_regexp_ffi", "run")
+pub fn run(
+  want: Want,
+  st: Agent,
+  h: Handle,
+  compiled: CompiledRegExp,
+  last_index: Int,
+  s: JsVal,
+) -> #(JsVal, Agent)
 
-fn canonical_flags(flags: String) -> String {
-  // zero or one flag is already in order
-  case string.byte_size(flags) <= 1 {
-    True -> flags
-    False ->
-      list.fold(all_flags, "", fn(acc, f) {
-        case has_flag(flags, flag_char(f)) {
-          True -> acc <> flag_char(f)
-          False -> acc
-        }
-      })
-  }
-}
+/// `run`, up to the match that exec would describe
+@external(erlang, "arc_rt_regexp_ffi", "find_plain")
+pub fn find_plain(
+  st: Agent,
+  h: Handle,
+  compiled: CompiledRegExp,
+  last_index: Int,
+  s: JsVal,
+) -> #(Match, Agent)
 
 fn intrinsic_getter(
   st: Agent,
@@ -1538,16 +1471,7 @@ fn intrinsic_getter(
   expected: RegExpNative,
 ) -> Bool {
   case prop_map.get(props, named(name)) {
-    Ok(types.AccessorProperty(get: Some(g), ..)) ->
-      case classify(g) {
-        KHandle(gh) ->
-          case rt_store.cell_get(st, gh) {
-            SObject(kind: NativeFn(token: RegExpN(native), ..), ..) ->
-              native == expected
-            _ -> False
-          }
-        _ -> False
-      }
+    Ok(types.AccessorProperty(get: Some(g), ..)) -> is_native(st, g, expected)
     _ -> False
   }
 }
@@ -1555,19 +1479,6 @@ fn intrinsic_getter(
 pub fn read_flags(st: Agent, rx: JsVal) -> #(String, Agent) {
   let #(flags_v, st) = rt_val.get_named(st, rx, names.flags, None)
   rt_val.to_string(st, flags_v)
-}
-
-// true when rx has no own exec and the proto's exec is the untouched intrinsic
-fn pristine_exec(st: Agent, h: Handle) -> #(Bool, Agent) {
-  let proto = st.realm.regexp.prototype
-  case rt_store.cell_get(st, h) {
-    SObject(kind: RegExpObj(..), proto: Some(p), props:, ..) if p == proto ->
-      case prop_map.has_key(props, names.exec) {
-        True -> #(False, st)
-        False -> proto_pristine(st)
-      }
-    _ -> #(False, st)
-  }
 }
 
 pub fn species_constructor(
@@ -1579,7 +1490,7 @@ pub fn species_constructor(
   case classify(c) {
     KUndef -> #(mk_object(default_ctor), st)
     KHandle(_) -> {
-      let #(s, st) = rt_val.get_symbol(st, c, types.symbol_species)
+      let #(s, st) = rt_val.get_symbol(st, c, names.symbol_species)
       case classify(s) {
         KUndef | KNull -> #(mk_object(default_ctor), st)
         KHandle(_) -> #(s, st)

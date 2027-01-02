@@ -179,7 +179,14 @@ pub type UnitPart {
 }
 
 pub fn parts_to_string(parts: List(Part)) -> String {
-  parts |> list.map(fn(p) { p.value }) |> string.concat
+  parts_text(parts, "")
+}
+
+fn parts_text(parts: List(Part), text: String) -> String {
+  case parts {
+    [] -> text
+    [Part(value:, ..), ..rest] -> parts_text(rest, text <> value)
+  }
 }
 
 pub fn unit_parts_to_string(parts: List(UnitPart)) -> String {
@@ -368,6 +375,12 @@ pub fn format_number_parts(opts: NumberFormatOptions, x: Float) -> List(Part) {
   format_decimal_parts(opts, negative, dec)
 }
 
+pub fn format_integer_parts(opts: NumberFormatOptions, n: Int) -> List(Part) {
+  let digits = int.to_string(int.absolute_value(n))
+  let dec = trimmed(digits, exponent: string.byte_size(digits))
+  format_decimal_parts(opts, n < 0, dec)
+}
+
 pub fn format_decimal_string_parts(
   opts: NumberFormatOptions,
   s: String,
@@ -393,7 +406,6 @@ fn format_decimal_parts(
     StylePercent -> Decimal(..dec, exponent: dec.exponent + 2)
     StyleDecimal | StyleCurrency(..) | StyleUnit(..) -> dec
   }
-  let dec = normalize(dec)
   let key = opts.locale
   let #(mantissa, exponent, suffix) = case opts.notation, dec.digits {
     _, "" | NotationStandard, _ -> #(dec, 0, no_compact_suffix)
@@ -594,18 +606,14 @@ fn wrap_affixes(
   is_nan is_nan: Bool,
 ) -> List(Part) {
   let key = opts.locale
-  let zero = !is_nan && !negative && is_zero_parts(core)
-  let neg_zero = negative && is_zero_parts(core)
   let show_minus = case opts.sign_display {
     SignNever -> False
-    SignAlways -> negative
-    SignExceptZero -> negative && !neg_zero
-    SignNegative -> negative && !neg_zero
-    SignAuto -> negative
+    SignAlways | SignAuto -> negative
+    SignExceptZero | SignNegative -> negative && !is_zero_parts(core)
   }
   let show_plus = case opts.sign_display, is_nan {
     SignAlways, _ -> !negative
-    SignExceptZero, False -> !negative && !zero
+    SignExceptZero, False -> !negative && !is_zero_parts(core)
     SignExceptZero, True -> False
     SignAuto, _ | SignNever, _ | SignNegative, _ -> False
   }
@@ -738,17 +746,22 @@ fn unit_affixes(
 }
 
 pub fn plural_operands(parts: List(Part)) -> #(String, String) {
-  let digits_of = fn(want: PartType) {
-    parts
-    |> list.filter_map(fn(p: Part) {
-      case p.type_ == want {
-        True -> Ok(p.value)
-        False -> Error(Nil)
-      }
-    })
-    |> string.join("")
+  plural_operands_loop(parts, "", "")
+}
+
+fn plural_operands_loop(
+  parts: List(Part),
+  integer: String,
+  fraction: String,
+) -> #(String, String) {
+  case parts {
+    [] -> #(integer, fraction)
+    [Part(PartInteger, text), ..rest] ->
+      plural_operands_loop(rest, integer <> text, fraction)
+    [Part(PartFraction, text), ..rest] ->
+      plural_operands_loop(rest, integer, fraction <> text)
+    [_, ..rest] -> plural_operands_loop(rest, integer, fraction)
   }
-  #(digits_of(PartInteger), digits_of(PartFraction))
 }
 
 fn is_one_parts(parts: List(Part)) -> Bool {
@@ -993,54 +1006,11 @@ fn decimal_of_float(x: Float) -> Decimal {
   parse_decimal(rt_val.js_format_float(x))
 }
 
-fn parse_decimal(s: String) -> Decimal {
-  let #(base, e) = case string.split_once(s, "e") {
-    Ok(#(b, ex)) -> #(b, parse_exp(ex))
-    Error(Nil) ->
-      case string.split_once(s, "E") {
-        Ok(#(b, ex)) -> #(b, parse_exp(ex))
-        Error(Nil) -> #(s, 0)
-      }
-  }
-  let #(int_part, frac_part) = case string.split_once(base, ".") {
-    Ok(#(i, f)) -> #(i, f)
-    Error(Nil) -> #(base, "")
-  }
-  let digits = int_part <> frac_part
-  let exponent = string.byte_size(int_part) + e
-  normalize(Decimal(digits:, exponent:))
-}
+@external(erlang, "arc_rt_decimal_ffi", "parse")
+fn parse_decimal(s: String) -> Decimal
 
-fn parse_exp(s: String) -> Int {
-  case s {
-    "+" <> rest -> parse_int_or_zero(rest)
-    _ -> parse_int_or_zero(s)
-  }
-}
-
-fn normalize(dec: Decimal) -> Decimal {
-  let #(digits, exponent) = strip_leading(dec.digits, dec.exponent)
-  let digits = strip_trailing(digits)
-  case digits {
-    "" -> zero_decimal
-    _ -> Decimal(digits:, exponent:)
-  }
-}
-
-fn strip_leading(digits: String, exp: Int) -> #(String, Int) {
-  case digits {
-    "0" <> rest -> strip_leading(rest, exp - 1)
-    _ -> #(digits, exp)
-  }
-}
-
-fn strip_trailing(digits: String) -> String {
-  case string.ends_with(digits, "0") {
-    True ->
-      strip_trailing(utf8.byte_slice(digits, 0, string.byte_size(digits) - 1))
-    False -> digits
-  }
-}
+@external(erlang, "arc_rt_decimal_ffi", "trim")
+fn trimmed(digits: String, exponent exponent: Int) -> Decimal
 
 fn round_to_leading_digits(
   dec: Decimal,
@@ -1120,8 +1090,7 @@ fn rebuild_rounded(dec: Decimal, keep: Int, rounded: Int) -> Decimal {
     True -> zero_decimal
     False -> {
       let s = int.to_string(rounded)
-      let exponent = dec.exponent - keep + string.byte_size(s)
-      normalize(Decimal(digits: s, exponent:))
+      trimmed(s, exponent: dec.exponent - keep + string.byte_size(s))
     }
   }
 }
@@ -1166,10 +1135,7 @@ fn round_fraction(
     True -> zero_decimal
     False -> {
       let s = int.to_string(rounded)
-      normalize(Decimal(
-        digits: s,
-        exponent: string.byte_size(s) - fraction_digits,
-      ))
+      trimmed(s, exponent: string.byte_size(s) - fraction_digits)
     }
   }
 }
@@ -1259,15 +1225,11 @@ fn format_digits(
   let key = opts.locale
   let int_text =
     string.repeat("0", opts.min_int - string.byte_size(int_text)) <> int_text
-  let int_parts = group_integer(opts, int_text)
-  case frac_text {
-    "" -> int_parts
-    _ ->
-      list.append(int_parts, [
-        Part(PartDecimal, decimal_sep(key)),
-        Part(PartFraction, frac_text),
-      ])
+  let fraction = case frac_text {
+    "" -> []
+    _ -> [Part(PartDecimal, decimal_sep(key)), Part(PartFraction, frac_text)]
   }
+  group_integer(opts, int_text, fraction)
 }
 
 fn prefer_sig(
@@ -1323,102 +1285,60 @@ fn render_frac(
 ) -> #(String, String) {
   let rounded =
     round_fraction(dec, frac.max, rounding_increment, mode, negative)
-  let #(i, f) = split_integer_fraction(rounded, frac.max)
-  #(i, strip_frac_to_min(f, frac.min))
+  split_integer_fraction(rounded, frac.min)
 }
 
 fn count_sig(int_text: String, frac_text: String) -> Int {
-  let all = int_text <> frac_text
-  let #(stripped, _) = strip_leading(all, 0)
-  string.byte_size(stripped)
+  string.byte_size(without_leading_zeros(int_text <> frac_text))
 }
 
-fn strip_frac_to_min(frac: String, min: Int) -> String {
-  case string.byte_size(frac) > min && string.ends_with(frac, "0") {
-    True ->
-      strip_frac_to_min(
-        utf8.byte_slice(frac, 0, string.byte_size(frac) - 1),
-        min,
-      )
-    False -> frac <> string.repeat("0", min - string.byte_size(frac))
+fn without_leading_zeros(digits: String) -> String {
+  case digits {
+    "0" <> rest -> without_leading_zeros(rest)
+    _ -> digits
   }
 }
 
-fn group_integer(opts: NumberFormatOptions, int_text: String) -> List(Part) {
-  let key = opts.locale
+fn group_integer(
+  opts: NumberFormatOptions,
+  int_text: String,
+  fraction: List(Part),
+) -> List(Part) {
   let n = string.byte_size(int_text)
   let grouped = case opts.use_grouping {
     GroupingNever -> False
-    GroupingAlways -> n > 3
     GroupingMin2 -> n > 4
-    GroupingAuto -> n > 3
+    GroupingAlways | GroupingAuto -> n > 3
   }
   case grouped {
-    False -> [Part(PartInteger, int_text)]
+    False -> [Part(PartInteger, int_text), ..fraction]
     True -> {
-      let groups = case indian_grouping(key) {
-        True -> split_groups_indian(int_text)
-        False -> split_groups(int_text)
+      let others = case indian_grouping(opts.locale) {
+        True -> 2
+        False -> 3
       }
-      let sep = group_sep(key)
-      groups
-      |> list.map(fn(g) { [Part(PartGroup, sep), Part(PartInteger, g)] })
-      |> list.flatten
-      |> list.drop(1)
+      groups(int_text, 3, others, group_sep(opts.locale), fraction)
     }
   }
 }
 
-fn split_groups(s: String) -> List(String) {
-  let n = string.byte_size(s)
-  let first = { n - 1 } % 3 + 1
-  let head = utf8.byte_slice(s, 0, first)
-  split_groups_loop(utf8.byte_slice(s, first, n - first), [head])
-}
-
-fn split_groups_loop(s: String, acc: List(String)) -> List(String) {
-  case s {
-    "" -> list.reverse(acc)
-    _ ->
-      split_groups_loop(utf8.byte_slice(s, 3, string.byte_size(s) - 3), [
-        utf8.byte_slice(s, 0, 3),
-        ..acc
-      ])
-  }
-}
-
-fn split_groups_indian(s: String) -> List(String) {
-  let n = string.byte_size(s)
-  case n <= 3 {
-    True -> [s]
+// from the last group, which has `size` digits, to the first. `others` is the
+// size of every other one
+fn groups(
+  digits: String,
+  size: Int,
+  others: Int,
+  sep: String,
+  after: List(Part),
+) -> List(Part) {
+  let before = string.byte_size(digits) - size
+  case before <= 0 {
+    True -> [Part(PartInteger, digits), ..after]
     False -> {
-      let head = utf8.byte_slice(s, 0, n - 3)
-      let tail = utf8.byte_slice(s, n - 3, 3)
-      list.append(split_pairs(head), [tail])
+      let group = Part(PartInteger, utf8.byte_slice(digits, before, size))
+      let after = [Part(PartGroup, sep), group, ..after]
+      groups(utf8.byte_slice(digits, 0, before), others, others, sep, after)
     }
-  }
-}
-
-fn split_pairs(s: String) -> List(String) {
-  let n = string.byte_size(s)
-  case n <= 2 {
-    True -> [s]
-    False -> {
-      let first = { n - 1 } % 2 + 1
-      let head = utf8.byte_slice(s, 0, first)
-      split_pairs_loop(utf8.byte_slice(s, first, n - first), [head])
-    }
-  }
-}
-
-fn split_pairs_loop(s: String, acc: List(String)) -> List(String) {
-  case s {
-    "" -> list.reverse(acc)
-    _ ->
-      split_pairs_loop(utf8.byte_slice(s, 2, string.byte_size(s) - 2), [
-        utf8.byte_slice(s, 0, 2),
-        ..acc
-      ])
   }
 }
 

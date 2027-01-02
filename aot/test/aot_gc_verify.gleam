@@ -254,15 +254,14 @@ fn inspect_roots() {
   io.println("")
   io.println("═══ agent_roots includes global object? ═══")
   let st = new_agent()
-  let types.Handle(global_id) = st.realm.global_object
   let roots = rt_gc.agent_roots(st)
   let n = list.length(roots)
-  let has_global = list.contains(roots, global_id)
+  let has_global = list.contains(roots, st.realm.global_object)
   io.println(
     "  roots count = "
     <> int.to_string(n)
     <> "  global_object.id = "
-    <> int.to_string(global_id)
+    <> int.to_string(types.handle_id(st.realm.global_object))
     <> "  in roots? "
     <> case has_global {
       True -> "YES"

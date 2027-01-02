@@ -6,7 +6,7 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, DataProperty, KHandle, KStr, SObject,
-  StringKey, classify, mk_object, mk_string,
+  classify, mk_object, mk_string,
 }
 import gleam/option.{type Option, None, Some}
 
@@ -150,13 +150,7 @@ pub fn clear_module_registrations(st: Agent, spec: String) -> Agent {
 }
 
 fn cache_object(st: Agent, property: PropertyKey) -> Option(Handle) {
-  case
-    rt_obj.ordinary_own_property(
-      st,
-      st.realm.global_object,
-      StringKey(property),
-    )
-  {
+  case rt_obj.ordinary_own_property(st, st.realm.global_object, property) {
     Some(DataProperty(value:, ..)) ->
       case classify(value) {
         KHandle(h) -> Some(h)
@@ -168,7 +162,7 @@ fn cache_object(st: Agent, property: PropertyKey) -> Option(Handle) {
 
 fn read_entry(st: Agent, property: PropertyKey, key: String) -> Option(JsVal) {
   use cache <- option.then(cache_object(st, property))
-  case rt_obj.ordinary_own_property(st, cache, StringKey(named(key))) {
+  case rt_obj.ordinary_own_property(st, cache, named(key)) {
     Some(DataProperty(value:, ..)) -> Some(value)
     _ -> None
   }
@@ -233,7 +227,7 @@ fn clear_entry(st: Agent, property: PropertyKey, key: String) -> Agent {
   case cache_object(st, property) {
     None -> st
     Some(cache) -> {
-      let #(deleted, st) = rt_obj.delete_prop(st, cache, StringKey(named(key)))
+      let #(deleted, st) = rt_obj.delete_prop(st, cache, named(key))
       case deleted {
         True -> st
         False -> panic as "arc/module/registry: cache entry refused deletion"

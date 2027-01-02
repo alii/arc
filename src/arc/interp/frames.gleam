@@ -3,7 +3,7 @@ import arc/interp/state.{
   type Frame, Direct, Outermost, SavedAllRegs, SavedCont, SavedFrame, SavedRegs,
   SavedThread,
 }
-import arc/rt/bytecode.{type FuncTemplate, type SuspendedFrame}
+import arc/rt/bytecode.{type FuncTemplate}
 import arc/rt/types.{type Agent, type FrameInfo, Agent, FrameInfo, Unlisted}
 import gleam/int
 import gleam/option
@@ -47,8 +47,8 @@ pub fn name_top(agent: Agent, template: FuncTemplate) -> Agent {
 }
 
 /// the line of the await or yield that a frame waits at
-pub fn suspended_line(frame: SuspendedFrame) -> Int {
-  line_table.at(frame.pc - 1, frame.template.lines)
+pub fn suspended_line(template: FuncTemplate, pc: Int) -> Int {
+  line_table.at(pc - 1, template.lines)
 }
 
 // catch frames and call_depth up with the calls threaded code made
@@ -91,7 +91,7 @@ pub fn set_top_line(frames: List(FrameInfo), line: Int) -> List(FrameInfo) {
 pub fn innermost_unit(agent: Agent) -> Int {
   case agent.frames {
     [FrameInfo(unit_id:, ..), ..] -> unit_id
-    [Unlisted(innermost:, ..), ..] -> running(innermost).unit_id
+    [Unlisted(innermost:, ..), ..] -> running(innermost).unit.id
     [] -> no_unit
   }
 }
@@ -122,7 +122,7 @@ fn pending_frames(
     _, _ if wanted <= 0 -> []
     _, _ if behind <= 0 -> set_top_line(frames, line)
     _, Outermost | _, Direct -> [
-      frame_info_at(frame.func, frame.unit_id, line),
+      frame_info_at(frame.func, frame.unit.id, line),
       ..frames
     ]
     _, SavedFrame(caller:, pc:, ..)
@@ -131,7 +131,7 @@ fn pending_frames(
     | _, SavedAllRegs(caller:, pc:, ..)
     | _, SavedCont(caller:, pc:, ..)
     -> [
-      frame_info_at(frame.func, frame.unit_id, line),
+      frame_info_at(frame.func, frame.unit.id, line),
       ..pending_frames(
         frames,
         caller,
@@ -174,7 +174,8 @@ pub fn resettle(
   {
     True -> agent
     False -> {
-      let gc_at = int.min(agent.gc_at, gc_at)
+      // due, but not by how much, as is_due_in_run would take that for the next run's
+      let gc_at = int.min(agent.gc_at, int.max(gc_at, agent.next_id))
       Agent(..agent, frames:, call_depth: depth, gc_at:)
     }
   }
