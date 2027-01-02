@@ -8,7 +8,7 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type Realm, type Test262Native, Agent,
   ArrayBufferDetach262, ArrayBufferN, DataProperty, Ordinary, Realm, ScriptEval,
-  Test262CreateRealm, Test262EvalScript, Test262Gc, Test262N, mk_object,
+  Store, Test262CreateRealm, Test262EvalScript, Test262Gc, Test262N, mk_object,
   mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
@@ -52,6 +52,7 @@ fn enter(st: Agent, id: Handle) -> Agent {
 }
 
 pub fn install_test262(st: Agent, realm: Realm) -> #(Handle, Agent) {
+  let roots = st.store.roots
   let fn_proto = realm.function.prototype
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -81,7 +82,8 @@ pub fn install_test262(st: Agent, realm: Realm) -> #(Handle, Agent) {
       enumerable: True,
       configurable: True,
     )
-  #(h, st)
+  // the realm's global object has them, and goes with it
+  #(h, Agent(..st, store: Store(..st.store, roots:)))
 }
 
 pub fn dispatch_test262(
