@@ -805,7 +805,7 @@ fn string_split_parts(
       let #(sep, st) = rt_val.to_string(st, sep_val)
       case lim {
         0 -> realm_ops.new_array(st, [])
-        _ -> realm_ops.new_array(st, js_string.split(s, sep, lim))
+        _ -> realm_ops.new_array_of(st, js_string.split(s, sep, lim))
       }
     }
   }

@@ -6,7 +6,7 @@
          char_at_offset/2, replacement_codepoint/0]).
 -export([find/3, find_last/3, is_at/3, index_of/3, contains/3, has_byte/2]).
 -export([slice/3, explode/1]).
--export([matches/3, split/3, repeat/2, replace_literal/4]).
+-export([matches/3, split/3, next_parts/1, repeat/2, replace_literal/4]).
 -export([ascii_upper/1, ascii_lower/1, uppercase/1, lowercase/1]).
 -export([trim_js_ws/1, trim_leading_js_ws/1, trim_trailing_js_ws/1]).
 
@@ -17,6 +17,7 @@
 -define(LAST_CHUNK, 65536).
 -define(SHORT_SEARCH, 64).
 -define(FEW_PARTS, 16).
+-define(WINDOW, 65536).
 
 char_at(Bin, Idx) ->
     case string_codepoint_at(Bin, Idx) of
@@ -201,6 +202,21 @@ parts(Hay, Sep, From, Lim) ->
     case find(Hay, Sep, From) of
         nomatch -> [?PIECE(Hay, From, (byte_size(Hay) - From))];
         At -> [?PIECE(Hay, From, (At - From)) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
+    end.
+
+%% a few parts at a time: those that end in the next window of Hay, and what to go on
+%% with or done. The first begins at Start, and no Sep between there and Seen
+next_parts({Hay, Sep, Start, Seen, Lim}) ->
+    To = min(Seen + ?WINDOW + byte_size(Sep), byte_size(Hay)),
+    Parts = binary:split(binary_part(Hay, Start, To - Start), Sep,
+                         [global, {scope, {Seen - Start, To - Seen}}]),
+    case erlang:length(Parts) - 1 of
+        N when N >= Lim -> {lists:sublist(Parts, Lim), done};
+        _ when To =:= byte_size(Hay) -> {Parts, done};
+        N ->
+            {Ended, [Begun]} = lists:split(N, Parts),
+            Start1 = To - byte_size(Begun),
+            {Ended, {Hay, Sep, Start1, max(Start1, To - byte_size(Sep) + 1), Lim - N}}
     end.
 
 %% search is non-empty
