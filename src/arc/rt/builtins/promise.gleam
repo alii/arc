@@ -338,8 +338,8 @@ fn resolve_with_constructor(
 ) -> #(JsVal, Agent) {
   case c == mk_object(st.realm.promise.constructor) {
     True -> {
-      let #(h, st) = rt_async.new_promise(st)
-      #(mk_object(h), rt_async.promise_resolve(st, h, val))
+      let #(h, st) = rt_async.resolved(st, val)
+      #(mk_object(h), st)
     }
     False -> {
       let #(cap, st) = new_capability_from_constructor(st, c)
