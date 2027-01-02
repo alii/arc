@@ -1790,10 +1790,13 @@ const shims = {
   }),
   \"internal/encoding\": () => {
     const has = loop.modules.has(\"spark:encoding\");
-    const { TextEncoder, TextDecoder } = has ? loop.modules.load(\"spark:encoding\") : {};
+    const { TextEncoder, TextDecoder, getEncodingFromLabel } = has
+      ? loop.modules.load(\"spark:encoding\")
+      : {};
     return {
       TextEncoder,
       TextDecoder,
+      getEncodingFromLabel,
       getUtf8Decoder: () => new TextDecoder(),
     };
   },
@@ -26100,39 +26103,13 @@ const {
   inspect,
 } = require(\"spark:errors\");
 
-const utf8Labels = new Set([
-  \"unicode-1-1-utf-8\",
-  \"unicode11utf8\",
-  \"unicode20utf8\",
-  \"utf8\",
-  \"utf-8\",
-  \"x-unicode20utf8\",
-]);
+// the name of the encoding, or undefined if the label isn't one's
+const getEncodingFromLabel = native.encodingOf;
 
-function trimAsciiWhitespace(label) {
-  let s = 0;
-  let e = label.length;
-  while (
-    s < e &&
-    (label[s] === \"\\u0009\" ||
-      label[s] === \"\\u000a\" ||
-      label[s] === \"\\u000c\" ||
-      label[s] === \"\\u000d\" ||
-      label[s] === \" \")
-  ) {
-    s++;
+function validateOptions(options) {
+  if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
+    throw invalidArgType(\"options\", \"Object\", options);
   }
-  while (
-    e > s &&
-    (label[e - 1] === \"\\u0009\" ||
-      label[e - 1] === \"\\u000a\" ||
-      label[e - 1] === \"\\u000c\" ||
-      label[e - 1] === \"\\u000d\" ||
-      label[e - 1] === \" \")
-  ) {
-    e--;
-  }
-  return label.slice(s, e);
 }
 
 function invalidThis(type) {
@@ -26177,21 +26154,11 @@ class TextEncoder {
 
   // `read` counts string positions the way this engine indexes strings
   #encodeInto(src, dest) {
-    const whole = new Uint8Array(native.encode(src));
-    if (whole.length <= dest.length) {
-      dest.set(whole);
-      return { read: src.length, written: whole.length };
-    }
-    let read = 0;
-    let written = 0;
-    for (const character of src) {
-      const size = native.encode(character).byteLength;
-      if (written + size > dest.length) break;
-      written += size;
-      read += character.length;
-    }
-    dest.set(whole.subarray(0, written));
-    return { read, written };
+    const [buffer, read] = native.encodeUpTo(src, dest.length);
+    const bytes = new Uint8Array(buffer);
+    // a detached one takes nothing
+    if (bytes.length > 0) dest.set(bytes);
+    return { read, written: bytes.length };
   }
 
   get encoding() {
@@ -26214,40 +26181,77 @@ class TextEncoder {
 const empty = new Uint8Array(0);
 
 const kDecoder = Symbol(\"decoder\");
+const kFlags = Symbol(\"flags\");
+const kHandle = Symbol(\"handle\");
 
 class TextDecoder {
   // node marks its decoders this way, and inspect shows it
   [kDecoder] = true;
+  #encoding;
   #fatal;
   #ignoreBOM;
   #bomSeen = false;
-  #pending = empty;
+  // what the last decode call left for the next one, which only the native reads
+  #pending;
 
   constructor(encoding = \"utf-8\", options = {}) {
     encoding = `${encoding}`;
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    if (
-      !utf8Labels.has(encoding) &&
-      !utf8Labels.has(trimAsciiWhitespace(encoding.toLowerCase()))
-    ) {
+    validateOptions(options);
+    const name = getEncodingFromLabel(encoding);
+    // replacement is an encoding, but not one to decode with
+    if (name === undefined || name === \"replacement\") {
       throw rangeError(
         \"ERR_ENCODING_NOT_SUPPORTED\",
-        `The \"${encoding}\" encoding is not supported`,
+        `The \"${name ?? encoding}\" encoding is not supported`,
       );
     }
+    this.#encoding = name;
     this.#fatal = Boolean(options?.fatal);
     this.#ignoreBOM = Boolean(options?.ignoreBOM);
   }
 
   static #check(decoder) {
-    if (decoder == null || !(#fatal in decoder)) throw invalidThis(\"TextDecoder\");
+    if (decoder?.[kDecoder] !== true) throw invalidThis(\"TextDecoder\");
+  }
+
+  decode(input = empty, options = {}) {
+    TextDecoder.#check(this);
+    validateOptions(options);
+    const stream = Boolean(options?.stream);
+    if (
+      !ArrayBuffer.isView(input) &&
+      !(input instanceof ArrayBuffer) &&
+      !(input instanceof SharedArrayBuffer)
+    ) {
+      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
+    }
+
+    const decoded = native.decode(this.#encoding, this.#pending, input, this.#fatal, stream);
+    if (decoded === undefined) {
+      this.#pending = undefined;
+      this.#bomSeen = false;
+      throw typeError(
+        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
+        `The encoded data was not valid for encoding ${this.#encoding}`,
+      );
+    }
+
+    let text = decoded[0];
+    this.#pending = decoded[1];
+    if (!this.#bomSeen && text !== \"\") {
+      // the others have no byte order to mark
+      if (!this.#ignoreBOM && text[0] === \"\\uFEFF\" && this.#encoding.startsWith(\"utf-\")) {
+        text = text.slice(1);
+      }
+      this.#bomSeen = true;
+    }
+    if (!stream) this.#bomSeen = false;
+    return text;
   }
 
   get encoding() {
     TextDecoder.#check(this);
-    return \"utf-8\";
+    return this.#encoding;
   }
 
   get fatal() {
@@ -26255,7 +26259,12 @@ class TextDecoder {
     return this.#fatal;
   }
 
-  [kInspect](depth) {
+  get ignoreBOM() {
+    TextDecoder.#check(this);
+    return this.#ignoreBOM;
+  }
+
+  [kInspect](depth, opts) {
     TextDecoder.#check(this);
     if (typeof depth === \"number\" && depth < 0) return this;
     const constructor = getConstructorOf(this) || TextDecoder;
@@ -26263,63 +26272,29 @@ class TextDecoder {
     obj.encoding = this.encoding;
     obj.fatal = this.fatal;
     obj.ignoreBOM = this.ignoreBOM;
+    if (opts.showHidden) {
+      // how node holds the options for icu, whose converter is the handle
+      obj[kFlags] = (this.fatal ? 2 : 0) | (this.ignoreBOM ? 4 : 0);
+      obj[kHandle] = undefined;
+    }
     return `${constructor.name} ${inspect(obj)}`;
-  }
-
-  get ignoreBOM() {
-    TextDecoder.#check(this);
-    return this.#ignoreBOM;
-  }
-
-  decode(input = empty, options = {}) {
-    TextDecoder.#check(this);
-    let bytes;
-    if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) {
-      bytes = new Uint8Array(input);
-    } else if (ArrayBuffer.isView(input)) {
-      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    } else {
-      throw invalidArgType(\"input\", [\"ArrayBuffer\", \"ArrayBufferView\"], input);
-    }
-    if (options !== null && typeof options !== \"object\" && typeof options !== \"function\") {
-      throw invalidArgType(\"options\", \"Object\", options);
-    }
-    const stream = Boolean(options?.stream);
-
-    if (this.#pending.length > 0) {
-      const joined = new Uint8Array(this.#pending.length + bytes.length);
-      joined.set(this.#pending);
-      joined.set(bytes, this.#pending.length);
-      bytes = joined;
-      this.#pending = empty;
-    }
-
-    const decoded = native.decode(bytes, this.#fatal, stream);
-    if (decoded === undefined) {
-      this.#bomSeen = false;
-      const error = typeError(
-        \"ERR_ENCODING_INVALID_ENCODED_DATA\",
-        \"The encoded data was not valid for encoding utf-8\",
-      );
-      throw error;
-    }
-
-    let text = decoded[0];
-    const leftover = decoded[1];
-    if (leftover > 0) {
-      this.#pending = bytes.slice(bytes.length - leftover);
-    }
-
-    if (!this.#bomSeen && text.length > 0) {
-      if (!this.#ignoreBOM && text[0] === \"﻿\") text = text.slice(1);
-      this.#bomSeen = true;
-    }
-    if (!stream) this.#bomSeen = false;
-    return text;
   }
 }
 
-module.exports = { TextEncoder, TextDecoder };
+// node has the methods and getters of both enumerable, as a browser does
+function describe(constructor, names) {
+  for (const name of names) {
+    Object.defineProperty(constructor.prototype, name, { enumerable: true });
+  }
+  Object.defineProperty(constructor.prototype, Symbol.toStringTag, {
+    configurable: true,
+    value: constructor.name,
+  });
+}
+describe(TextEncoder, [\"encode\", \"encodeInto\", \"encoding\"]);
+describe(TextDecoder, [\"decode\", \"encoding\", \"fatal\", \"ignoreBOM\"]);
+
+module.exports = { TextEncoder, TextDecoder, getEncodingFromLabel };
 "
 }
 

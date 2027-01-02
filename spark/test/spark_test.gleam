@@ -1849,6 +1849,78 @@ pub fn text_decoder_streams_across_chunks_test() {
     == ["\"\"", "\"\u{20ac}\"", "\"\"", "\"\u{fffd}\"", "\"hi\""]
 }
 
+pub fn text_decoder_knows_every_encoding_test() {
+  // at once and a byte at a time. Where node differs it strays from the standard
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const samples = [
+        ['latin1', 0x80, 0xe9, 0x41], [' KOI8-R\\n', 0xf0, 0xd2], ['x-user-defined', 0x41, 0x80],
+        ['visual', 0xe0, 0xa1], ['utf-16', 0x2d, 0x4e, 0x00, 0xd8, 0x61, 0x00, 0x62],
+        ['unicodefffe', 0xd8, 0x3d, 0xde, 0x00, 0x00, 0x61], ['GBK', 0x80, 0xd6, 0xd0, 0x81, 0x30, 0x81, 0x30],
+        ['gb18030', 0x90, 0x30, 0x81, 0x30, 0x81, 0x30, 0x41], ['big5', 0xa4, 0xa4, 0x88, 0x62, 0x81, 0x40],
+        ['x-sjis', 0x93, 0xfa, 0xb1, 0xf0, 0x40, 0x81], ['euc-jp', 0xc6, 0xfc, 0x8e, 0xb1, 0x8f, 0xb0, 0xa1],
+        ['iso-2022-jp', 0x1b, 0x24, 0x42, 0x46, 0x7c, 0x1b, 0x28, 0x4a, 0x5c, 0x1b, 0x28, 0x42, 0x5c, 0x1b, 0x28],
+        ['korean', 0xc7, 0xd1, 0x20, 0xc7, 0x41],
+      ];
+      for (const [label, ...bytes] of samples) {
+        const decoder = new TextDecoder(label);
+        const text = decoder.decode(new Uint8Array(bytes));
+        let parts = '';
+        for (const byte of bytes) parts += decoder.decode(new Uint8Array([byte]), { stream: true });
+        parts += decoder.decode();
+        out.push(`${decoder.encoding} ${text} ${parts === text}`);
+      }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "windows-1252 €éA true", "koi8-r Пр true", "x-user-defined A\u{f780} true",
+      "iso-8859-8 א\u{fffd} true", "utf-16le 中\u{fffd}a\u{fffd} true",
+      "utf-16be 😀a true", "gbk €中\u{80} true",
+      "gb18030 \u{10000}\u{fffd}0A true", "big5 中\u{ca}\u{304}\u{fffd}@ true",
+      "shift_jis 日ｱ\u{e000}\u{fffd} true", "euc-jp 日ｱ丂 true",
+      "iso-2022-jp 日¥\\\u{fffd}( true", "euc-kr 한 \u{fffd}A true",
+    ]
+}
+
+pub fn text_decoder_options_work_for_every_encoding_test() {
+  let rt = run_commonjs(node_runtime(), describe <> "
+        const bytes = (...list) => new Uint8Array(list);
+        const fatal = new TextDecoder('shift_jis', { fatal: true });
+        out.push(describe(() => fatal.decode(bytes(0x93), { stream: true }).length));
+        out.push(describe(() => fatal.decode(bytes(0xfa))));
+        out.push(describe(() => fatal.decode(bytes(0x93))));
+        out.push(describe(() => fatal.decode(bytes(0x41))));
+        out.push(describe(() => new TextDecoder('greek', { fatal: true }).decode(bytes(0xff))));
+        for (const ignoreBOM of [false, true]) {
+          const wide = new TextDecoder('utf-16le', { ignoreBOM });
+          const chunks = [bytes(0xff), bytes(0xfe, 0xff), bytes(0xfe, 0x61, 0)];
+          out.push(chunks.map((chunk, i) => wide.decode(chunk, { stream: i < 2 })).join('|'));
+        }
+        out.push(describe(() => new TextDecoder('hz-gb-2312')));
+        out.push(describe(() => new TextDecoder('\\u212aoi8-r')));
+        out.push(Object.keys(TextDecoder.prototype).join(), Object.keys(TextEncoder.prototype).join());
+        out.push(String(new TextDecoder()), String(new TextEncoder()));
+        const hidden = require('util').inspect(new TextDecoder('ascii', { fatal: true }), { showHidden: true });
+        out.push(hidden.replace(/\\s+/g, ' '));
+        ")
+  assert out_lines(rt)
+    == [
+      "ok 0", "ok 日",
+      "TypeError [ERR_ENCODING_INVALID_ENCODED_DATA]: The encoded data was not valid for encoding shift_jis code",
+      "ok A",
+      "TypeError [ERR_ENCODING_INVALID_ENCODED_DATA]: The encoded data was not valid for encoding iso-8859-7 code",
+      "||\u{feff}a", "|\u{feff}|\u{feff}a",
+      "RangeError [ERR_ENCODING_NOT_SUPPORTED]: The \"replacement\" encoding is not supported code",
+      "RangeError [ERR_ENCODING_NOT_SUPPORTED]: The \"\u{212a}oi8-r\" encoding is not supported code",
+      "decode,encoding,fatal,ignoreBOM", "encoding,encode,encodeInto",
+      "[object TextDecoder]", "[object TextEncoder]",
+      "TextDecoder { encoding: 'windows-1252', fatal: true, ignoreBOM: false, Symbol(flags): 2, Symbol(handle): undefined }",
+    ]
+}
+
 pub fn encoding_globals_exist_only_when_asked_for_test() {
   let without = start_on(blank_engine(), [])
   assert run(without, "typeof TextEncoder + typeof TextDecoder").0
