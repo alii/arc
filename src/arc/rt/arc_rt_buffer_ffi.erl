@@ -5,8 +5,8 @@
 %% whole numbers are written there or one of floats, which take less work to copy
 -module(arc_rt_buffer_ffi).
 -export([chunked/2, zeros/2, join/1, locate/3, read_region/3, write_region/3, update/4,
-         storage/2, stored/3, element_at/5, next_element/3, number_at/3, elements_from/3,
-         is_in_bounds/2, size_of/1, with_element/6, with_number/5]).
+         storage/2, stored/3, element_at/5, next_element/3, number_at/3, numbers_at/3,
+         elements_from/3, is_in_bounds/2, size_of/1, with_element/6, with_number/5]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -326,6 +326,52 @@ number_at(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}, Idx) ->
 number_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, Idx) ->
     element_at(?STORAGE_AT(Cells, Buf), Kind, Offset, Len, Idx);
 number_at(_, _, _) -> miss.
+
+-define(IN_A_RUN, 16).
+
+%% {From, some of its elements side by side from there on, Idx's among them}, or miss
+numbers_at(Cells, {?STYPEDARRAY_TAG, Buf, {num_kind, Kind} = NumKind, Offset, Len, _}, Idx)
+  when 0 =< Idx, Idx < Len ->
+    Storage = ?STORAGE_AT(Cells, Buf),
+    case in_bounds(Storage, NumKind, Offset, Len) of
+        true ->
+            From = Idx band bnot (?IN_A_RUN - 1),
+            Count = min(?IN_A_RUN, Len - From),
+            Size = ?SIZE_BITS(Kind),
+            Off = Offset + (From bsl Size),
+            Bytes = case Storage of
+                {bytes, Bin, _} -> binary:part(Bin, Off, Count bsl Size);
+                _ when is_binary(Storage) -> binary:part(Storage, Off, Count bsl Size);
+                _ -> read_region(Storage, Off, Count bsl Size)
+            end,
+            Numbers = case numbers_of(Kind, Bytes) of
+                All when length(All) =:= Count -> All;
+                _ -> elements(Storage, NumKind, Offset, Len, From, From + Count - 1, [])
+            end,
+            case Numbers of
+                miss -> miss;
+                _ -> {From, list_to_tuple(Numbers)}
+            end;
+        false -> miss
+    end;
+numbers_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, Idx) ->
+    numbers_at(Cells, ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len), Idx);
+numbers_at(_, _, _) -> miss.
+
+%% without those that are no numbers for bit syntax
+numbers_of(Kind, Bytes) ->
+    case Kind of
+        uint8_kind -> binary_to_list(Bytes);
+        uint8_clamped_kind -> binary_to_list(Bytes);
+        int8_kind -> [V || <<V:8/signed>> <= Bytes];
+        int16_kind -> [V || <<V:16/little-signed>> <= Bytes];
+        uint16_kind -> [V || <<V:16/little>> <= Bytes];
+        int32_kind -> [V || <<V:32/little-signed>> <= Bytes];
+        uint32_kind -> [V || <<V:32/little>> <= Bytes];
+        float32_kind -> [V || <<V:32/float-little>> <= Bytes];
+        float64_kind -> [V || <<V:64/float-little>> <= Bytes];
+        _ -> []
+    end.
 
 %% all its elements from Idx on, or miss
 elements_from(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}, Idx) ->
