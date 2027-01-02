@@ -210,6 +210,16 @@ spread(St, V) when ?IS_HANDLE(V) ->
                 true -> shared(St, Items, Proto, by_itself(St, ?ARRAY, Proto));
                 false -> changed(values(St, V))
             end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, Proto, Props, {?ELEMS_SHIFTED, _, _}, true} = Cell
+          when Props =:= #{} ->
+            case known(St, ?ARRAY, Proto) of
+                miss -> observable;
+                St1 ->
+                    case arc_rt_elements_ffi:settled(St1, V, Cell) of
+                        {Items, St2} -> {changed, {spread, Items}, St2};
+                        none -> changed(values(St1, V))
+                    end
+            end;
         _ -> changed(values(St, V))
     end;
 spread(St, {?ARC_ITER, V, From, _, View}) when ?IS_HANDLE(V) ->
