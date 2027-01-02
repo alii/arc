@@ -7,7 +7,7 @@
          get_elem/2, get_elem_keep/2, get_elem_locals/5, get_elem_post_inc/5,
          put_elem/2, put_elem_pop/2,
          get_global/4, typeof_global/4, put_global/4,
-         get_boxed/4, get_env_boxed/4, put_boxed/3, put_env_boxed/3, box_local/2,
+         get_boxed/4, get_env_boxed/4, get_settled/6, get_env_settled/6, put_boxed/3, put_env_boxed/3, box_local/2,
          first_fields/6, next_value/20, next_entry/20, new_cell/20, new_function/20,
          define_private_method/2]).
 
@@ -1452,6 +1452,29 @@ get_env_boxed(6, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(6);
 get_env_boxed(7, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(7);
 get_env_boxed(8, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(8);
 get_env_boxed(I, S, N, Pc) when ?IS_OP(N) -> ?ENV_BOXED(I).
+
+%% V is what the box Known holds for good
+get_settled(I, Known, V, S, N, Pc) when ?IS_OP(N) ->
+    ?PLACED_FEW(I, S, X,
+                case X of
+                    Known -> ?GO(N, V, St);
+                    Box -> unbox(Box, St, ?ENV, N, Pc)
+                end).
+
+-define(ENV_SETTLED(I),
+        ?PUSHING(S, case element(I, element(1, L)) of
+                        Known -> ?GO(N, V, St);
+                        Box -> unbox(Box, St, ?ENV, N, Pc)
+                    end)).
+get_env_settled(1, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(1);
+get_env_settled(2, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(2);
+get_env_settled(3, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(3);
+get_env_settled(4, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(4);
+get_env_settled(5, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(5);
+get_env_settled(6, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(6);
+get_env_settled(7, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(7);
+get_env_settled(8, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(8);
+get_env_settled(I, Known, V, S, N, Pc) when ?IS_OP(N) -> ?ENV_SETTLED(I).
 
 unbox(Box, St, ?ENV, N, Pc) ->
     case Box of

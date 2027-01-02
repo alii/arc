@@ -137,6 +137,7 @@ pub fn new(hooks: HostHooks) -> Store {
       run_major_minors: 0,
       run_major_began: 0,
       times_put_off: 0,
+      boxes_known: 0,
       held_for_job: types.NothingHeld,
       shapes_rested: 0,
     ),

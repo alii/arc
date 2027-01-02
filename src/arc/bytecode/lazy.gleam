@@ -236,12 +236,13 @@ pub fn pack_free(names: List(Option(CaptureSeed))) -> BitArray {
   use packed, name <- list.fold(names, <<>>)
   case name {
     None -> <<packed:bits, 255>>
-    Some(CaptureSeed(boxed:, declared_kind:)) -> {
-      let boxed = case boxed {
-        True -> 1
-        False -> 0
+    Some(CaptureSeed(boxed:, once:, declared_kind:)) -> {
+      let flags = case boxed, once {
+        True, True -> 3
+        True, False -> 1
+        False, _ -> 0
       }
-      <<packed:bits, { kind_number(declared_kind) * 2 + boxed }>>
+      <<packed:bits, { kind_number(declared_kind) * 4 + flags }>>
     }
   }
 }
@@ -252,7 +253,8 @@ pub fn unpack_free(packed: BitArray) -> List(Option(CaptureSeed)) {
     <<byte, rest:bits>> -> [
       Some(CaptureSeed(
         boxed: byte % 2 == 1,
-        declared_kind: numbered_kind(byte / 2),
+        once: byte % 4 == 3,
+        declared_kind: numbered_kind(byte / 4),
       )),
       ..unpack_free(rest)
     ]

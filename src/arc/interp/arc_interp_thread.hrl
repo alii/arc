@@ -32,8 +32,8 @@
                      next_template_id, unit_texts, units_kept, unit_origins, kept,
                      template_objects, host_fns, realms, import_hook, waiters, tz_zones,
                      formatters, checked_subject, json_keys, run_major_live,
-                     run_major_minors, run_major_began, times_put_off, held_for_job,
-                     shapes_rested}).
+                     run_major_minors, run_major_began, times_put_off, boxes_known,
+                     held_for_job, shapes_rested}).
 -record(state, {agent, pc, stack, locals, frame}).
 -record(frame, {func, unit, return_to, began, depth, try_stack, call_args, eval_env}).
 -record(unit, {id, realm, shared}).

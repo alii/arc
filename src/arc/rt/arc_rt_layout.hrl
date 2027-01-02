@@ -54,7 +54,7 @@
 -define(STOREMETA_NAMES_MET, 21).
 -define(STOREMETA_HOOKS, 22).
 -define(STOREMETA_JSON_KEYS, 36).
--define(STOREMETA_SIZE, 42).
+-define(STOREMETA_SIZE, 43).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).

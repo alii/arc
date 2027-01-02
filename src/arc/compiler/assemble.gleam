@@ -253,6 +253,7 @@ fn may_allocate(op: IrOp) -> Bool {
         | opcode.PushTry(..)
         | opcode.PopTry
         | opcode.GetBoxed(_)
+        | opcode.GetBoxedOnce(_)
         | opcode.PutBoxed(_)
         | opcode.PutBoxedCheckInit(_)
         | opcode.BinOp(_)

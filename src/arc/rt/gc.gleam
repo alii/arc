@@ -114,6 +114,7 @@ fn roots_with(
       run_major_minors: _,
       run_major_began: _,
       times_put_off: _,
+      boxes_known: _,
       held_for_job:,
       shapes_rested: _,
     ),
@@ -1072,7 +1073,10 @@ fn collect_above(
   }
   let is_live = fn(id) { id < w || is_marked(id, live) }
   // a bigint that a cell keeps can look like an id that was never handed out
-  let next_id = restart(int.min(past, st.next_id)) |> option.unwrap(st.next_id)
+  let next_id =
+    restart(int.min(past, st.next_id))
+    |> option.unwrap(st.next_id)
+    |> int.max(st.store.meta.boxes_known)
   let kept = arena.keep_marked(w, live, next_id, cells)
   // ids are never reused, so stale weak keys only cost memory until a major
   let #(kept, cleanups) = {

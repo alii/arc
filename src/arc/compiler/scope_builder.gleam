@@ -422,6 +422,20 @@ fn settle(
   }
 }
 
+/// Whether a write to a name that the scope `declared_in` declares may be made
+/// more than once to the same binding
+pub fn may_repeat(
+  sb: ScopeBuilder,
+  write: AssignRef,
+  declared_in: ScopeId,
+) -> Bool {
+  // the regions around this one opened before it
+  case dict.get(sb.regions.all, write.region) {
+    Ok(Region(opens:, ..)) -> declared_in < opens
+    Error(Nil) -> False
+  }
+}
+
 /// Moves the writes recorded between two earlier readings of this builder to
 /// where it is now. That suits code that runs after what is written behind it.
 pub fn delay_writes(

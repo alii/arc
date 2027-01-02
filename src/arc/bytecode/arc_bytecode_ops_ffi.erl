@@ -29,7 +29,7 @@
         create_rest_array, post_inc_local, typeof_global, put_local_check_init,
         call_method_spread, delete_field, gosub, post_dec_local, call_spread,
         call_constructor_spread, dec_local, create_arguments, call_constructor, object_rest_copy,
-        put_boxed_check_init).
+        put_boxed_check_init, get_env_boxed_once, get_boxed_once).
 -define(OPS_2,
         get_local_field, get_local_field_keep, bin_op_const, get_field_call1,
         get_local_field_call, make_lazy_closure, new_object_shaped, bin_op_local,
@@ -129,7 +129,8 @@ number(put_local_check_init) -> 102; number(call_method_spread) -> 103;
 number(delete_field) -> 104; number(gosub) -> 105; number(post_dec_local) -> 106;
 number(call_spread) -> 107; number(call_constructor_spread) -> 108; number(dec_local) -> 109;
 number(create_arguments) -> 110; number(call_constructor) -> 111; number(object_rest_copy) -> 112;
-number(put_boxed_check_init) -> 113; number(get_local_field) -> 128;
+number(put_boxed_check_init) -> 113; number(get_env_boxed_once) -> 114;
+number(get_boxed_once) -> 115; number(get_local_field) -> 128;
 number(get_local_field_keep) -> 129; number(bin_op_const) -> 130; number(get_field_call1) -> 131;
 number(get_local_field_call) -> 132; number(make_lazy_closure) -> 133;
 number(new_object_shaped) -> 134; number(bin_op_local) -> 135; number(get_elem_locals) -> 136;

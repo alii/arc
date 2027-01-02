@@ -407,6 +407,8 @@ op_reads_arguments(_) -> false.
 %% whether an op is built better once its function has run
 knows_more({new_object_shaped, _, _}) -> true;
 knows_more({call, _}) -> true;
+knows_more({get_boxed_once, _}) -> true;
+knows_more({get_env_boxed_once, _}) -> true;
 knows_more(Op) -> field_use(Op) =/= none.
 
 %% {where the object comes from, key} for an op on a named field
@@ -449,7 +451,9 @@ hints(A, #func_template{bytecode = Ops}, Notes, L) ->
                             end],
                    Hint =/= none]
         ++ [{Pc, Hint} || {Pc, Arity} <- calls(Listed, 1),
-                          {callee, _, _} = Hint <- [called(A, Pc, Arity, Ops, L)]].
+                          {callee, _, _} = Hint <- [called(A, Pc, Arity, Ops, L)]]
+        ++ [{Pc, Hint} || {Pc, Box} <- written_once(Listed, L, 1),
+                          {settled, _, _} = Hint <- [settled(A, Box)]].
 
 uses([Op | Ops], Pc) ->
     case field_use(Op) of
@@ -462,6 +466,25 @@ calls([{call, Arity} | Ops], Pc) -> [{Pc, Arity} | calls(Ops, Pc + 1)];
 calls([{call_method, Arity} | Ops], Pc) -> [{Pc, Arity} | calls(Ops, Pc + 1)];
 calls([_ | Ops], Pc) -> calls(Ops, Pc + 1);
 calls([], _) -> [].
+
+%% the boxes that ops read which hold the same for good once it is a value
+written_once([{get_env_boxed_once, I} | Ops], L, Pc) ->
+    [{Pc, element(I, element(1, L))} | written_once(Ops, L, Pc + 1)];
+written_once([{get_boxed_once, I} | Ops], L, Pc) ->
+    [{Pc, element(I, L)} | written_once(Ops, L, Pc + 1)];
+written_once([_ | Ops], L, Pc) -> written_once(Ops, L, Pc + 1);
+written_once([], _, _) -> [].
+
+%% long text stays out, as the code can outlive the box
+settled(A, Box) ->
+    case arc_interp_ffi:box_get(A, Box) of
+        undefined -> none;
+        V when is_binary(V), byte_size(V) > 64 -> none;
+        V when is_number(V), not is_integer(V) -> {settled, Box, V};
+        V when is_integer(V), V < 1 bsl 59, V > -(1 bsl 59) -> {settled, Box, V};
+        V when is_binary(V); is_boolean(V); V =:= null -> {settled, Box, V};
+        _ -> none
+    end.
 
 %% the hints by pc, with {callee, Fn, Facts} now {known, Place, Id}, and what is on
 %% a prototype {the receiver's shape, its prototype, {the value, Place, Id}}
@@ -482,6 +505,9 @@ placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
                                  Facts),
     {{Seen, P, {V, Place, Id}}, A1};
+placed_one({settled, Box, _} = Hint, A) ->
+    Meta = #store_meta{boxes_known = Known} = ?META(A),
+    {Hint, with_meta(A, Meta#store_meta{boxes_known = max(Known, Box + 1)})};
 placed_one(Hint, A) -> {Hint, A}.
 
 remembered(A, Sought, Through, Found, Facts) ->
@@ -521,7 +547,9 @@ moves(Op) ->
         {get_local, _} -> {0, 1};
         {get_env, _} -> {0, 1};
         {get_boxed, _} -> {0, 1};
+        {get_boxed_once, _} -> {0, 1};
         {get_env_boxed, _} -> {0, 1};
+        {get_env_boxed_once, _} -> {0, 1};
         {get_global, _} -> {0, 1};
         {get_local_field, _, _} -> {0, 1};
         {get_local_field_call, _, _} -> {0, 1};
@@ -571,6 +599,8 @@ pushed(Pc, Ops, A, L, Back) ->
         {get_env, I} -> element(I, element(1, L));
         {get_boxed, I} -> arc_interp_ffi:box_get(A, element(I, L));
         {get_env_boxed, I} -> arc_interp_ffi:box_get(A, element(I, element(1, L)));
+        {get_boxed_once, I} -> arc_interp_ffi:box_get(A, element(I, L));
+        {get_env_boxed_once, I} -> arc_interp_ffi:box_get(A, element(I, element(1, L)));
         {get_global, K} ->
             arc_interp_prop_ffi:get_global(A, element(?REALM_LEXICAL_GLOBALS, A#agent.realm), K);
         _ -> miss
@@ -1380,6 +1410,16 @@ op({get_env, I}, Pc, S, X) ->
                 end);
 op({get_boxed, I}, Pc, S, X) -> ?PROPS:get_boxed(I, S, ?ON(c), Pc);
 op({get_env_boxed, I}, Pc, S, X) -> ?PROPS:get_env_boxed(I, S, ?ON(c), Pc);
+op({get_boxed_once, I}, Pc, S, X) ->
+    case hint(Pc, X) of
+        {settled, Box, V} -> ?PROPS:get_settled(place(I, X), Box, V, S, ?ON(c), Pc);
+        _ -> ?PROPS:get_boxed(I, S, ?ON(c), Pc)
+    end;
+op({get_env_boxed_once, I}, Pc, S, X) ->
+    case hint(Pc, X) of
+        {settled, Box, V} -> ?PROPS:get_env_settled(I, Box, V, S, ?ON(c), Pc);
+        _ -> ?PROPS:get_env_boxed(I, S, ?ON(c), Pc)
+    end;
 op({box_local, I}, Pc, S, X) -> ?PROPS:box_local(I, ?ON(S));
 op({get_global, K}, Pc, S, X) when ?IS_NAMED(K) ->
     ?PROPS:get_global(key(K, X), S, ?ON(c), Pc);

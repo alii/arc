@@ -173,10 +173,10 @@ pub fn finalize(builder: ScopeBuilder, opts: AnalyzeOpts) -> ScopeTree {
   }
   let parent_bindings =
     dict.map_values(opts.parent_names, fn(name, slot) {
-      let scope.CaptureSeed(boxed:, declared_kind:) =
+      let scope.CaptureSeed(boxed:, once:, declared_kind:) =
         dict.get(opts.parent_seeds, name)
-        |> result.unwrap(scope.CaptureSeed(True, parent_declared_kind))
-      Binding(slot:, kind: CaptureBinding, boxed:, declared_kind:)
+        |> result.unwrap(scope.CaptureSeed(True, False, parent_declared_kind))
+      Binding(slot:, kind: CaptureBinding, boxed:, once:, declared_kind:)
     })
   // with_stack indexes parent_names so it adds no slots
   let root_base =
@@ -378,7 +378,7 @@ fn name_slot(
     False -> dict.insert(info.slot_by_name, name, slot)
   }
   #(
-    Binding(slot:, kind:, boxed: False, declared_kind: kind),
+    Binding(slot:, kind:, boxed: False, once: False, declared_kind: kind),
     FunctionInfo(
       ..info,
       local_count: int.max(info.local_count, slot + 1),
@@ -545,6 +545,17 @@ fn declared_within(
   }
 }
 
+// whether a scope further out in the same function declares it too
+fn declared_above(
+  tree: ScopeTree,
+  scope_id: ScopeId,
+  name: String,
+  fn_id: ScopeId,
+) -> Option(Scope) {
+  use parent <- option.then(get(tree, scope_id).parent)
+  declared_within(tree, parent, name, fn_id)
+}
+
 type OwnReads {
   OwnReads(
     // per function, the names it reads itself and does not declare
@@ -615,11 +626,19 @@ type Outward {
 type Declared =
   #(ScopeId, String)
 
+type Written {
+  Written(
+    // when the latest write has been made, as an order stamp
+    latest: ScopeId,
+    // whether there is one write, which can't be made again
+    once: Bool,
+  )
+}
+
 type WriteFacts {
   WriteFacts(
-    // per function, when the latest write to each of its names has been made,
-    // as an order stamp
-    assigned: Dict(ScopeId, Dict(Declared, ScopeId)),
+    // per function, how each of its names is written
+    assigned: Dict(ScopeId, Dict(Declared, Written)),
     try_assigned: Dict(ScopeId, Set(String)),
     refs_arguments: Set(ScopeId),
     outward: Dict(ScopeId, Outward),
@@ -690,8 +709,12 @@ fn collect_write_facts(
       // nothing inside could capture it
       Some(_), [] -> filed
       Some(scope), _ -> {
-        let stamp = scope_builder.settled_stamp(builder, ref, scope.id)
-        #(file_write(here, #(scope.id, ref.name), stamp), out)
+        let written =
+          Written(
+            latest: scope_builder.settled_stamp(builder, ref, scope.id),
+            once: !scope_builder.may_repeat(builder, ref, scope.id),
+          )
+        #(file_own_write(here, #(scope.id, ref.name), written), out)
       }
     }
   }
@@ -706,7 +729,11 @@ fn collect_write_facts(
         )
         case declared_within(tree, site, name, fn_id) {
           None -> #(here, file_write(out, name, stamp))
-          Some(scope) -> #(file_write(here, #(scope.id, name), stamp), out)
+          // the function may be called again and again
+          Some(scope) -> {
+            let written = Written(latest: stamp, once: False)
+            #(file_own_write(here, #(scope.id, name), written), out)
+          }
         }
       }
     }
@@ -774,6 +801,19 @@ fn collect_write_facts(
       Outward(writes: writes_out, try_writes: try_writes_out),
     ),
   )
+}
+
+fn file_own_write(
+  filed: Dict(Declared, Written),
+  name: Declared,
+  written: Written,
+) -> Dict(Declared, Written) {
+  use prev <- dict.upsert(filed, name)
+  case prev {
+    Some(Written(latest:, ..)) ->
+      Written(latest: int.max(latest, written.latest), once: False)
+    None -> written
+  }
 }
 
 // keeps the latest order stamp
@@ -850,7 +890,7 @@ type CaptureAnalysis {
     subtree_by_fn: Dict(ScopeId, SubtreeFacts),
     scopes_by_fn: Dict(ScopeId, List(ScopeId)),
     // see WriteFacts
-    assigned: Dict(ScopeId, Dict(Declared, ScopeId)),
+    assigned: Dict(ScopeId, Dict(Declared, Written)),
     try_assigned: Dict(ScopeId, Set(String)),
     refs_arguments: Set(ScopeId),
     fn_decls: Set(ScopeId),
@@ -1162,7 +1202,13 @@ fn write_captures(
         parent,
       )
   }
-  let tree = apply_boxing(tree, own_scope_ids, vars_to_box)
+  let tree =
+    apply_boxing(tree, own_scope_ids, vars_to_box, writes_once(
+      tree,
+      analysis,
+      fn_id,
+      _,
+    ))
   use info <- update_function_info(tree, fn_id)
   // an owning script root keeps the lexical finalize seeded
   let lexical = case layout.script_root_owns {
@@ -1254,6 +1300,12 @@ fn parent_declared_kind(parent: ParentView, name: String) -> BindingKind {
 fn parent_boxes(parent: ParentView, name: String) -> Bool {
   visible_binding(parent.visible, name)
   |> option.map(fn(b) { b.boxed })
+  |> option.unwrap(False)
+}
+
+fn parent_writes_once(parent: ParentView, name: String) -> Bool {
+  visible_binding(parent.visible, name)
+  |> option.map(fn(b) { b.once })
   |> option.unwrap(False)
 }
 
@@ -1457,9 +1509,7 @@ fn capture_can_copy(
 ) -> Bool {
   let #(scope_id, name) = at
   let last_write =
-    dict.get(analysis.assigned, fn_id)
-    |> result.try(dict.get(_, at))
-    |> option.from_result
+    written(analysis, fn_id, at) |> option.map(fn(written) { written.latest })
   // a name with no write on record may have one that the parser didn't see
   let settled = case last_write {
     Some(last_write) -> !capture.hoisted && capture.first >= last_write
@@ -1480,6 +1530,46 @@ fn capture_can_copy(
       settled
       && !list.contains(function_info(tree, fn_id).annexb_candidates, name)
     Ok(Binding(kind: CaptureBinding, ..)) | Error(Nil) -> False
+  }
+}
+
+fn written(
+  analysis: CaptureAnalysis,
+  fn_id: ScopeId,
+  at: Declared,
+) -> Option(Written) {
+  dict.get(analysis.assigned, fn_id)
+  |> result.try(dict.get(_, at))
+  |> option.from_result
+}
+
+// Whether what a box holds once it is no longer undefined or in its tdz stays.
+// Code that a direct eval brings may write any name it sees
+fn writes_once(
+  tree: ScopeTree,
+  analysis: CaptureAnalysis,
+  fn_id: ScopeId,
+  at: Declared,
+) -> Bool {
+  let #(scope_id, name) = at
+  let is_once =
+    written(analysis, fn_id, at)
+    |> option.map(fn(written) { written.once })
+    |> option.unwrap(False)
+  is_once
+  && !subtree_facts(analysis.subtree_by_fn, fn_id).eval_in_subtree
+  && case dict.get(get(tree, scope_id).bindings, name) {
+    Ok(Binding(kind: LetBinding, ..)) | Ok(Binding(kind: ConstBinding, ..)) ->
+      True
+    // one named as a parameter or arguments starts with a value, and so do these
+    Ok(Binding(kind: VarBinding, ..)) ->
+      name != "arguments"
+      && !list.contains(function_info(tree, fn_id).annexb_candidates, name)
+      && option.is_none(declared_above(tree, scope_id, name, fn_id))
+    Ok(Binding(kind: ParamBinding, ..))
+    | Ok(Binding(kind: FnNameBinding, ..))
+    | Ok(Binding(kind: CaptureBinding, ..))
+    | Error(Nil) -> False
   }
 }
 
@@ -1540,6 +1630,7 @@ fn insert_captures(
           slot: i,
           kind: CaptureBinding,
           boxed: parent_boxes(parent, name),
+          once: parent_writes_once(parent, name),
           declared_kind: captured_declared_kind(name_captures, name),
         ),
       )
@@ -1588,6 +1679,7 @@ fn apply_boxing(
   tree: ScopeTree,
   own_scope_ids: List(ScopeId),
   vars_to_box: Set(Declared),
+  writes_once: fn(Declared) -> Bool,
 ) -> ScopeTree {
   use <- bool.guard(set.is_empty(vars_to_box), tree)
   let scopes =
@@ -1599,7 +1691,7 @@ fn apply_boxing(
           case
             b.kind != CaptureBinding && set.contains(vars_to_box, #(sid, name))
           {
-            True -> Binding(..b, boxed: True)
+            True -> Binding(..b, boxed: True, once: writes_once(#(sid, name)))
             False -> b
           }
         })

@@ -172,3 +172,36 @@ pub fn a_new_function_is_not_taken_for_a_dead_one_test() {
   assert seen == "'" <> n <> n <> n <> "'"
   rt_gc.collect(st, [])
 }
+
+// what such a variable holds is kept with the code that reads it
+pub fn a_variable_written_once_is_read_as_it_is_test() {
+  assert result(sites <> "
+    const counted = () => { let late; const read = () => late; const seen = [each(read)]; late = 3; seen.push(each(read)); return seen };
+    const own = (n) => { let v = n * 2; return () => v };
+    const fns = [1, 2, 3].map(own);
+    const inLoop = []; for (let i = 0; i < 3; i++) { let v = i; if (i) v = i * 10; var last = i; inLoop.push(() => v + last) }
+    const branch = (b) => { var v; if (b) v = 1; else v = 2; return each(() => v) };
+    const param = (v, get = () => v) => { var v; const mine = () => v; const first = each(mine); v = 5; return first + each(mine) + each(get) };
+    const dead = () => { const read = () => v; let e; try { read() } catch (x) { e = x.name } const v = 1; return e + each(read) };
+    const late = () => { const read = () => typeof f + v; const seen = each(read); var v = 1; function f() {} return seen + each(read) };
+    [counted(), fns.map(each), each(() => fns.map((f) => f()).join()), inLoop.map(each), branch(true), branch(false), param(4), dead(), late()].join(' ')
+  ") == "',3 2,4,6 2,4,6 2,12,22 1 2 454 ReferenceError1 functionundefinedfunction1'"
+}
+
+// a full collection hands out the ids of dead cells again, but not that of a variable
+// which code has met
+pub fn a_new_variable_is_not_taken_for_a_dead_one_test() {
+  let st = rt_builtins.new_agent(rt_helpers.quiet_hooks()) |> entry.link
+  let #(_, st) = run_script(st, sites <> "
+    function make(n) { let v = { n }; let w = n; return () => v.n + '' + w }
+    0")
+  use st, n <- list.fold([1, 2, 3, 4, 5, 6], rt_gc.collect(st, []))
+  let n = int.to_string(n)
+  let #(seen, st) =
+    run_script(
+      st,
+      "var made = make(" <> n <> "); var seen = each(made); made = null; seen",
+    )
+  assert seen == "'" <> n <> n <> "'"
+  rt_gc.collect(st, [])
+}

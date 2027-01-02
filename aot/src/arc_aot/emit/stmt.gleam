@@ -443,12 +443,13 @@ fn annexb_promote(e: Emitter, name: String, k: Next) -> EmitResult {
         Some(scope.Binding(kind: LetBinding, ..))
         | Some(scope.Binding(kind: ConstBinding, ..))
         | Some(scope.Binding(kind: FnNameBinding, ..)) -> None
-        Some(scope.Binding(slot:, kind:, boxed:, declared_kind:)) ->
+        Some(scope.Binding(slot:, kind:, boxed:, declared_kind:, once:)) ->
           Some(scope.Local(
             slot:,
             boxed: boxed || state.in_region_box(e, slot),
             kind:,
             declared_kind:,
+            once:,
           ))
       }
       case target {

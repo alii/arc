@@ -1534,6 +1534,8 @@ fn split_with_chain(
 
 fn emit_target_get(e: Emitter, res: scope.BindingTarget) -> Emitter {
   case res {
+    scope.Local(slot:, boxed: True, once: True, kind: CaptureBinding, ..) ->
+      emit_op(e, opcode.GetBoxedOnce(slot))
     scope.Local(slot:, boxed:, ..) ->
       emit_slot_get(e, scope.SlotRef(slot:, boxed:))
     scope.Global(name:) -> emit_op(e, opcode.GetGlobal(key.named(name)))
@@ -1551,7 +1553,7 @@ fn emit_target_put(
   case res {
     scope.Global(name:) -> emit_op(e, opcode.PutGlobal(key.named(name)))
     scope.EvalEnv(name:) -> emit_op(e, opcode.PutEvalVar(name))
-    scope.Local(slot:, boxed:, kind:, declared_kind:) -> {
+    scope.Local(slot:, boxed:, kind:, declared_kind:, ..) -> {
       let ref = scope.SlotRef(slot:, boxed:)
       case declared_kind, kind {
         // const always throws; nfe self-name throws only in strict, else drops
@@ -2634,7 +2636,7 @@ fn waiting_record(
       use <- bool.guard(!set.contains(captured, free_name), None)
       let assert Ok(binding) = dict.get(own.bindings, free_name)
         as "emit: a captured name is not bound in its function's scope"
-      Some(scope.CaptureSeed(binding.boxed, binding.declared_kind))
+      Some(scope.CaptureSeed(binding.boxed, binding.once, binding.declared_kind))
     })
   let parent_slots =
     list.map(info.captures, fn(capture) { capture.parent_slot })

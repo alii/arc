@@ -59,9 +59,17 @@ pub type TopLevelLex {
   LocalLexical
 }
 
-// declared_kind survives capture so a captured const stays const
+// declared_kind survives capture so a captured const stays const. once is set for
+// a boxed name that just one place writes, and no more than once, so that a value
+// found in the box stays there
 pub type Binding {
-  Binding(slot: Int, kind: BindingKind, boxed: Bool, declared_kind: BindingKind)
+  Binding(
+    slot: Int,
+    kind: BindingKind,
+    boxed: Bool,
+    once: Bool,
+    declared_kind: BindingKind,
+  )
 }
 
 pub type Scope {
@@ -135,7 +143,7 @@ pub type FnSource {
 
 /// how the code around a function compiled alone hands it one captured name
 pub type CaptureSeed {
-  CaptureSeed(boxed: Bool, declared_kind: BindingKind)
+  CaptureSeed(boxed: Bool, once: Bool, declared_kind: BindingKind)
 }
 
 pub type FunctionInfo {
@@ -176,7 +184,13 @@ pub type ScopeTree {
 }
 
 pub type BindingTarget {
-  Local(slot: Int, boxed: Bool, kind: BindingKind, declared_kind: BindingKind)
+  Local(
+    slot: Int,
+    boxed: Bool,
+    once: Bool,
+    kind: BindingKind,
+    declared_kind: BindingKind,
+  )
   Global(name: String)
   EvalEnv(name: String)
 }
@@ -253,7 +267,7 @@ fn lookup_crossing(
 ) -> Resolution {
   let scope = get(tree, scope_id)
   case dict.get(scope.bindings, name) {
-    Ok(Binding(slot:, kind:, boxed:, declared_kind:)) -> {
+    Ok(Binding(slot:, kind:, boxed:, once:, declared_kind:)) -> {
       // §9.1.2.1 inherited withs are probed before the closure env
       let crossed = case kind {
         CaptureBinding ->
@@ -261,7 +275,10 @@ fn lookup_crossing(
         VarBinding | LetBinding | ConstBinding | ParamBinding | FnNameBinding ->
           crossed
       }
-      wrap_with_chain(crossed, Local(slot:, boxed:, kind:, declared_kind:))
+      wrap_with_chain(
+        crossed,
+        Local(slot:, boxed:, once:, kind:, declared_kind:),
+      )
     }
     Error(Nil) -> {
       let crossed = case scope.kind {

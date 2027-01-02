@@ -45,6 +45,7 @@ fn stored_before_use(code: List(IrOp), slot: Int) -> Bool {
       i == slot || stored_before_use(rest, slot)
     [IrFinal(opcode.GetLocal(i)), ..rest]
     | [IrFinal(opcode.GetBoxed(i)), ..rest]
+    | [IrFinal(opcode.GetBoxedOnce(i)), ..rest]
     | [IrFinal(opcode.PutBoxed(i)), ..rest]
     | [IrFinal(opcode.BoxLocal(i)), ..rest] ->
       i != slot && stored_before_use(rest, slot)

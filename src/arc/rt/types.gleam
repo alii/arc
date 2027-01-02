@@ -2504,6 +2504,8 @@ pub type StoreMeta {
     run_major_began: Int,
     // how often a gc that would have freed little was put off since the last one
     times_put_off: Int,
+    // threaded code may know a box by any id below this, so no other cell gets one
+    boxes_known: Int,
     held_for_job: HeldForJob,
     // next_shape when shapes that nothing has were last put to rest
     shapes_rested: Int,

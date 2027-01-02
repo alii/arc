@@ -106,8 +106,8 @@ pub fn an_expression_compiled_alone_takes_its_captures_as_seeds_test() {
       True,
       Some("next"),
       [
-        Some(scope.CaptureSeed(False, scope.ParamBinding)),
-        Some(scope.CaptureSeed(True, scope.VarBinding)),
+        Some(scope.CaptureSeed(False, False, scope.ParamBinding)),
+        Some(scope.CaptureSeed(True, False, scope.VarBinding)),
       ],
       [base_slot, count_slot],
     )

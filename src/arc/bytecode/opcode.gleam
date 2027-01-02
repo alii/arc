@@ -197,12 +197,15 @@ pub type Op {
   // slots ascending; an uninit box holds tdz, else the slot's value
   BoxLocals(slots: List(Int), uninit: Bool)
   GetBoxed(index: Int)
+  // the same for a captured box that gets its value just once
+  GetBoxedOnce(index: Int)
   PutBoxed(index: Int)
   // bindthisvalue for boxed this
   PutBoxedCheckInit(index: Int)
   // the same ops on a box the closure captured, found by its place among the
   // captures the frame keeps as one tuple in slot 0
   GetEnvBoxed(index: Int)
+  GetEnvBoxedOnce(index: Int)
   PutEnvBoxed(index: Int)
   PutEnvBoxedCheckInit(index: Int)
   // reads such a capture itself
@@ -528,6 +531,7 @@ pub fn pinned_slots(op: Op) -> List(Int) {
     | ApplyArguments(slot: i, ..)
     | BoxLocal(i)
     | GetBoxed(i)
+    | GetBoxedOnce(i)
     | PutBoxed(i)
     | PutBoxedCheckInit(i) -> [i]
     BoxLocals(slots:, ..) -> slots
@@ -542,6 +546,7 @@ pub fn nest_captures(op: Op, count: Int) -> Result(Op, Nil) {
   let moved = fn(slot) { slot - count + 1 }
   case op {
     GetBoxed(i) if i < count -> Ok(GetEnvBoxed(i))
+    GetBoxedOnce(i) if i < count -> Ok(GetEnvBoxedOnce(i))
     PutBoxed(i) if i < count -> Ok(PutEnvBoxed(i))
     PutBoxedCheckInit(i) if i < count -> Ok(PutEnvBoxedCheckInit(i))
     PutLocalCheckInit(i) if i >= count -> Ok(PutLocalCheckInit(moved(i)))
@@ -549,6 +554,7 @@ pub fn nest_captures(op: Op, count: Int) -> Result(Op, Nil) {
       Ok(ApplyArguments(slot: moved(slot), simple_params:))
     BoxLocal(i) if i >= count -> Ok(BoxLocal(moved(i)))
     GetBoxed(i) -> Ok(GetBoxed(moved(i)))
+    GetBoxedOnce(i) -> Ok(GetBoxedOnce(moved(i)))
     PutBoxed(i) -> Ok(PutBoxed(moved(i)))
     PutBoxedCheckInit(i) -> Ok(PutBoxedCheckInit(moved(i)))
     BoxLocals(slots:, uninit:) ->
@@ -612,9 +618,11 @@ pub fn to_positions(op: Op, position: fn(Int) -> Int) -> Op {
     BoxLocals(slots:, uninit:) ->
       BoxLocals(slots: list.map(slots, position), uninit:)
     GetBoxed(i) -> GetBoxed(position(i))
+    GetBoxedOnce(i) -> GetBoxedOnce(position(i))
     PutBoxed(i) -> PutBoxed(position(i))
     PutBoxedCheckInit(i) -> PutBoxedCheckInit(position(i))
     GetEnvBoxed(i) -> GetEnvBoxed(i + 1)
+    GetEnvBoxedOnce(i) -> GetEnvBoxedOnce(i + 1)
     PutEnvBoxed(i) -> PutEnvBoxed(i + 1)
     PutEnvBoxedCheckInit(i) -> PutEnvBoxedCheckInit(i + 1)
     GetEnv(i) -> GetEnv(i + 1)

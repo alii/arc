@@ -16,29 +16,30 @@ import arc/bytecode/opcode.{
   DefineMethodComputed, DefinePrivateAccessor, DefinePrivateField,
   DefinePrivateMethod, DeleteElem, DeleteField, DeleteGlobalVar, Dup,
   DynamicImport, DynamicImportDefer, DynamicImportSource, ForInNext, ForInStart,
-  GetAsyncIterator, GetBoxed, GetDisposer, GetElem, GetElemKeep, GetElemLocals,
-  GetElemPostInc, GetEnv, GetEnvBoxed, GetEvalVar, GetField, GetFieldCall,
-  GetFieldCall1, GetFieldKeep, GetGlobal, GetIterator, GetLocal, GetLocalField,
-  GetLocalFieldCall, GetLocalFieldKeep, GetPrivateFieldDyn,
-  GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue, GetSuperValueKeep,
-  GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump, IncLocalCmpLocalJump,
-  IncLocalJump, InitGlobalLex, InitialYield, IterateView, IteratorCheckObject,
-  IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, Jump,
-  JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
-  JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
-  JumpUndefinedIfNullish, KeepUnitText, LiftIterator, LowerIterator, MakeClosure,
-  MakeLazyClosure, MakeMethod, MakeSuppressed, NewObject, NewObjectShaped,
-  NewObjectWith, NewPrivateName, NewRegExp, ObjectRestCopy, ObjectSpread, Pop,
-  PopTry, PostDecLocal, PostIncLocal, PrivateInDyn, PushConst, PushTry, PutBoxed,
-  PutBoxedCheckInit, PutElem, PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit,
-  PutEvalVar, PutField, PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit,
-  PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue,
-  RequireObjectCoercible, Ret, Return, Rot3, Safepoint, SetProto,
-  SetupDerivedClass, Spread, SpreadArguments, SpreadEnd, SpreadPush, SpreadStart,
-  StartAsyncLoop, Swap, Throw, ThrowConstAssign, ThrowReferenceError, ToObject,
-  ToPropertyKey, ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp,
-  UnpackArray, WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis,
-  WithMakeRef, WithPutRefValue, WithPutVar, Yield, YieldStar,
+  GetAsyncIterator, GetBoxed, GetBoxedOnce, GetDisposer, GetElem, GetElemKeep,
+  GetElemLocals, GetElemPostInc, GetEnv, GetEnvBoxed, GetEnvBoxedOnce,
+  GetEvalVar, GetField, GetFieldCall, GetFieldCall1, GetFieldKeep, GetGlobal,
+  GetIterator, GetLocal, GetLocalField, GetLocalFieldCall, GetLocalFieldKeep,
+  GetPrivateFieldDyn, GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue,
+  GetSuperValueKeep, GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump,
+  IncLocalCmpLocalJump, IncLocalJump, InitGlobalLex, InitialYield, IterateView,
+  IteratorCheckObject, IteratorClose, IteratorCloseThrow, IteratorNext,
+  IteratorRecord, Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal,
+  JumpIfNotNullish, JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue,
+  JumpIfTrueOrPop, JumpUndefinedIfNullish, KeepUnitText, LiftIterator,
+  LowerIterator, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
+  NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
+  ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
+  PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit, PutElem,
+  PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
+  PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
+  PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, RequireObjectCoercible,
+  Ret, Return, Rot3, Safepoint, SetProto, SetupDerivedClass, Spread,
+  SpreadArguments, SpreadEnd, SpreadPush, SpreadStart, StartAsyncLoop, Swap,
+  Throw, ThrowConstAssign, ThrowReferenceError, ToObject, ToPropertyKey,
+  ToStringVal, TypeOf, TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray,
+  WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef,
+  WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
 import arc/internal/tuple_array
 import arc/internal/unsafe
@@ -450,9 +451,9 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       Ok(State(..state, agent:, locals:, pc: state.pc + 1))
     }
 
-    GetBoxed(index) ->
+    GetBoxed(index) | GetBoxedOnce(index) ->
       get_boxed(state, tuple_array.element(index, state.locals))
-    GetEnvBoxed(index) ->
+    GetEnvBoxed(index) | GetEnvBoxedOnce(index) ->
       get_boxed(
         state,
         tuple_array.element(index, kernel.nested_captures(1, state.locals)),
