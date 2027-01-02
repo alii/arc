@@ -54,19 +54,23 @@ pub fn builtin() -> Builtin(host) {
       let brand = host.new_brand()
       [
         // format, largest window bits or 0 for any, dictionary, whether gzip
-        // is over at its first end, how much of the output to leave out, then
-        // every chunk so far -> [output, how many bytes came after the end or -1
-        // if it needs more], or [output, message, code] for what's wrong after
-        // that output
-        HostMethod("inflate", 5, fn(ctx, args, _this) {
+        // is over at its first end, how much of the output to leave out, how much
+        // of it to give at most or 0 for all, then every chunk so far ->
+        // [output, how many bytes came after the end or -1 if it needs more or -2
+        // if the output is too long], or [output, message, code] for what's wrong
+        // after that output
+        HostMethod("inflate", 6, fn(ctx, args, _this) {
           use format, ctx <- format_of(ctx, host.first_arg(args))
           use bits, ctx <- natives.whole(ctx, args, 1)
           let is_single = host.arg_at(args, 3) == mk_bool(True)
           use skip, ctx <- natives.whole(ctx, args, 4)
+          use most, ctx <- natives.whole(ctx, args, 5)
           let chunks =
-            list.drop(args, 5) |> list.map(host.bytes(ctx, _)) |> option.values
+            list.drop(args, 6) |> list.map(host.bytes(ctx, _)) |> option.values
           let dictionary = dictionary(ctx, args, 2)
-          case inflate(format, bits, dictionary, is_single, skip, chunks) {
+          case
+            inflate(format, bits, dictionary, is_single, skip, most, chunks)
+          {
             Read(output:, left:) -> {
               let #(output, ctx) = host.array_buffer(ctx, output)
               list_of(ctx, [output, mk_int(left)])
@@ -77,15 +81,22 @@ pub fn builtin() -> Builtin(host) {
             }
           }
         }),
-        // the first three that inflate takes -> a number
-        HostMethod("startUnpacking", 3, fn(ctx, args, _this) {
+        // the first four that inflate takes -> a number
+        HostMethod("startUnpacking", 4, fn(ctx, args, _this) {
           use format, ctx <- format_of(ctx, host.first_arg(args))
           use window_bits, ctx <- natives.whole(ctx, args, 1)
-          Unpack(format:, window_bits:, dictionary: dictionary(ctx, args, 2))
+          let is_single = host.arg_at(args, 3) == mk_bool(True)
+          Unpack(
+            format:,
+            window_bits:,
+            dictionary: dictionary(ctx, args, 2),
+            is_single:,
+          )
           |> StartZlib
           |> io.ask(io, ctx, _)
         }),
-        // that number, bytes, whether they're the last -> output
+        // that number, bytes, false -> a piece of output. Without bytes it's the
+        // next piece. That number, none, true -> how many bytes came after the end
         HostMethod("feed", 3, fn(ctx, args, _this) {
           use fd, ctx <- natives.whole(ctx, args, 0)
           use data, ctx <- natives.bytes(ctx, args, 1)
@@ -394,6 +405,7 @@ fn inflate(
   dictionary: BitArray,
   is_single: Bool,
   skip: Int,
+  most: Int,
   chunks: List(BitArray),
 ) -> Inflated
 

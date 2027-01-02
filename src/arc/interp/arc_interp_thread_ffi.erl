@@ -234,6 +234,8 @@ put_local(T, St, ?ENV, N, D, V) ->
 %% building
 
 %% code that works on objects, calls functions or has many locals is built twice
+build(A, #func_template{bytecode = ?PACKED_CODE(_, _)} = Template) ->
+    build(A, arc_rt_packed_code_ffi:unpacked(Template));
 build(A, #func_template{bytecode = Packed} = Template) ->
     #func_template{bytecode = Ops} = Opened = opened(Template),
     Draft = ?LOCALS:has_runs(Template#func_template.local_count)

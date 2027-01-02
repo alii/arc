@@ -101,7 +101,7 @@ failure({Reason, _Rest}) -> failure(Reason);
 failure(closed) -> failure(ecanceled);
 failure(timeout) -> failure(etimedout);
 failure(Reason) when is_atom(Reason) ->
-    {error, {failure, string:uppercase(atom_to_binary(Reason))}};
+    {error, {failure, spark_cli_ffi:code_name(Reason)}};
 failure(_) -> {error, {failure, <<"UNKNOWN">>}}.
 
 done(ok) -> {ok, done};
@@ -482,11 +482,14 @@ close({handles, Keeper, Table} = Handles, Fd) ->
 start_zlib(Handles, Stream) ->
     {ok, {number, add(Handles, {zlib, spark_inflate_ffi:open(Stream)})}}.
 
-feed_zlib(Handles, Fd, Data, IsLast) ->
+feed_zlib({handles, _, Table} = Handles, Fd, Data, IsLast) ->
     case find(Handles, Fd) of
         {zlib, Stream} ->
-            case spark_inflate_ffi:feed(Stream, Data, IsLast) of
-                {ok, Out} -> {ok, {bytes, Out}};
+            {Answer, Next} = spark_inflate_ffi:feed(Stream, Data, IsLast),
+            ets:insert(Table, {Fd, {zlib, Next}}),
+            case Answer of
+                {ok, Out} when is_binary(Out) -> {ok, {bytes, Out}};
+                {ok, Left} -> {ok, {number, Left}};
                 {error, Code} -> {error, {failure, Code}}
             end;
         _ -> failure(ebadf)
