@@ -129,6 +129,13 @@
          <<104>>,<<105>>,<<106>>,<<107>>,<<108>>,<<109>>,<<110>>,<<111>>,
          <<112>>,<<113>>,<<114>>,<<115>>,<<116>>,<<117>>,<<118>>,<<119>>,
          <<120>>,<<121>>,<<122>>,<<123>>,<<124>>,<<125>>,<<126>>,<<127>>}).
+%% part of a text, which for one character or none is there already
+-define(PIECE(B, From, Size),
+        (case Size of
+             1 -> ?ASCII_CHAR(binary:at(B, From));
+             0 -> <<>>;
+             _ -> binary_part(B, From, Size)
+         end)).
 -define(IS_INF(V), (V =:= js_inf orelse V =:= js_neg_inf)).
 -define(IS_NULLISH(V), (V =:= undefined orelse V =:= null)).
 -define(IS_JS_NUMBER(V),
