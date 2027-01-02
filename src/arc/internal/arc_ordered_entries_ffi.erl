@@ -15,7 +15,7 @@
 %% until it is empty
 -module(arc_ordered_entries_ffi).
 -export([new/0, get/2, has/2, size/1, next_seq/1, insert/3, delete/2, clear/1, next_from/2,
-         next_key/2, keys_from/2, value/2, from_list/1, to_list/2, fold/3]).
+         next_key/2, keys_from/2, value/2, from_list/1, to_list/2, keys/2, values/2, fold/3]).
 
 -include("../rt/arc_rt_layout.hrl").
 
@@ -102,6 +102,23 @@ to_list(Table, Cursor) ->
         ?NONE -> [];
         {?SOME, {Cursor1, K, V}} -> [{K, V} | to_list(Table, Cursor1)]
     end.
+
+%% only their keys
+keys({?FEW_TAG, _, _, _, _, _} = Few, Cursor) -> [K || {K, _} <- to_list(Few, Cursor)];
+keys({_, _, Order, _, First, _}, Cursor) when Cursor =< First, not is_map(Order) ->
+    [K || K <- arc_tree_array_ffi:to_list(Order), K =/= ?ELEMS_HOLE];
+keys(Table, Cursor) -> [K || {K, _} <- to_list(Table, Cursor)].
+
+%% and only their values
+values(Few, Cursor) when ?IS_FEW(Few) -> few_values(Few, max(0, Cursor - ?FEW_BASE(Few)));
+values({?APPENDED_TAG, Entries, Order, _, First, _}, Cursor)
+  when Cursor =< First, not is_map(Order) ->
+    [map_get(K, Entries) || K <- arc_tree_array_ffi:to_list(Order), K =/= ?ELEMS_HOLE];
+values(Table, Cursor) -> [V || {_, V} <- to_list(Table, Cursor)].
+
+few_values(Few, Slot) when Slot >= ?FEW_SLOT_COUNT(Few) -> [];
+few_values(Few, Slot) when ?FEW_KEY(Slot, Few) =:= ?ELEMS_HOLE -> few_values(Few, Slot + 1);
+few_values(Few, Slot) -> [?FEW_VALUE(Slot, Few) | few_values(Few, Slot + 1)].
 
 %% in no order
 fold(Few, Acc, F) when ?IS_FEW(Few) ->

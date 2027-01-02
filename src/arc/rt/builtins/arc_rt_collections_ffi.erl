@@ -5,7 +5,7 @@
 
 -include("../arc_rt_layout.hrl").
 
--compile({inline, [held/1]}).
+-compile({inline, [held/1, entry/1]}).
 
 %% a change to less than one in this many of them is made to the table as it is
 -define(FEW_OF, 4).
@@ -14,7 +14,7 @@
 %% of another map has the same table, which a change to either leaves alone
 of_entries(St, Iterable) ->
     case arc_rt_iteration_ffi:entries_or_table(St, Iterable) of
-        {plain, Entries, St1} -> made([{arc_rt_val_ffi:map_key(K), V} || {K, V} <- Entries], St1);
+        {plain, Entries, St1} -> made([entry(E) || E <- Entries], St1);
         {table, Table, St1} -> {?SOME, {Table, St1}};
         observable -> ?NONE
     end.
@@ -28,9 +28,13 @@ of_values(St, Iterable) ->
         observable -> ?NONE
     end.
 
+held(V) when is_integer(V) -> {V, V};
 %% -0 goes in as 0
 held(V) when V == 0 -> {0, 0};
 held(V) -> {arc_rt_val_ffi:map_key(V), V}.
+
+entry({K, _} = Entry) when is_integer(K) -> Entry;
+entry({K, V}) -> {arc_rt_val_ffi:map_key(K), V}.
 
 made(Entries, St) -> {?SOME, {arc_ordered_entries_ffi:from_list(Entries), St}}.
 
