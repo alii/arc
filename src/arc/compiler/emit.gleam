@@ -3387,9 +3387,8 @@ fn field_name(key: ast.Expression) -> Option(String) {
   case key {
     ast.StringLiteral(value:, ..) ->
       case <<value:utf8>> {
-        <<first, _:bits>>
-          if first != 0x23 && { first < 0x30 || first > 0x39 }
-        -> Some(value)
+        <<first, _:bits>> if first != 0x23 && { first < 0x30 || first > 0x39 } ->
+          Some(value)
         _ -> None
       }
     _ -> None
