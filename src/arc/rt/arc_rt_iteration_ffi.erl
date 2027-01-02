@@ -668,25 +668,7 @@ view_way(_, _) -> miss.
 
 %% next, with nothing to observe; or {lesson, way, what to keep} when that took
 %% proving, {has_return, next} when only stopping early can be observed, or miss
-by_itself(St, Way, Proto) ->
-    case by_class(St, Way, Proto) of
-        miss when Way =/= ?GENERATOR, Proto =/= ?NONE -> by_subclass(St, Way, Proto);
-        By -> By
-    end.
-
-%% a class that extends the one of Way, without a method of its own for that
-by_subclass(St, Way, {?SOME, P}) ->
-    Key = ?KEY_ID(method(Way)),
-    case arc_rt_arena_ffi:get(P, element(?AGENT_CELLS, St)) of
-        Cell when ?IS_SHAPED(Cell), not is_map_key(Key, ?OFFSETS(Cell)) ->
-            by_itself(St, Way, ?SHAPED_PROTO(Cell));
-        {?SOBJECT_TAG, Kind, Above, Props, _, _}
-          when ?IS_PLAIN_KIND(Kind), not is_map_key(Key, Props) ->
-            by_itself(St, Way, Above);
-        _ -> miss
-    end.
-
-by_class(St, Way, {?SOME, P}) ->
+by_itself(St, Way, {?SOME, P}) ->
     Cells = element(?AGENT_CELLS, St),
     Realm = element(?AGENT_REALM, St),
     Known = element(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St)),
@@ -696,13 +678,31 @@ by_class(St, Way, {?SOME, P}) ->
                 {P, There, Next} ->
                     case there(Way, arc_rt_arena_ffi:get(P, Cells)) of
                         There -> Next;
-                        _ -> prove(Cells, Realm, Way, P)
+                        _ -> by_class(St, Cells, Realm, Way, P)
                     end;
-                _ -> prove(Cells, Realm, Way, P)
+                _ -> by_class(St, Cells, Realm, Way, P)
             end;
-        true -> prove(Cells, Realm, Way, P)
+        true -> by_class(St, Cells, Realm, Way, P)
     end;
-by_class(_, _, ?NONE) -> miss.
+by_itself(_, _, ?NONE) -> miss.
+
+by_class(St, Cells, Realm, Way, P) ->
+    case prove(Cells, Realm, Way, P) of
+        miss when Way =/= ?GENERATOR -> by_subclass(St, Cells, Way, P);
+        Proved -> Proved
+    end.
+
+%% a class that extends the one of Way, without a method of its own for that
+by_subclass(St, Cells, Way, P) ->
+    Key = ?KEY_ID(method(Way)),
+    case arc_rt_arena_ffi:get(P, Cells) of
+        Cell when ?IS_SHAPED(Cell), not is_map_key(Key, ?OFFSETS(Cell)) ->
+            by_itself(St, Way, ?SHAPED_PROTO(Cell));
+        {?SOBJECT_TAG, Kind, Above, Props, _, _}
+          when ?IS_PLAIN_KIND(Kind), not is_map_key(Key, Props) ->
+            by_itself(St, Way, Above);
+        _ -> miss
+    end.
 
 %% the method that is called to get the iterator
 there(?MATCHES, _) -> none;
