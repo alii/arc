@@ -102,7 +102,7 @@ piece_words(Floats) -> piece_words(piece_bytes(Floats)).
 piece_floats(<<V1:64/float-little, V2:64/float-little, V3:64/float-little, V4:64/float-little,
                V5:64/float-little, V6:64/float-little, V7:64/float-little, V8:64/float-little>>) ->
     {V1, V2, V3, V4, V5, V6, V7, V8};
-piece_floats(Piece) when byte_size(Piece) =:= 1 bsl ?PIECE_BITS ->
+piece_floats(Piece) when is_binary(Piece), byte_size(Piece) =:= 1 bsl ?PIECE_BITS ->
     Floats = [float_in(Part) || <<Part:8/binary>> <= Piece],
     case lists:member(other, Floats) of
         true -> Piece;
@@ -139,7 +139,7 @@ made_whole(Written, Tree) ->
     arc_tree_array_ffi:set(Ix, bytes(arc_tree_array_ffi:get_or_hole(Ix, Tree)), Tree).
 
 %% a binary of its own, that doesn't keep all that Part is from
-spliced(Bin, At, Part) ->
+spliced(Bin, At, Part) when is_binary(Bin), is_binary(Part) ->
     After = At + byte_size(Part),
     Rest = binary_part(Bin, After, byte_size(Bin) - After),
     <<Bin:At/binary, Part/binary, Rest/binary>>.
@@ -182,7 +182,7 @@ parts(Tree, Off, End) ->
     [binary:part(Bin, At, Len) | parts(Tree, Off + Len, End)].
 
 write_region(Chunked, _, <<>>) -> Chunked;
-write_region(Chunked, Off, Bin) when ?IN_ONE_PIECE(Off, byte_size(Bin)) ->
+write_region(Chunked, Off, Bin) when is_binary(Bin), ?IN_ONE_PIECE(Off, byte_size(Bin)) ->
     update(Chunked, Off, byte_size(Bin), fun(Old, At) -> spliced(Old, At, Bin) end);
 write_region(?CHUNKED(Tree, Total, Max, Written, At, Last), Off, Bin) ->
     {Tree1, Written1} = settled(Tree, Total, Written, At, Last),
@@ -271,7 +271,7 @@ size_of(Kind) -> 1 bsl ?SIZE_BITS(Kind).
                             end
                     end;
                 _ when is_binary(Storage), End =< byte_size(Storage) -> At(Storage, Off);
-                {bytes, Bytes, _} when End =< byte_size(Bytes) -> At(Bytes, Off);
+                {bytes, Bytes, _} when is_binary(Bytes), End =< byte_size(Bytes) -> At(Bytes, Off);
                 _ -> miss
             end
         end).
@@ -404,7 +404,7 @@ in_bounds(Storage, {num_kind, Kind}, Offset, Len) ->
     End = Offset + (Len bsl ?SIZE_BITS(Kind)),
     case Storage of
         _ when is_binary(Storage) -> End =< byte_size(Storage);
-        {bytes, Bin, _} -> End =< byte_size(Bin);
+        {bytes, Bin, _} when is_binary(Bin) -> End =< byte_size(Bin);
         ?CHUNKED(_, Total, _, _, _, _) -> End =< Total;
         _ -> false
     end;
@@ -464,7 +464,7 @@ with_number(Storage, Kind, Off, End, V) when ?IS_SIZE(Off), ?IS_NUM(V) ->
             end;
         _ when is_binary(Storage), byte_size(Storage) =< 64, End =< byte_size(Storage) ->
             encode(Kind, Storage, Off, V);
-        {bytes, Bin, Max} when byte_size(Bin) =< 64, End =< byte_size(Bin) ->
+        {bytes, Bin, Max} when is_binary(Bin), byte_size(Bin) =< 64, End =< byte_size(Bin) ->
             {bytes, encode(Kind, Bin, Off, V), Max};
         _ -> miss
     end;
@@ -494,7 +494,7 @@ whole(_, V) -> arc_rt_bigint_ffi:low_bits(V) band 16#FFFFFFFF.
 
 %% sizing the first segment keeps this from being an append, which would
 %% allocate room to grow
-encode(Kind, Bin, Off, V) ->
+encode(Kind, Bin, Off, V) when is_binary(Bin) ->
     After = Off + (1 bsl ?SIZE_BITS(Kind)),
     Rest = binary_part(Bin, After, byte_size(Bin) - After),
     %% the segment keeps the low bits, as the conversions wrap
