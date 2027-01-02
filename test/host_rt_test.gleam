@@ -1,13 +1,14 @@
 import arc/bytecode/key.{named}
-import arc/host.{Context}
+import arc/bytecode/names
+import arc/host.{type Untraced, Context, Untraced}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
 import arc/rt/inspect as rt_inspect
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, Handle, HostObj, KHandle, KStr, NativeFn,
-  SObject, StringKey, classify, mk_int, mk_number, mk_object, mk_string,
+  type Agent, type Handle, type JsVal, HostFnEntry, HostObj, KHandle, KStr,
+  NativeFn, SObject, classify, mk_int, mk_number, mk_object, mk_string,
   mk_undefined,
 }
 import arc/rt/val as rt_val
@@ -21,6 +22,7 @@ import rt_helpers.{agent, get, global}
 type Payload {
   Pid(Int)
   Holds(Handle)
+  Skips(Untraced(Handle))
 }
 
 fn brand() -> host.Brand(Payload) {
@@ -271,7 +273,7 @@ pub fn host_object_round_trips_typed_test() {
     rt_obj.define_own_data(
       ctx.agent,
       handle(tagged_proto),
-      types.SymbolKey(types.symbol_to_string_tag),
+      names.symbol_to_string_tag,
       mk_string("Pid"),
       writable: False,
       enumerable: False,
@@ -309,13 +311,57 @@ pub fn gc_traces_handles_inside_payloads_and_closures_test() {
   let ctx =
     host.define_fn(ctx, "peek", 0, fn(ctx, _, _) { #(Ok(captured), ctx) })
   let #(garbage, ctx) = host.object(ctx, [])
+  let #(untraced, ctx) = host.object(ctx, [])
+  let #(skipper, ctx) =
+    host.alloc_host_object(ctx, Skips(Untraced(handle(untraced))), None)
   let st = rt_store.pin_root(ctx.agent, handle(holder))
+  let st = rt_store.pin_root(st, handle(skipper))
   let st = rt_gc.collect(st, [])
   assert rt_gc.is_live(st, handle(inner))
   assert rt_gc.is_live(st, handle(captured))
   assert !rt_gc.is_live(st, handle(garbage))
+  assert !rt_gc.is_live(st, handle(untraced))
   assert host.read_host(Context(..ctx, agent: st), holder)
     == Some(Holds(handle(inner)))
+}
+
+pub fn what_a_host_function_captures_outlives_every_collection_test() {
+  let st = rt_gc.collect(agent(), [])
+  let ctx: host.Context(Payload) = host.from_agent(st, brand())
+  let #(captured, ctx) = host.object(ctx, [])
+  let #(garbage, ctx) = host.object(ctx, [])
+  let ctx =
+    host.define_fn(ctx, "peek", 0, fn(ctx, _, _) { #(Ok(captured), ctx) })
+  let st = rt_gc.collect_some(ctx.agent, [])
+  assert rt_gc.is_live(st, handle(captured))
+  assert !rt_gc.is_live(st, handle(garbage))
+  let st = rt_gc.collect_some(st, []) |> rt_gc.collect([])
+  assert rt_gc.is_live(st, handle(captured))
+}
+
+pub fn what_a_replaced_host_function_captures_outlives_a_collection_test() {
+  let ctx: host.Context(Payload) = host.from_agent(agent(), brand())
+  let from = host.function_count(ctx)
+  let ctx =
+    host.define_fn(ctx, "peek", 0, fn(ctx, _, _) { #(Ok(mk_undefined()), ctx) })
+  let ctx = Context(..ctx, agent: rt_gc.collect(ctx.agent, []))
+  let #(captured, ctx) = host.object(ctx, [])
+  let peek = fn(ctx, _, _) { #(Ok(captured), ctx) }
+  let ctx = host.replace_functions(ctx, from:, with: [peek])
+  let st = rt_gc.collect_some(ctx.agent, []) |> rt_gc.collect([])
+  assert rt_gc.is_live(st, handle(captured))
+}
+
+pub fn a_later_import_hook_keeps_what_it_captures_test() {
+  let st = rt_gc.collect(agent(), [])
+  let ctx: host.Context(Payload) = host.from_agent(st, brand())
+  let #(captured, ctx) = host.object(ctx, [])
+  let hook = HostFnEntry(call: fn(st, _, _, _) { #(Ok(captured), st) })
+  let meta = types.StoreMeta(..ctx.agent.store.meta, import_hook: Some(hook))
+  let st = rt_store.with_meta(ctx.agent, meta) |> rt_gc.collect_some([])
+  assert rt_gc.is_live(st, handle(captured))
+  let st = rt_gc.collect_some(st, []) |> rt_gc.collect([])
+  assert rt_gc.is_live(st, handle(captured))
 }
 
 pub fn another_brand_reads_none_not_a_mistyped_value_test() {
@@ -350,7 +396,8 @@ pub fn host_functions_see_the_brand_they_were_defined_under_test() {
     host.define_fn(ctx, "unwrap", 1, fn(ctx, args, _) {
       case host.read_host(ctx, host.first_arg(args)) {
         Some(Pid(n)) -> #(Ok(mk_int(n)), ctx)
-        Some(Holds(_)) | None -> host.type_error(ctx, "not a pid")
+        Some(Holds(_)) | Some(Skips(_)) | None ->
+          host.type_error(ctx, "not a pid")
       }
     })
   let st = ctx.agent
@@ -364,13 +411,13 @@ pub fn host_functions_see_the_brand_they_were_defined_under_test() {
   let #(_promise, _ticket, ctx) = host.suspend(Context(..ctx, agent: st))
   let st = ctx.agent
   let assert Ok(root) =
-    list.find(set.to_list(st.store.pinned_roots), fn(id) {
-      case rt_store.cell_get(st, Handle(id:)) {
+    list.find(set.to_list(st.store.roots.pinned), fn(h) {
+      case rt_store.cell_get(st, h) {
         SObject(kind: HostObj(_), ..) -> True
         _ -> False
       }
     })
-  assert host.read_host(ctx, mk_object(Handle(id: root))) == None
+  assert host.read_host(ctx, mk_object(root)) == None
 }
 
 pub fn unregistered_id_is_a_type_error_test() {
@@ -404,7 +451,7 @@ pub fn with_context_runs_body_and_drains_test() {
             rt_obj.set_prop(
               st,
               global(st, "shared").0,
-              StringKey(named("v")),
+              named("v"),
               host.first_arg(args),
             )
           #(Ok(mk_undefined()), Context(..ctx, agent: st))

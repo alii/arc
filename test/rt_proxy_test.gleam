@@ -5,8 +5,8 @@ import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
 import arc/rt/types.{
-  type Agent, type JsVal, JInt, KBool, KHandle, KNum, KStr, KUndef, StringKey,
-  classify, mk_bool, mk_int, mk_null, mk_object, mk_string, mk_undefined,
+  type Agent, type JsVal, JInt, KBool, KHandle, KNum, KStr, KUndef, classify,
+  mk_bool, mk_int, mk_null, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -19,7 +19,7 @@ fn agent() -> Agent {
 }
 
 fn key(name: String) {
-  StringKey(key.canonical(name))
+  key.canonical(name)
 }
 
 fn global(st: Agent, name: String) -> JsVal {

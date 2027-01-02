@@ -21,7 +21,7 @@ pub fn builtin() -> Builtin(host) {
         }),
       ]
     },
-    dependencies: ["spark:errors", "spark:loop", "spark:domexception"],
+    dependencies: ["spark:loop", "spark:errors", "spark:domexception"],
     optional: [],
     exports: names,
     globals: names,

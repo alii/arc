@@ -320,6 +320,24 @@ pub fn object_builds_plain_object_test() {
   assert eval_string(ctx, "let p = point(3, 4); p.x + ',' + p.y") == "3,4"
 }
 
+pub fn object_takes_any_name_test() {
+  let ctx =
+    new_state()
+    |> host.define_fn("made", 0, fn(ctx, _args, _) {
+      let #(obj, ctx) =
+        host.object(ctx, [
+          #("b", mk_int(1)),
+          #("10", mk_int(2)),
+          #("", mk_int(3)),
+          #("2", mk_int(4)),
+          #("b", mk_int(5)),
+        ])
+      #(Ok(obj), ctx)
+    })
+  assert eval_string(ctx, "JSON.stringify(made()) + made()[10] + made()['2']")
+    == "{\"2\":4,\"10\":2,\"b\":5,\"\":3}24"
+}
+
 fn to_string(
   ctx: host.Context(host),
   v: JsVal,
@@ -379,6 +397,26 @@ pub fn host_object_typed_roundtrip_test() {
   assert eval_number(ctx, "readHost(makePid())") == 42.0
   assert eval_string(ctx, "readHost({})") == "not-a-host-object"
   assert eval_bool(ctx, "var p = makePid(); p === p") == True
+}
+
+pub fn write_host_gives_another_value_test() {
+  let ctx: host.Context(MyHost) =
+    new_state()
+    |> host.define_fn("counter", 0, fn(ctx, _args, _this) {
+      let #(val, ctx) = host.alloc_host_object(ctx, Pid(1), option.None)
+      #(Ok(val), ctx)
+    })
+    |> host.define_fn("next", 1, fn(ctx, args, _this) {
+      let counter = host.first_arg(args)
+      let assert option.Some(Pid(n)) = host.read_host(ctx, counter)
+      #(Ok(mk_int(n)), host.write_host(ctx, counter, Pid(n + 1)))
+    })
+
+  assert eval_number(
+      ctx,
+      "var a = counter(), b = counter(); next(a); next(a); next(a) * 10 + next(b)",
+    )
+    == 31.0
 }
 
 fn with_compile(ctx: host.Context(host)) -> host.Context(host) {

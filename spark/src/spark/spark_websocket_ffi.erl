@@ -33,7 +33,7 @@ frames(<<Head:16, Rest/binary>> = Data, Frames) ->
         {Length, Body} ->
             case Body of
                 <<Bytes:Length/binary, More/binary>> ->
-                    frames(More, [{Head, arc_rt_buffer_ffi:kept(Bytes)} | Frames]);
+                    frames(More, [{Head, arc_bytes_ffi:kept(Bytes)} | Frames]);
                 _ ->
                     Needed = byte_size(Data) - byte_size(Body) + Length,
                     unfinished(Frames, Data, Needed, Head, Length)
@@ -51,7 +51,7 @@ sized(127, _) -> 10;
 sized(Length, Body) -> {Length, Body}.
 
 unfinished(Frames, Data, Needed, Head, Length) ->
-    Rest = arc_rt_buffer_ffi:kept(Data),
+    Rest = arc_bytes_ffi:kept(Data),
     {unframed, lists:reverse(Frames), Rest, Needed, Head, Length}.
 
 %% unpacks a message that can point back into the ones before it, the end of which
@@ -86,4 +86,4 @@ window(Before, Out) ->
         true -> Out
     end,
     Size = min(byte_size(All), ?WINDOW),
-    arc_rt_buffer_ffi:kept(binary:part(All, byte_size(All), -Size)).
+    arc_bytes_ffi:kept(binary:part(All, byte_size(All), -Size)).

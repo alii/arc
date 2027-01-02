@@ -743,3 +743,203 @@ pub fn an_accessor_is_neither_async_nor_a_generator_test() {
       parser.Script,
     )
 }
+
+// what `=`, `++`, `--` and for-of can put a value in
+pub fn assignment_targets_test() {
+  let strict = fn(src) { "'use strict'; " <> src }
+  let parses = [
+    "a = b = c",
+    "(a) = 1",
+    "((a.b)) = 1",
+    "a[b, c] = 1",
+    "f().x = 1",
+    "function f() { new.target.x = 1 }",
+    "a ? b : c = 1",
+    "(a, b).c = 1",
+    "x => x = 1",
+    "[a.b, c[d]] = e",
+    "[(a), (b.c)] = d",
+    "[a = b = c] = d",
+    "({ a: (b), c: d.e } = f)",
+    "({ a = 1 } = b)",
+    "for ((a) of b) ;",
+    "for (a.b of c) ;",
+    "for ([a, b = 1] of c) ;",
+    strict("arguments.length++"),
+    strict("arguments[0] = 1"),
+    strict("eval.x--"),
+    strict("a[arguments]++"),
+  ]
+  // sloppy web code may assign to a call, which throws when it runs
+  let parses_in_sloppy_code = ["f() = 1", "[1]() = 1", "f()++"]
+  let refused = [
+    "1 = 1",
+    "a + b = 1",
+    "-a = 1",
+    "a++ = 1",
+    "++a++",
+    "(a = b) = 1",
+    "(a, b) = 1",
+    "a?.b = 1",
+    "a?.b++",
+    "this = 1",
+    "function f() { new.target = 1 }",
+    "new f = 1",
+    "/re/ = 1",
+    "`a` = 1",
+    "`${a.b}` = 1",
+    "[a] + 1 = 2",
+    "[a]++",
+    "([a]) = 1",
+    "({ a }) = 1",
+    "{ ({ a }) => 1 } = 1",
+    "(x => x) = 1",
+    "(function () { a }) = 1",
+    "(class { b = a }) = 1",
+    "!function () { a }++",
+    "function* g() { (yield a) = 1 }",
+    "async () => { (await a) = 1 }",
+    "[a += b = 1] = t",
+    "[...[a] = []] = b",
+    "f = {}?.a = 1",
+    "[[a]?.b] = c",
+    "[a + 1] = b",
+    "[([a])] = b",
+    "({ a: 1 } = b)",
+    "({ a: (b = 1) } = c)",
+    "for ([a] + 1 of x) ;",
+    "for (a + b of c) ;",
+    "for ((a = b) of c) ;",
+    strict("eval = 1"),
+    strict("(arguments)++"),
+    strict("[eval] = a"),
+    strict("({ arguments } = a)"),
+    strict("f() = 1"),
+  ]
+  list.flatten([
+    list.map(parses, expect_parses(_, parser.Script)),
+    list.map(parses_in_sloppy_code, expect_parses(_, parser.Script)),
+    list.map(parses_in_sloppy_code, fn(src) {
+      expect_parse_error(strict(src), parser.Script)
+    }),
+    list.map(refused, expect_parse_error(_, parser.Script)),
+  ])
+  |> report("assignment target cases failed")
+}
+
+// §14.3.1.1: only what a let or const declares may not be called let
+pub fn let_as_a_name_test() {
+  [
+    expect_parses("let x = let => 1", parser.Script),
+    expect_parses("let x = (let) => 1", parser.Script),
+    expect_parses("let x = function let() {}", parser.Script),
+    expect_parses("const { a = let => 1 } = {}", parser.Script),
+    expect_parses("var let = 1", parser.Script),
+    expect_parse_error("let let = 1", parser.Script),
+    expect_parse_error("const [let] = 1", parser.Script),
+    expect_parse_error("let { a: let } = 1", parser.Script),
+    expect_parse_error("class let {}", parser.Script),
+    expect_parse_error("'use strict'; let x = let => 1", parser.Script),
+  ]
+  |> report("let as a name cases failed")
+}
+
+pub fn member_chain_after_new_test() {
+  [
+    expect_parses("new a[b].c(d)", parser.Script),
+    expect_parses("new a.b", parser.Script),
+    expect_parses("new (a())[b]", parser.Script),
+    expect_parse_error("new a\n[b, c, ]", parser.Script),
+    expect_parse_error("new a\n[...b]", parser.Script),
+    expect_parse_error("new a.]", parser.Script),
+    expect_parse_error("new a?.b()", parser.Script),
+  ]
+  |> report("member chains after new failed")
+}
+
+pub fn a_private_name_is_no_binding_test() {
+  [
+    expect_parse_error("let #x = 1", parser.Script),
+    expect_parse_error("#x: 1", parser.Script),
+    expect_parse_error("#x => 1", parser.Script),
+    expect_parse_error("(#x) => 1", parser.Script),
+    expect_parse_error("function #x() {}", parser.Script),
+    expect_parse_error("class #x {}", parser.Script),
+    expect_parse_error("#x in a", parser.Script),
+    expect_parse_error("class A { #x; f() { return #x } }", parser.Script),
+    expect_parses("class A { #x; f(a) { return #x in a } }", parser.Script),
+  ]
+  |> report("private name cases failed")
+}
+
+// whether parens hold the parameters of an arrow function is settled by the
+// token after the `)`, and finding that one takes reading what is between them
+pub fn parens_before_an_arrow_test() {
+  let params = [
+    "",
+    "a, { b: { c }, 'd': e, 1: f, [g]: h, ...i }, [j, , k, ...l], ...[m]",
+    "async, of, get, set, let, yield, await, from, as, static",
+    "a = /[)]/, b = /\\)/g",
+    "a = `${(b) => `)`}`, c",
+    "a = `x${1})${2}(`",
+    "a = b / c, d = (e / f)",
+    "a = {} / 1, b = (c, d) => 1",
+    "a = [1] / (c), d = (e) => 1",
+    "a = b++ / (c), d = (e) => 1",
+    "a = x.return / 2, b = (c) => 1",
+    "a = function () { if (x) /[)]/.y }, b",
+    "a = function () { return /[(]/ }, b",
+    "a = () => { b(); { } /[)]/ }, c",
+    "a = typeof /[)]/, b",
+    "a = (b) => { return (c) => { (d, e) } }, f",
+    "a = class { [(b)]() {} x = (c) => 1 }, d",
+    "a = (b = (c = (d, e) => 1) => 2) => 3",
+  ]
+  let no_params = [
+    "a b",
+    "a: b",
+    "1",
+    "a, 1",
+    "a.b",
+    "...a, b",
+    "(a)",
+    "{ a: 1 }",
+  ]
+  list.flatten([
+    list.map(params, fn(params) {
+      expect_parses("f = (" <> params <> ") => 1", parser.Script)
+    }),
+    list.map(params, fn(params) {
+      expect_parses("f = (x, y = (" <> params <> ") => 1) => 1", parser.Script)
+    }),
+    list.map(no_params, fn(params) {
+      expect_parse_error("f = (" <> params <> ") => 1", parser.Script)
+    }),
+    [
+      expect_parses("(a = (b, c), d = (e) => (f, g), (h, i))", parser.Script),
+      expect_parses("async(a = async (b, c), (d))", parser.Script),
+      expect_parse_error("(a, b)\n=> 1", parser.Script),
+      expect_parse_error("(a = (b)\n=> 1, c)", parser.Script),
+    ],
+  ])
+  |> report("arrow parameter cases failed")
+}
+
+// each of these took twice as long for every level when a guess about what is
+// in the parens was made by parsing them
+pub fn deep_nesting_is_parsed_once_test() {
+  let nested = fn(open, close) {
+    string.repeat(open, 200) <> "x" <> string.repeat(close, 200)
+  }
+  [
+    expect_parses(nested("(", ")"), parser.Script),
+    expect_parses(nested("(a = ", ")"), parser.Script),
+    expect_parses(nested("([a = ", "])"), parser.Script),
+    expect_parses(nested("({ a: ", "})"), parser.Script),
+    expect_parses(nested("async(a = ", ")"), parser.Script),
+    expect_parses(nested("f((a, b = ", "))"), parser.Script),
+    expect_parses(nested("(a = function () { (b = ", ") })"), parser.Script),
+    expect_parses(nested("(a = ", ") => 1"), parser.Script),
+  ]
+  |> report("deeply nested cases failed")
+}

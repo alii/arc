@@ -4,13 +4,15 @@
 
 import arc/bytecode/error_kind.{type ErrorKind}
 import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/symbol.{type SymbolId}
 import arc/host_hooks.{type ConsoleLevel, type HostHooks}
 import arc/internal/ordered_entries.{type OrderedEntries}
 import arc/internal/tree_array.{type TreeArray}
+import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/arena.{type Arena}
 import arc/rt/bytecode.{
-  type CallView, type EnvTuple, type FnFlags, type FuncTemplate,
-  type SuspendedFrame,
+  type CallView, type EnvTuple, type FnFlags, type FuncTemplate, type ParkedAt,
+  type TryFrame,
 }
 import arc/rt/integrity.{type Integrity}
 import arc/rt/intl_data.{
@@ -22,7 +24,7 @@ import arc/rt/temporal_data.{type TemporalData}
 import arc/rt/wire
 import arc/time_zone
 import gleam/dict.{type Dict}
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option}
 import gleam/set.{type Set}
 import glintl/date_time
 
@@ -37,9 +39,15 @@ pub type JsNum {
   JNegInf
 }
 
-pub type Handle {
-  Handle(id: Int)
-}
+/// a reference to a cell, which is its id as the arena has it, and the JsVal of
+/// an object. Ids start far above every integer that is a number in JS
+pub type Handle
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_id(h: Handle) -> Int
+
+@external(erlang, "gleam_stdlib", "identity")
+pub fn handle_at(id: Int) -> Handle
 
 pub type JsValKind {
   KUndef
@@ -82,6 +90,18 @@ pub fn mk_int(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_string")
 pub fn mk_string(s: String) -> JsVal
 
+/// the string that a property key is to a program
+pub fn mk_key(key: PropertyKey) -> JsVal {
+  case key {
+    key.Index(n) -> mk_digits(n)
+    _ -> mk_string(key.to_text(key))
+  }
+}
+
+// digits are ascii, which mk_string would have to look for
+@external(erlang, "erlang", "integer_to_binary")
+fn mk_digits(n: Int) -> JsVal
+
 /// for text just built with `<>`. That leaves room to append more, which a
 /// short string is smaller without
 @external(erlang, "arc_rt_val_ffi", "mk_built_string")
@@ -93,7 +113,7 @@ pub fn mk_bigint(n: Int) -> JsVal
 @external(erlang, "arc_rt_val_ffi", "mk_symbol")
 pub fn mk_symbol(id: SymbolId) -> JsVal
 
-@external(erlang, "arc_rt_val_ffi", "mk_object")
+@external(erlang, "gleam_stdlib", "identity")
 pub fn mk_object(h: Handle) -> JsVal
 
 @external(erlang, "arc_rt_val_ffi", "mk_tdz")
@@ -105,109 +125,6 @@ pub type ToPrimHint {
   HintNumber
 }
 
-pub type ObjectKey {
-  StringKey(PropertyKey)
-  SymbolKey(SymbolId)
-}
-
-pub type WellKnown {
-  SymToStringTag
-  SymIterator
-  SymHasInstance
-  SymIsConcatSpreadable
-  SymToPrimitive
-  SymSpecies
-  SymAsyncIterator
-  SymMatch
-  SymMatchAll
-  SymReplace
-  SymSearch
-  SymSplit
-  SymUnscopables
-  SymDispose
-  SymAsyncDispose
-}
-
-pub type SymbolId {
-  WellKnownSymbol(which: WellKnown)
-  UserSymbol(uid: Int, description: Option(String))
-  RegisteredSymbol(key: String)
-}
-
-pub const symbol_to_string_tag = WellKnownSymbol(SymToStringTag)
-
-pub const symbol_iterator = WellKnownSymbol(SymIterator)
-
-pub const symbol_has_instance = WellKnownSymbol(SymHasInstance)
-
-pub const symbol_is_concat_spreadable = WellKnownSymbol(SymIsConcatSpreadable)
-
-pub const symbol_to_primitive = WellKnownSymbol(SymToPrimitive)
-
-pub const symbol_species = WellKnownSymbol(SymSpecies)
-
-pub const symbol_async_iterator = WellKnownSymbol(SymAsyncIterator)
-
-pub const symbol_match = WellKnownSymbol(SymMatch)
-
-pub const symbol_match_all = WellKnownSymbol(SymMatchAll)
-
-pub const symbol_replace = WellKnownSymbol(SymReplace)
-
-pub const symbol_search = WellKnownSymbol(SymSearch)
-
-pub const symbol_split = WellKnownSymbol(SymSplit)
-
-pub const symbol_unscopables = WellKnownSymbol(SymUnscopables)
-
-pub const symbol_dispose = WellKnownSymbol(SymDispose)
-
-pub const symbol_async_dispose = WellKnownSymbol(SymAsyncDispose)
-
-fn well_known_description(which: WellKnown) -> String {
-  case which {
-    SymToStringTag -> "Symbol.toStringTag"
-    SymIterator -> "Symbol.iterator"
-    SymHasInstance -> "Symbol.hasInstance"
-    SymIsConcatSpreadable -> "Symbol.isConcatSpreadable"
-    SymToPrimitive -> "Symbol.toPrimitive"
-    SymSpecies -> "Symbol.species"
-    SymAsyncIterator -> "Symbol.asyncIterator"
-    SymMatch -> "Symbol.match"
-    SymMatchAll -> "Symbol.matchAll"
-    SymReplace -> "Symbol.replace"
-    SymSearch -> "Symbol.search"
-    SymSplit -> "Symbol.split"
-    SymUnscopables -> "Symbol.unscopables"
-    SymDispose -> "Symbol.dispose"
-    SymAsyncDispose -> "Symbol.asyncDispose"
-  }
-}
-
-pub fn symbol_description(id: SymbolId) -> Option(String) {
-  case id {
-    WellKnownSymbol(which) -> Some(well_known_description(which))
-    UserSymbol(description:, ..) -> description
-    RegisteredSymbol(key:) -> Some(key)
-  }
-}
-
-pub fn is_registered_symbol(id: SymbolId) -> Bool {
-  case id {
-    RegisteredSymbol(..) -> True
-    WellKnownSymbol(_) | UserSymbol(..) -> False
-  }
-}
-
-pub type WeakKey {
-  WeakObjKey(id: Int)
-  WeakSymKey(id: SymbolId)
-}
-
-pub fn symbol_descriptive_string(id: SymbolId) -> String {
-  "Symbol(" <> option.unwrap(symbol_description(id), "") <> ")"
-}
-
 pub type NumberKind {
   Int8Kind
   Uint8Kind
@@ -216,6 +133,7 @@ pub type NumberKind {
   Uint16Kind
   Int32Kind
   Uint32Kind
+  Float16Kind
   Float32Kind
   Float64Kind
 }
@@ -261,6 +179,12 @@ pub type BufferStorage {
     pieces: TreeArray(BufferBlock),
     byte_length: Int,
     max_byte_length: Option(Int),
+    // the block that was last written in the tree, or -1 - it if that is in pieces
+    written: Int,
+    // the piece with this number, which is newer than in the tree, unless the
+    // number is negative
+    last_at: Int,
+    last: BufferPiece,
   )
   Immutable(bytes: BitArray)
   Shared(block: SharedBlock, max_byte_length: Option(Int))
@@ -268,6 +192,8 @@ pub type BufferStorage {
 
 // see arc_rt_buffer_ffi
 pub type BufferBlock
+
+pub type BufferPiece
 
 pub type SharedBlock {
   // seen by one agent so far, and held as Bytes or Chunked
@@ -293,10 +219,7 @@ pub type GroupNames {
   NoGroupNames
   // each name once, in order, with the numbers of the groups that have it, and
   // the shape of an object with those for its keys if it can have one
-  GroupNames(
-    names: List(#(PropertyKey, List(Int))),
-    shape: Option(#(Int, ShapeOffsets)),
-  )
+  GroupNames(names: List(#(PropertyKey, List(Int))), shape: Option(HeldShape))
 }
 
 pub type CompiledRegExp {
@@ -536,16 +459,20 @@ pub type DisposableState {
 }
 
 pub type Test262Native {
-  Test262EvalScript(realm: Int)
-  Test262CreateRealm(realm: Int)
+  Test262EvalScript(realm: Handle)
+  Test262CreateRealm(realm: Handle)
   Test262Gc
 }
 
 pub type ShadowRealmNative {
   ShadowRealmConstructor(proto: Handle)
-  ShadowRealmEvaluate(realm: Int)
-  ShadowRealmImportValue(realm: Int)
-  WrappedFunctionCall(target: Handle, caller_realm: Int, target_realm: Int)
+  ShadowRealmEvaluate(realm: Handle)
+  ShadowRealmImportValue(realm: Handle)
+  WrappedFunctionCall(
+    target: Handle,
+    caller_realm: Handle,
+    target_realm: Handle,
+  )
 }
 
 pub type PromiseNative {
@@ -656,9 +583,9 @@ pub type GeneratorNative {
   AsyncGeneratorNext
   AsyncGeneratorReturn
   AsyncGeneratorThrow
-  GeneratorFunctionCtor(realm: Int)
-  AsyncGeneratorFunctionCtor(realm: Int)
-  AsyncFunctionCtor(realm: Int)
+  GeneratorFunctionCtor(realm: Handle)
+  AsyncGeneratorFunctionCtor(realm: Handle)
+  AsyncFunctionCtor(realm: Handle)
 }
 
 pub type ObjectNative {
@@ -701,7 +628,7 @@ pub type ObjectNative {
 }
 
 pub type FunctionNative {
-  FunctionConstructor(realm: Int)
+  FunctionConstructor(realm: Handle)
   FunctionApply
   FunctionBind
   FunctionCall
@@ -718,7 +645,7 @@ pub type ErrorNative {
   ErrorPrototypeToString
   ErrorCaptureStackTrace
   ErrorStackGetter
-  ErrorStackSetter(realm: Int)
+  ErrorStackSetter(realm: Handle)
   ErrorIsError
 }
 
@@ -803,25 +730,57 @@ pub type LegacyStatic {
   LegacyParen9
 }
 
+/// where one run of a regexp matched, in bytes; a group that took no part starts
+/// at -1
+pub type Match {
+  Match(whole: #(Int, Int), groups: List(#(Int, Int)))
+  NoMatch
+}
+
+/// the last match in a realm, which `RegExp.$1` and the like are read from
 pub type LegacyStatics {
   LegacyStatics(
+    // the id of the RegExp they are read from
+    constructor: Int,
     input: String,
     subject: String,
-    whole: #(Int, Int),
-    groups: List(#(Int, Int)),
+    found: Match,
+    // those of other realms, by the same id. Theirs are empty
+    others: Dict(Int, LegacyStatics),
   )
 }
 
-pub fn empty_legacy_statics() -> LegacyStatics {
-  LegacyStatics(input: "", subject: "", whole: #(0, 0), groups: [])
+pub fn no_legacy_statics(constructor: Int) -> LegacyStatics {
+  LegacyStatics(
+    constructor:,
+    input: "",
+    subject: "",
+    found: NoMatch,
+    others: dict.new(),
+  )
+}
+
+/// what a realm remembers about its regexps
+pub type RegExpMemo {
+  RegExpMemo(
+    untouched: Option(UntouchedProto),
+    // what a literal makes, by its pattern and flags, for those that have run
+    made: Dict(#(String, String), Cell),
+  )
+}
+
+pub fn new_regexp_memo() -> RegExpMemo {
+  RegExpMemo(untouched: option.None, made: dict.new())
+}
+
+/// RegExp.prototype as it was when exec and the getters of flags were still its
+/// own, and whether what it has under symbols was too
+pub type UntouchedProto {
+  UntouchedProto(cell: Cell, symbols: Bool)
 }
 
 pub type RegExpNative {
-  // per-realm regexp caches: pristine prototype props and compiled patterns
-  RegExpConstructor(
-    proto_props: Option(PropMap(Property)),
-    compiled: Dict(String, CompiledRegExp),
-  )
+  RegExpConstructor(memo: RegExpMemo)
   RegExpLegacyGetter(ctor: Handle, which: LegacyStatic)
   RegExpLegacyInputSetter(ctor: Handle)
   RegExpEscape
@@ -960,6 +919,7 @@ pub type MathNative {
   MathExpm1
   MathFloor
   MathFround
+  MathF16round
   MathHypot
   MathImul
   MathLog
@@ -982,10 +942,10 @@ pub type MathNative {
 }
 
 pub type JsonNative {
-  JsonParse(realm: Int)
-  JsonStringify(realm: Int)
-  JsonRawJson(realm: Int)
-  JsonIsRawJson(realm: Int)
+  JsonParse(realm: Handle)
+  JsonStringify(realm: Handle)
+  JsonRawJson(realm: Handle)
+  JsonIsRawJson(realm: Handle)
 }
 
 pub type ReflectNative {
@@ -1009,7 +969,7 @@ pub type ConsoleNative {
 }
 
 pub type GlobalNative {
-  GlobalEval(realm: Int)
+  GlobalEval(realm: Handle)
   GlobalParseInt
   GlobalParseFloat
   GlobalIsNaN
@@ -1031,6 +991,7 @@ pub fn typed_array_name(kind: TypedArrayKind) -> String {
     NumKind(Uint16Kind) -> "Uint16Array"
     NumKind(Int32Kind) -> "Int32Array"
     NumKind(Uint32Kind) -> "Uint32Array"
+    NumKind(Float16Kind) -> "Float16Array"
     NumKind(Float32Kind) -> "Float32Array"
     NumKind(Float64Kind) -> "Float64Array"
     BigKind(BigInt64Kind) -> "BigInt64Array"
@@ -1046,6 +1007,7 @@ pub const all_typed_array_kinds = [
   NumKind(Uint16Kind),
   NumKind(Int32Kind),
   NumKind(Uint32Kind),
+  NumKind(Float16Kind),
   NumKind(Float32Kind),
   NumKind(Float64Kind),
   BigKind(BigInt64Kind),
@@ -1645,11 +1607,11 @@ pub type IteratorRecord {
 
 // how what matchAll gives finds the next match
 pub type MatchAllStep {
-  // from this byte offset. Nobody else has the matcher, so its lastIndex is not
-  // kept up to date
-  MatchFrom(offset: Int)
+  // from this byte offset, with a regexp that nobody can get at. Ahead are the next
+  // matches from there on, as far as they are known
+  MatchFrom(offset: Int, matcher: Cell, ahead: List(Match))
   // by calling the matcher's exec
-  MatchByExec(global: Bool)
+  MatchByExec(matcher: Handle, global: Bool)
   MatchesDone
 }
 
@@ -1692,7 +1654,7 @@ pub type HelperBody {
   ZipHelper(
     members: List(ZipMember),
     mode: ZipMode,
-    keys: Option(List(ObjectKey)),
+    keys: Option(List(PropertyKey)),
   )
   ConcatHelper(remaining: List(ConcatItem), inner: Option(IteratorRecord))
 }
@@ -1706,7 +1668,8 @@ pub type ObjKind {
   WatchedObj
   ArrayObj(length: Int)
   ArgumentsObj(length: Int, mapped: Option(List(Handle)))
-  StringObj(value: String)
+  // the string itself, which keeps its index
+  StringObj(value: JsVal)
   NumberObj(value: JsNum)
   BooleanObj(value: Bool)
   BigIntObj(value: Int)
@@ -1725,13 +1688,19 @@ pub type ObjKind {
     template: FuncTemplate,
     env: EnvTuple,
     home_object: Option(Handle),
-    flags: FnFlags,
     fields_init: Option(Handle),
-    realm: Int,
-    unit_id: Int,
+    unit: Unit,
     birth: FnBirth,
   )
-  NativeFn(token: NativeToken, name: String, length: Int, constructible: Bool)
+  // one that can't construct starts with no props: length and name turn into them
+  // the first time something needs them there
+  NativeFn(
+    token: NativeToken,
+    name: String,
+    length: Int,
+    constructible: Bool,
+    birth: FnBirth,
+  )
   // length and the target's name are fixed when bound; they turn into props
   // the first time something needs them there
   BoundFn(
@@ -1746,9 +1715,11 @@ pub type ObjKind {
   ErrorObj(stack: ErrorStack)
   MapObj(entries: OrderedEntries(MapKey, JsVal))
   SetObj(entries: OrderedEntries(MapKey, JsVal))
-  WeakMapObj(entries: Dict(WeakKey, JsVal))
-  WeakSetObj(entries: Set(WeakKey))
-  DateObj(ms: JsNum)
+  // the keys are objects and symbols that aren't registered
+  WeakMapObj(entries: Dict(JsVal, JsVal))
+  WeakSetObj(entries: Dict(JsVal, Nil))
+  // a whole number of ms since 1970, or NaN
+  DateObj(time: JsVal)
   RegExpObj(source: String, flags: String, compiled: CompiledRegExp)
   ArrayBufferObj(storage: BufferStorage)
   TypedArrayObj(
@@ -1767,9 +1738,9 @@ pub type ObjKind {
   MapIterator(target: Handle, index: Int, kind: MapIterKind)
   SetIterator(target: Handle, index: Int, kind: SetIterKind)
   StringIterator(source: String, index: Int)
-  RegExpStringIterator(matcher: Handle, subject: JsVal, step: MatchAllStep)
+  RegExpStringIterator(subject: JsVal, step: MatchAllStep)
   PromiseObj(state: PromiseState, is_handled: Bool)
-  GeneratorObj(data: Handle)
+  GeneratorObj(body: GeneratorBody)
   AsyncGeneratorObj(data: Handle)
   AsyncFromSyncIterator(sync_rec: Handle)
   IteratorHelperObj(gen_state: GeneratorState, body: HelperBody)
@@ -1780,7 +1751,10 @@ pub type ObjKind {
   FinalizationRegistryObj(callback: JsVal, registrations: List(Registration))
   // weak: gc does not trace target
   WeakRefObj(target: Option(JsVal))
-  ShadowRealmObj(realm: Int)
+  ShadowRealmObj(realm: Handle)
+  // a realm, which lives as long as one of its functions or something else that
+  // names it. For the running one the agent's `realm` is newer
+  RealmObj(realm: Realm)
 }
 
 pub type Cell {
@@ -1788,12 +1762,13 @@ pub type Cell {
     kind: ObjKind,
     proto: Option(Handle),
     props: PropMap(Property),
-    symbol_props: List(#(SymbolId, Property)),
+    // where an array, an arguments object and a plain object have what is called by a
+    // number, while it is as an assignment makes it. With other attributes, or on an
+    // object of another kind, it is in props
     elements: JsElements,
     extensible: Integrity,
   )
   SBox(value: JsVal)
-  SGenerator(state: GeneratorState, resume: Resume)
   SAsyncGen(
     state: AsyncGenState,
     resume: Resume,
@@ -1808,14 +1783,53 @@ pub type Cell {
     remaining: Int,
     values: TreeArray(JsVal),
   )
-  // offsets mirrors the shape so reads skip the table
-  SShapedObject(
-    shape_id: Int,
-    proto: Option(Handle),
-    slots: ShapeSlots,
-    offsets: ShapeOffsets,
+  // an object whose properties are all plain, or as Object.freeze and its like
+  // leave plain ones. The heap keeps one in fewer words, see arc_rt_layout.hrl,
+  // and cell_get gives this
+  SShapedObject(shape: HeldShape, proto: Option(Handle), slots: ShapeSlots)
+  // an extensible array with no properties but its items, as long as those are.
+  // The heap keeps every such array this way, and cell_get gives an SObject
+  SArray(items: TreeArray(JsVal), proto: Option(Handle))
+  // a BytecodeFn nothing has changed since it was made, unless it was born with
+  // a prototype. All but these fields follow from them
+  SClosure(
+    template: FuncTemplate,
+    env: EnvTuple,
+    home_object: Option(Handle),
+    unit: Unit,
   )
+  // an arguments object nothing but its elements has changed in since it was
+  // made. callee is undefined when it is not to be told (§10.4.4.6)
+  SArguments(items: TreeArray(JsVal), callee: JsVal, shared: RealmShared)
+  // a generator without properties of its own. The heap keeps every such one
+  // this way, and cell_get gives an SObject
+  SGenerator(proto: Handle, body: GeneratorBody)
+  // an extensible promise with no properties that no thenable is settling. The heap
+  // keeps every such promise this way, and cell_get gives an SObject
+  SPromise(stage: PromiseStage, proto: Option(Handle), held: PromiseHeld)
+  // an extensible typed array of a fixed length, and an ArrayBuffer with its bytes in
+  // one piece and no maximum length, without properties of their own. The heap keeps
+  // every such one this way, and cell_get gives an SObject
+  STypedArray(
+    buffer: Handle,
+    elem_kind: TypedArrayKind,
+    byte_offset: Int,
+    length: Int,
+    proto: Handle,
+  )
+  SBuffer(bytes: BitArray, proto: Handle)
 }
+
+pub type PromiseStage {
+  StagePending
+  StageFulfilled
+  StageRejected
+  // rejected, and something reacts to it
+  StageCaught
+}
+
+/// the reactions to a promise that is pending, and what any other came to
+pub type PromiseHeld
 
 // extensible ordinary-shaped cell with no symbol props or elements
 pub fn plain_object(
@@ -1827,12 +1841,12 @@ pub fn plain_object(
     kind:,
     proto:,
     props:,
-    symbol_props: [],
     elements: NoElements,
     extensible: integrity.True,
   )
 }
 
+/// the values of an object with a shape, for rt/obj's functions alone
 pub type ShapeSlots
 
 /// which slot each name has, filed under the key's id. No two names in one
@@ -1840,16 +1854,42 @@ pub type ShapeSlots
 pub type ShapeOffsets =
   Dict(Int, #(PropertyKey, Int))
 
+/// what an object holds of its shape: the id, and the offsets so that reads
+/// skip the table. That of an object that is frozen, sealed or takes no new
+/// property says so as well, and its shape is another. Take it from the table or
+/// from another object, since a new one would be the object's own to keep
+pub type HeldShape
+
+/// for a shape that objects can grow from
+@external(erlang, "arc_rt_obj_ffi", "held_shape")
+pub fn held_shape(id: Int, offsets: ShapeOffsets) -> HeldShape
+
+// one that no object has may be at rest, and then `held` and the steps to it have
+// its id alone, see arc_rt_shapes_ffi
 pub type ShapeDesc {
   ShapeDesc(
     slot_count: Int,
-    offsets: ShapeOffsets,
-    transitions: Dict(ShapeStep, #(Int, ShapeOffsets)),
+    held: HeldShape,
+    transitions: Dict(ShapeStep, HeldShape),
+    // the one added last comes first, so the rest of the list is the list of
+    // the shape this one came from
+    keys: List(PropertyKey),
+    // whether an object that gets all of it gets this shape. Private names
+    // stay behind, and __proto__ may be a setter
+    copies: Bool,
+    // kept from the first time that an object of this shape has its keys listed
+    names: Option(ListedNames),
   )
 }
 
-// what a shape files a transition under
+/// a tuple of the keys that are names, as strings, see arc_rt_copying_ffi
+pub type ListedNames
+
+// what a shape files a transition under: a key, or what an object is locked to
 pub type ShapeStep
+
+// the properties a prototype had when none of them was an index
+pub type IndexMemo
 
 // what of a prototype chain gets in the way of a plain named write
 pub type WriteMemo
@@ -1898,6 +1938,7 @@ pub type GatherKind {
   GatherErrors
 }
 
+/// made by async.reaction, which picks the smallest that will do
 pub type PromiseReaction {
   PromiseReaction(
     on_fulfill: ReactionHandler,
@@ -1907,6 +1948,47 @@ pub type PromiseReaction {
     // async context mapping when the reaction was made
     snapshot: JsVal,
   )
+  // the others were made under no async context. This one settles child with what fun
+  // makes of the value, or rejects it
+  ThenReaction(fun: JsVal, child: JsVal)
+  // the same for a promise that is rejected
+  CatchReaction(fun: JsVal, child: JsVal)
+  // runs fun and then hands the outcome on to child (§27.2.5.3)
+  FinallyReaction(fun: JsVal, child: JsVal)
+  // what comes of what such a fun gave: unless that is a promise that was rejected,
+  // value fulfills child or is the reason to reject it
+  AfterwardsReaction(fulfills: Bool, value: JsVal, child: JsVal)
+  // hands the outcome on to target, which is a promise or a coroutine
+  PassReaction(target: JsVal)
+  // tells a gather cell about the promise at index
+  GatherReaction(into: Handle, index: Int)
+  // gives a `for await` in the coroutine context its next value, or says that there
+  // are no more
+  LoopReaction(context: Handle, done: Bool, snapshot: JsVal)
+  // does that a turn later with a value of a sync iterator (§27.1.6.4). Closes that
+  // iterator if the value rejects, unless it was the last
+  LoopValueReaction(
+    context: Handle,
+    done: Bool,
+    iterator: JsVal,
+    snapshot: JsVal,
+  )
+}
+
+/// what a coroutine waits for in a `for await`, where that isn't a promise some code
+/// can tell from others. Its place is that of the value an await has
+pub type LoopWait {
+  // the next value of an async generator, whose cell this is
+  LoopAsks(generator: Handle)
+  // what a sync iterator gave. iterator is the record it is stepped by
+  LoopValue(done: Bool, value: JsVal, iterator: JsVal)
+  // stepping that iterator threw
+  LoopThrew(reason: JsVal)
+}
+
+/// what the loop gets for it, in the place of an iterator's result object
+pub type LoopStep {
+  LoopStep(done: Bool, value: JsVal)
 }
 
 pub type PromiseState {
@@ -1917,13 +1999,8 @@ pub type PromiseState {
 }
 
 pub type Job {
-  ReactionJob(
-    handler: ReactionHandler,
-    arg: JsVal,
-    resolve: JsVal,
-    reject: JsVal,
-    snapshot: JsVal,
-  )
+  FulfilledJob(reaction: PromiseReaction, value: JsVal)
+  RejectedJob(reaction: PromiseReaction, reason: JsVal)
   ResolveThenableJob(
     thenable: JsVal,
     then_fn: JsVal,
@@ -1933,8 +2010,15 @@ pub type Job {
   )
   // a promise of the engine's own as the thenable
   AdoptJob(promise: Handle, by: Handle, then_fn: JsVal, snapshot: JsVal)
+  // value as the outcome of a promise nobody else sees, which child was resolved
+  // with and hears of a job later
+  RelayJob(fulfills: Bool, value: JsVal, child: Handle, then_fn: JsVal)
   // for a registration in a FinalizationRegistry whose target is gone
   CleanupJob(callback: JsVal, held: JsVal)
+  // the jobs of all the promises that promise waits for, which have been fulfilled
+  // with values: one right after the other in the queue and with none of the
+  // program's code in between
+  GatherJob(kind: GatherKind, promise: Handle, values: TreeArray(JsVal))
   // a call of its own, for queueMicrotask
   CallJob(callback: JsVal, snapshot: JsVal)
   HostJob(run: fn(Agent) -> Agent)
@@ -1962,12 +2046,9 @@ pub type AsyncGenState {
 }
 
 pub type AsyncGenRequest {
-  AsyncGenRequest(
-    completion: GeneratorCompletion,
-    value: JsVal,
-    resolve: JsVal,
-    reject: JsVal,
-  )
+  AsyncGenRequest(completion: GeneratorCompletion, value: JsVal, promise: JsVal)
+  // next() from a `for await`, with the coroutine the loop is in to tell
+  LoopRequest(context: Handle, snapshot: JsVal)
 }
 
 // aot coroutine body compiled to a resumable state machine
@@ -1976,15 +2057,33 @@ pub type StateMachine
 // the state machine's saved locals tuple
 pub type Locals
 
+/// how to go on with the body of a generator or async function that waits
 pub type Resume {
   ResumeCompiled(machine: StateMachine, resume_point: Int, locals: Locals)
-  ResumeFrame(frame: SuspendedFrame)
+  SuspendedFrame(
+    template: FuncTemplate,
+    pc: Int,
+    locals: TupleArray(JsVal),
+    stack: List(JsVal),
+    try_stack: List(TryFrame),
+    parked: ParkedAt,
+    call_args: List(JsVal),
+    unit: Unit,
+  )
+}
+
+pub type GeneratorBody {
+  BodyWaits(resume: Resume)
+  BodyRuns
+  BodyEnded
 }
 
 pub type Step {
   StepReturn(JsVal)
   StepThrow(JsVal)
   StepYield(value: JsVal, resume: Resume)
+  // §27.5.3.8 yield* gives the result of another iterator as it got it
+  StepHandOn(result: JsVal, resume: Resume)
   StepAwait(value: JsVal, resume: Resume)
 }
 
@@ -2010,7 +2109,19 @@ pub fn job_queue_fresh(queue: JobQueue) -> List(Job)
 pub fn job_queue_aged(queue: JobQueue) -> JobQueue
 
 pub type BuiltinPair {
-  BuiltinPair(prototype: Handle, constructor: Handle)
+  BuiltinPair(
+    prototype: Handle,
+    constructor: Handle,
+    // Some(prototype), which every instance points at
+    as_proto: Option(Handle),
+  )
+}
+
+pub fn builtin_pair(
+  prototype prototype: Handle,
+  constructor constructor: Handle,
+) -> BuiltinPair {
+  BuiltinPair(prototype:, constructor:, as_proto: option.Some(prototype))
 }
 
 pub type TypedArrays {
@@ -2089,12 +2200,20 @@ pub type Realm {
     global_object: Handle,
     // fields above are abi (arc_rt_layout.hrl), append only
     shared_array_buffer: BuiltinPair,
-    id: Int,
+    // the cell that this record is in
+    id: Handle,
     lexical_globals: PropMap(LexicalGlobal),
     suppressed_error: BuiltinPair,
     shared: RealmShared,
     regexp_string_iter_proto: Handle,
+    template_objects: Dict(TemplateSite, Handle),
   )
+}
+
+/// one run of some source in a realm. Built once, so that its frames and closures
+/// all point at it
+pub type Unit {
+  Unit(id: Int, realm: Handle, shared: RealmShared)
 }
 
 // built once per realm, so that the cells made most often all point at these
@@ -2105,12 +2224,20 @@ pub type RealmShared {
     function_proto: Option(Handle),
     async_proto: Option(Handle),
     constructor_birth: FnBirth,
+    // %Array.prototype.values% and %ThrowTypeError%, for arguments objects
+    array_values: JsVal,
+    throw_type_error: JsVal,
+    promise_proto: Option(Handle),
+    map_proto: Option(Handle),
+    set_proto: Option(Handle),
+    // the lastIndex of a new regexp
+    regexp_props: PropMap(Property),
   )
 }
 
 pub fn unset_realm() -> Realm {
-  let h = Handle(-1)
-  let p = BuiltinPair(prototype: h, constructor: h)
+  let h = handle_at(-1)
+  let p = builtin_pair(prototype: h, constructor: h)
   Realm(
     object: p,
     function: p,
@@ -2163,7 +2290,7 @@ pub fn unset_realm() -> Realm {
     throw_type_error: h,
     global_object: h,
     shared_array_buffer: p,
-    id: -1,
+    id: h,
     lexical_globals: prop_map.new(),
     suppressed_error: p,
     shared: RealmShared(
@@ -2172,8 +2299,15 @@ pub fn unset_realm() -> Realm {
       function_proto: option.None,
       async_proto: option.None,
       constructor_birth: BirthPending(option.None),
+      array_values: mk_undefined(),
+      throw_type_error: mk_undefined(),
+      promise_proto: option.None,
+      map_proto: option.None,
+      set_proto: option.None,
+      regexp_props: prop_map.new(),
     ),
     regexp_string_iter_proto: h,
+    template_objects: dict.new(),
   )
 }
 
@@ -2204,21 +2338,60 @@ pub type UnitOrigin {
 pub const eval_unit_name = "<anonymous>"
 
 // late-bound upcalls seeded by builtins.seed_ops and interp entry
+pub type GenStep {
+  Yields(JsVal)
+  /// the result of an iterator that it yields from, whose done was false
+  HandsOn(result: JsVal)
+  Ends(JsVal)
+}
+
+/// the last value first, their number, and the step after them if that wasn't another value
+pub type GenTaken {
+  GenTaken(values: List(JsVal), count: Int, end: Option(GenStep))
+}
+
 pub type JsOps {
   JsOps(
-    get_prop: fn(Agent, JsVal, ObjectKey) -> #(JsVal, Agent),
+    get_prop: fn(Agent, JsVal, PropertyKey) -> #(JsVal, Agent),
     call: fn(Agent, JsVal, JsVal, List(JsVal)) -> #(JsVal, Agent),
     to_object: fn(Agent, JsVal) -> #(Handle, Agent),
     new_error: fn(Agent, ErrorKind, String) -> #(JsVal, Agent),
     eval_hook: fn(Agent, String, EvalKind) -> #(JsVal, Agent),
-    call_bytecode: fn(Agent, Handle, ObjKind, JsVal, List(JsVal)) ->
-      #(Result(JsVal, JsVal), Agent),
-    prepare_call: fn(Agent, Handle, ObjKind, JsVal) ->
+    // the cell is an SClosure
+    call_bytecode: fn(Agent, Handle, Cell, JsVal, List(JsVal)) ->
+      #(JsVal, Agent),
+    prepare_call: fn(Agent, Handle, Cell, JsVal) ->
       fn(Agent, List(JsVal)) -> #(JsVal, Agent),
+    // what the comparator in the cell would sort the items into, where none of the
+    // program's code can tell that it is not called
+    sorted: fn(Agent, Cell, List(JsVal)) -> Option(List(JsVal)),
     settle: fn(Agent, Handle) -> #(CallView, Agent),
     construct_bytecode: fn(Agent, Handle, List(JsVal), JsVal) ->
       #(Handle, Agent),
-    resume_frame: fn(Agent, SuspendedFrame, #(Int, JsVal)) -> #(Step, Agent),
+    resume_frame: fn(Agent, Resume, #(Int, JsVal)) -> #(Step, Agent),
+    // the whole turn of an async function, by its context's id, resume and
+    // promise and the value its await ended with. None if that takes the long way
+    resume_async: fn(Agent, Handle, Resume, Handle, JsVal) -> Option(Agent),
+    // the same for the body of the async generator with that cell, which is asked for
+    // something and says that it is executing
+    resume_asyncgen: fn(Agent, Handle, Resume, JsVal) -> Option(Agent),
+    // steps of a generator for next or a builtin that goes through it, the first of
+    // which sends the value. What it yields goes onto the list with so many values, until
+    // there are as many as the next number says, or a cell has got the id at the end.
+    // None if that takes the long way
+    take_from_generator: fn(
+      Agent,
+      Handle,
+      Resume,
+      JsVal,
+      List(JsVal),
+      Int,
+      Int,
+      Int,
+    ) -> Option(#(GenTaken, Agent)),
+    // runs the jobs at the front of the queue, for as long as each is that and no
+    // collection is due
+    resume_turns: fn(Agent) -> Agent,
   )
 }
 
@@ -2226,10 +2399,8 @@ pub type JsOps {
 // what a heap write leaves alone, kept out of the record it copies
 pub type Store {
   Store(
-    // `RegExp.$1` and the like, by the id of the constructor they are read from.
-    // Every match writes them, and a write to the constructor's own cell would
-    // copy the table it is in
-    regexp_statics: Dict(Int, LegacyStatics),
+    // what threaded code goes straight to, see arc_rt_callees_ffi
+    callees: Callees,
     shapes: Dict(Int, ShapeDesc),
     next_shape: Int,
     ics: Dict(Int, IcEntry),
@@ -2239,26 +2410,80 @@ pub type Store {
     global_epoch: Int,
     ops: JsOps,
     microtasks: JobQueue,
-    pinned_roots: Set(Int),
+    roots: Roots,
     meta: StoreMeta,
   )
 }
 
-/// a promise by its id, and the async context it was rejected in
+/// what stays alive although no cell or variable may hold it
+pub type Roots {
+  Roots(
+    // until it is released
+    pinned: Set(Handle),
+    // those of them made since the last gc, all that a minor one has to know of
+    fresh: Set(Handle),
+    // what the host's functions hold, and they never go
+    host: List(Handle),
+    // the import hook as the last gc saw it
+    seen: Option(Option(HostFnEntry)),
+  )
+}
+
+/// a promise, and the async context it was rejected in
 pub type Rejection {
-  Rejection(promise: Int, context: JsVal)
+  Rejection(promise: Handle, context: JsVal)
+}
+
+/// formatters worth keeping, newest first and only a few of each
+pub type Formatters {
+  Formatters(
+    // making one costs as much as some fifty uses of it
+    dates: List(#(DateTimePattern, date_time.Formatter)),
+    made: List(#(FormatterRequest, IntlData)),
+  )
+}
+
+/// all that a formatter was made from. Two equal ones give equal formatters
+pub type FormatterRequest {
+  FormatterRequest(
+    use_: FormatterUse,
+    locales: List(String),
+    options: Option(Cell),
+    // the cell that the options inherit from
+    inherited: Option(Cell),
+    time_zone: time_zone.TimeZone,
+  )
+}
+
+/// what reads the options, which decides what it makes of those left out
+pub type FormatterUse {
+  ForService(ConstructibleService)
+  ForLocaleDate
+  ForLocaleTime
+  ForLocaleDateTime
 }
 
 /// what was compiled for the closures of a function that waited
 pub type LazyCode {
-  /// Just one of them, the function object at this id, has run it. Much of what
-  /// a bundle runs at load is made and called once, so the code goes with it
-  RanBy(function: Int, template: FuncTemplate)
+  /// Just one of them, this function object, has run it. Much of what a bundle
+  /// runs at load is made and called once, so the code goes with it, or when it
+  /// hasn't run in `rests` full gcs. Then it is the stub with the record again
+  RanBy(
+    function: Handle,
+    template: FuncTemplate,
+    stub: FuncTemplate,
+    record: BitArray,
+    rests: Int,
+  )
   /// it went
   LetGo
   /// several use it, or it was let go too early, so it stays
   ForAll(template: FuncTemplate)
 }
+
+/// how often a function has run as a draft, and what its writes found lately. Made
+/// and read by arc_interp_thread_ffi
+pub type DraftRun
 
 // written even less often
 pub type StoreMeta {
@@ -2279,46 +2504,48 @@ pub type StoreMeta {
     major_live: Int,
     // one put off for longer counts for more
     minors_since_major: Int,
-    // proto id to whether its chain takes plain index writes
-    plain_index_protos: Dict(Int, Nil),
+    // the protos whose chain takes plain index writes, see arc_rt_obj_ffi
+    plain_index_protos: Dict(Int, IndexMemo),
     // embedder value carried across promise jobs, undefined until a host sets it
     async_context_mapping: JsVal,
-    // functions compiled on first call, by unit and where their text starts
+    // functions compiled on first call, by unit and where in what it keeps
     lazy_code: Dict(#(Int, Int), LazyCode),
     // threaded forms by template id. A full gc moves them to `threaded_before`
-    // and the next drops those that nothing asked for in between
+    // and the next drops those that nothing asked for in between, unless
+    // `ran_before` gives them longer
     threaded: Dict(Int, FuncTemplate),
     threaded_before: Dict(Int, FuncTemplate),
-    // those of functions called just once so far, which any gc drops, and the
-    // ids of the ones that it dropped
+    // those of functions called just once so far, which any gc drops
     ran_once: Dict(Int, FuncTemplate),
-    ran_before: Dict(Int, Nil),
+    // the ids of what was dropped. Code that has to be built again after that only
+    // goes at the last of so many full gcs in a row that nothing asks for it in
+    ran_before: Dict(Int, Int),
     // the names threaded code shares, and how often each first draft has run;
     // a full gc drops both
     thread_keys: Dict(Int, PropertyKey),
-    draft_runs: Dict(Int, Int),
+    draft_runs: Dict(Int, DraftRun),
+    // names that data gave to an object, and the shape it had, where no shape
+    // comes after that. A full gc drops them
+    names_met: Dict(#(Int, ShapeStep), Nil),
     hooks: HostHooks,
     next_template_id: Int,
-    // the text of each unit that left functions for their first calls
-    unit_texts: Dict(Int, UnitText),
-    // how many bytes the texts and origins of units took after the last look for
-    // dead ones
+    // the packed syntax of the functions that each unit left for their first
+    // calls
+    unit_syntax: Dict(Int, BitArray),
+    // how many bytes the syntax and origins of units took after the last look
+    // for dead ones
     units_kept: Int,
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
-    // by the id of their realm too
-    template_objects: Dict(#(Int, TemplateSite), Handle),
     host_fns: Dict(Int, HostFnEntry),
-    // stale for the current realm, read the agent's `realm` instead
-    realms: Dict(Int, Realm),
+    // those that were alive at the last gc, and those made since
+    realms: List(Handle),
     import_hook: Option(HostFnEntry),
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
-    // the last few date formatters, newest first. Making one costs as much as
-    // some fifty uses of it
-    date_formatters: List(#(DateTimePattern, date_time.Formatter)),
+    formatters: Formatters,
     // the long string a regexp last ran on, known to be well formed. It takes
     // a look at all of a string's text to make its value
     checked_subject: JsVal,
@@ -2331,16 +2558,21 @@ pub type StoreMeta {
     run_major_minors: Int,
     // and where that run began
     run_major_began: Int,
+    // how often a gc that would have freed little was put off since the last one
+    times_put_off: Int,
+    // threaded code may know a box by any id below this, so no other cell gets one
+    boxes_known: Int,
     held_for_job: HeldForJob,
+    // next_shape when shapes that nothing has were last put to rest
+    shapes_rested: Int,
   )
 }
 
-/// Objects that a WeakRef was made for or gave out in this job, by id. They live
-/// until it ends, so that no job sees one of them go. `fresh` has those since the
-/// last gc
+/// Objects that a WeakRef was made for or gave out in this job. They live until it
+/// ends, so that no job sees one of them go. `fresh` has those since the last gc
 pub type HeldForJob {
   NothingHeld
-  HeldForJob(ids: Dict(Int, Nil), fresh: List(Int))
+  HeldForJob(ids: arena.Marks, fresh: List(Handle))
 }
 
 /// the functions that threaded code goes straight to, see arc_rt_callees_ffi
@@ -2356,12 +2588,9 @@ pub type Kept {
     count: Int,
     // how many roots were pinned then
     pins: Int,
+    // the first shape made after that
+    shapes: Int,
   )
-}
-
-/// what a function left for its first call is compiled from
-pub type UnitText {
-  UnitText(bytes: BitArray, is_module: Bool)
 }
 
 // every heap write copies this, so it holds little; field order is abi
@@ -2378,8 +2607,8 @@ pub type Agent {
     frames: List(FrameInfo),
     realm: Realm,
     store: Store,
-    // what threaded code goes straight to, see arc_rt_callees_ffi
-    callees: Callees,
+    // here because every match writes them
+    regexp_statics: LegacyStatics,
     // what the running realm's global names were last read as, by key id;
     // emptied by whatever could change an answer
     globals: Dict(Int, #(String, JsVal)),

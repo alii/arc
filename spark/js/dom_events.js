@@ -4,12 +4,11 @@
 // lib/internal/abort_controller.js, and a MessageEvent, which node gets from
 // undici
 
+const loop = require("spark:loop");
 const internal = require("spark:internal");
 const { transferable } = internal;
 const { validateObject } = internal.load("internal/validators");
 const { codes } = internal.load("internal/errors");
-
-const { startedAt } = require("spark:loop");
 
 const load = internal.port(require, {
   "internal/event_target": function (module, exports, require, process, primordials, internalBinding) {
@@ -1636,7 +1635,7 @@ const load = internal.port(require, {
   },
 }, {
   util: () => internal.load("internal/util/inspect"),
-  "internal/perf/utils": () => ({ now: () => native.now() - startedAt.clock }),
+  "internal/perf/utils": () => ({ now: () => native.now() - loop.startedAt.clock }),
   "internal/deps/undici/undici": () => ({ MessageEvent, createFastMessageEvent }),
 });
 

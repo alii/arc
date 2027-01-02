@@ -10,6 +10,7 @@ import arc/rt/builtins/object as b_object
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
 import arc/rt/elements.{type FoundAt, Found, NotFound}
+import arc/rt/gc as rt_gc
 import arc/rt/integrity
 import arc/rt/js_string
 import arc/rt/limits
@@ -36,15 +37,11 @@ import arc/rt/types.{
   ArrayPrototypeToSorted, ArrayPrototypeToSpliced, ArrayPrototypeToString,
   ArrayPrototypeUnshift, ArrayPrototypeValues, ArrayPrototypeWith, DataProperty,
   JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef,
-  ObjectPrototypeToString, Ordinary, ParsedDesc, ProxyObj, SObject, StringKey,
-  StringObj, SymbolKey, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_undefined, plain_object, symbol_is_concat_spreadable, symbol_iterator,
-  symbol_species, symbol_unscopables,
+  ObjectPrototypeToString, Ordinary, ParsedDesc, ProxyObj, SObject, StringObj,
+  classify, mk_bool, mk_int, mk_object, mk_string, mk_undefined, plain_object,
 }
-import arc/rt/utf8
 import arc/rt/val as rt_val
 import gleam/bool
-import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -67,11 +64,12 @@ pub fn within_budget(st: Agent, length: Int, k: fn() -> a) -> a {
 
 const cannot_convert = "Cannot convert undefined or null to object"
 
+// and %Array.prototype.values%
 pub fn init(
   st: Agent,
   object_proto: Handle,
   fn_proto: Handle,
-) -> #(BuiltinPair, Agent) {
+) -> #(#(BuiltinPair, JsVal), Agent) {
   let #(proto_methods, st) =
     common.alloc_methods(st, fn_proto, [
       #("join", ArrayN(ArrayPrototypeJoin), 1),
@@ -142,7 +140,12 @@ pub fn init(
     list.find(proto_methods, fn(entry) { entry.0 == "values" })
   let #(values_prop, st) = rt_store.builtin_property(st, values_fn)
   let st =
-    common.add_symbol_property(st, bt.prototype, symbol_iterator, values_prop)
+    common.add_symbol_property(
+      st,
+      bt.prototype,
+      names.symbol_iterator,
+      values_prop,
+    )
   let unscopable_names = [
     "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast",
     "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed",
@@ -168,7 +171,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       bt.prototype,
-      symbol_unscopables,
+      names.symbol_unscopables,
       DataProperty(
         value: mk_object(unscopables_h),
         writable: False,
@@ -178,7 +181,7 @@ pub fn init(
       ),
     )
   let st = common.add_species_accessor(st, fn_proto, bt.constructor)
-  #(bt, st)
+  #(#(bt, values_fn), st)
 }
 
 pub fn dispatch(
@@ -299,7 +302,6 @@ pub fn alloc_array(
         kind: ArrayObj(length),
         proto: Some(array_proto),
         props: prop_map.new(),
-        symbol_props: [],
         elements:,
         extensible: integrity.True,
       ),
@@ -344,7 +346,7 @@ pub fn require_array(
 fn object_length(st: Agent, h: Handle) -> #(Int, Agent) {
   case rt_store.cell_get(st, h) {
     SObject(kind: ArrayObj(length:), ..) -> #(length, st)
-    SObject(kind: StringObj(value: s), ..) -> #(utf8.length(s), st)
+    SObject(kind: StringObj(value: s), ..) -> #(js_string.length(s), st)
     SObject(props:, ..) -> length_of_properties(st, h, props)
     types.SShapedObject(..) as s ->
       case rt_obj.as_sobject(s) {
@@ -360,8 +362,8 @@ fn length_of_properties(
   h: Handle,
   props: PropMap(Property),
 ) -> #(Int, Agent) {
-  case prop_map.get(props, names.length) {
-    Ok(DataProperty(value: len_val, ..)) -> rt_val.to_length(st, len_val)
+  case prop_map.data_value(props, names.length) {
+    Some(len_val) -> rt_val.to_length(st, len_val)
     _ -> {
       rt_abstract_ops.length_of_array_like(st, mk_object(h))
     }
@@ -371,7 +373,7 @@ fn length_of_properties(
 fn require_callback(
   st: Agent,
   args: List(JsVal),
-  cont: fn(ElementFn, Agent) -> #(JsVal, Agent),
+  cont: fn(elements.Callback, Agent) -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
   let #(cb, this_arg) = helpers.two_args_or_undefined(args)
   use call <- require_prepared_call(st, cb, this_arg)
@@ -382,9 +384,9 @@ fn require_prepared_call(
   st: Agent,
   cb: JsVal,
   this: JsVal,
-  cont: fn(ElementFn) -> #(JsVal, Agent),
+  cont: fn(elements.Callback) -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
-  case rt_call.try_prepare_call(st, cb, this) {
+  case rt_call.try_prepare_element_call(st, cb, this) {
     Some(call) -> cont(call)
     None -> rt_val.throw_type_error(st, not_a_function(st, cb))
   }
@@ -423,14 +425,14 @@ fn guard_safe_length(
 }
 
 fn generic_set(st: Agent, h: Handle, pk: PropertyKey, val: JsVal) -> Agent {
-  let #(ok, st) = rt_obj.set_prop(st, mk_object(h), StringKey(pk), val)
+  let #(ok, st) = rt_obj.set_prop(st, mk_object(h), pk, val)
   case ok {
     True -> st
     False ->
       rt_val.throw_type_error(
         st,
         "Cannot assign to read only property '"
-          <> key.display_text(pk)
+          <> key.to_text(pk)
           <> "' of object",
       )
   }
@@ -445,13 +447,13 @@ pub fn generic_set_length(st: Agent, h: Handle, len: Int) -> Agent {
 }
 
 fn generic_delete(st: Agent, h: Handle, pk: PropertyKey) -> Agent {
-  let #(ok, st) = rt_obj.delete_prop(st, h, StringKey(pk))
+  let #(ok, st) = rt_obj.delete_prop(st, h, pk)
   case ok {
     True -> st
     False ->
       rt_val.throw_type_error(
         st,
-        "Cannot delete property '" <> key.display_text(pk) <> "' of object",
+        "Cannot delete property '" <> key.to_text(pk) <> "' of object",
       )
   }
 }
@@ -461,11 +463,11 @@ fn generic_delete_index(st: Agent, h: Handle, idx: Int) -> Agent {
 }
 
 fn generic_has_op(st: Agent, h: Handle, idx: Int) -> #(Bool, Agent) {
-  rt_obj.has_prop(st, mk_object(h), StringKey(key.index(idx)))
+  rt_obj.has_prop(st, mk_object(h), key.index(idx))
 }
 
 fn generic_get(st: Agent, h: Handle, idx: Int) -> #(JsVal, Agent) {
-  rt_obj.get_prop(st, mk_object(h), StringKey(key.index(idx)))
+  rt_obj.get_prop(st, mk_object(h), key.index(idx))
 }
 
 pub fn get_index_if_present(
@@ -507,7 +509,7 @@ fn inherited_index(
   this: JsVal,
   idx: Int,
 ) -> #(Option(JsVal), Agent) {
-  let key = StringKey(key.index(idx))
+  let key = key.index(idx)
   let #(has, st) = rt_obj.has_prop(st, mk_object(proto), key)
   case has {
     False -> #(None, st)
@@ -523,7 +525,7 @@ fn generic_index_if_present(
   this: JsVal,
   idx: Int,
 ) -> #(Option(JsVal), Agent) {
-  let #(has, st) = rt_obj.has_prop(st, this, StringKey(key.index(idx)))
+  let #(has, st) = rt_obj.has_prop(st, this, key.index(idx))
   case has {
     False -> #(None, st)
     True -> {
@@ -579,7 +581,6 @@ pub fn with_plain_elements(
       elements: els,
       proto:,
       extensible: integrity.True,
-      ..,
     ) as cell -> {
       let length_writable = case prop_map.get(props, names.length) {
         Ok(DataProperty(writable:, ..)) -> writable
@@ -621,7 +622,6 @@ fn push_dense(
       elements: els,
       proto:,
       extensible: integrity.True,
-      ..,
     ) -> {
       let arg_count = list.length(args)
       let length_writable = case prop_map.get(props, names.length) {
@@ -668,12 +668,13 @@ pub fn hole_is_inherited(
   proto: Option(Handle),
   idx: Int,
 ) -> #(Bool, Agent) {
+  use <- bool.guard(elements.lacks_index(st, proto, idx), #(False, st))
   case proto {
     None -> #(False, st)
     Some(proto_h) ->
       case rt_store.cell_get(st, proto_h) {
         SObject(kind: ProxyObj(..), ..) -> #(True, st)
-        _ -> rt_obj.has_prop(st, mk_object(proto_h), StringKey(key.index(idx)))
+        _ -> rt_obj.has_prop(st, mk_object(proto_h), key.index(idx))
       }
   }
 }
@@ -1075,12 +1076,23 @@ fn array_slice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     rt_abstract_ops.relative_index(st, helpers.arg_at(args, 1), length, length)
   let count = int.max(end - start, 0)
   let #(species, st) = array_species_create(st, this, count)
-  let #(copied, st) = copy_range(st, this, start, 0, count, elements.new())
   case species {
-    None -> alloc_array(st, count, copied, array_proto)
+    None -> {
+      let #(copied, st) = copy_range(st, this, start, 0, count, elements.new())
+      alloc_array(st, count, copied, array_proto)
+    }
     Some(target) -> {
-      let st = write_species_result(st, target, copied, count, Some(count))
-      #(mk_object(target), st)
+      let st =
+        copy_range_to_species(
+          st,
+          this,
+          start,
+          target,
+          0,
+          count,
+          limits.max_iteration,
+        )
+      #(mk_object(target), generic_set_length(st, target, count))
     }
   }
 }
@@ -1189,7 +1201,13 @@ fn copy_range_snapshot(
             fuel - 1,
           )
         None -> {
-          let #(inherited, st) = hole_is_inherited(st, proto, src_idx)
+          let end = src_idx + remaining
+          let gap = elements.after_gap(st, src, src_idx, end, 1) - src_idx
+          let #(inherited, st) = case gap {
+            0 -> hole_is_inherited(st, proto, src_idx)
+            _ -> #(False, st)
+          }
+          let gap = int.max(gap, 1)
           case inherited {
             False ->
               copy_range_snapshot(
@@ -1197,9 +1215,9 @@ fn copy_range_snapshot(
                 src,
                 els,
                 proto,
-                src_idx + 1,
-                dst_idx + 1,
-                remaining - 1,
+                src_idx + gap,
+                dst_idx + gap,
+                remaining - gap,
                 dst,
                 fuel - 1,
               )
@@ -1368,7 +1386,7 @@ fn is_concat_spreadable(st: Agent, item: JsVal) -> #(Bool, Agent) {
   case classify(item) {
     KHandle(_) -> {
       let #(flag, st) =
-        rt_obj.get_prop(st, item, SymbolKey(symbol_is_concat_spreadable))
+        rt_obj.get_prop(st, item, names.symbol_is_concat_spreadable)
       case classify(flag) {
         KUndef -> #(rt_abstract_ops.is_array(st, item), st)
         _ -> #(rt_val.to_boolean(flag), st)
@@ -1419,8 +1437,7 @@ fn species_general(
       case rt_abstract_ops.is_array(st, original) {
         False -> #(None, st)
         True -> {
-          let #(ctor, st) =
-            rt_obj.get_prop(st, original, StringKey(names.constructor))
+          let #(ctor, st) = rt_obj.get_prop(st, original, names.constructor)
           // other realm %Array% gives undefined, species never read
           let ctor = case classify(ctor) {
             KHandle(ctor_h) ->
@@ -1433,7 +1450,7 @@ fn species_general(
           let #(ctor, st) = case classify(ctor) {
             KHandle(_) -> {
               let #(species, st) =
-                rt_obj.get_prop(st, ctor, SymbolKey(symbol_species))
+                rt_obj.get_prop(st, ctor, names.symbol_species)
               case classify(species) {
                 KNull -> #(mk_undefined(), st)
                 _ -> #(species, st)
@@ -1461,9 +1478,7 @@ fn species_general(
 
 fn is_foreign_array_ctor(st: Agent, ctor: Handle) -> Bool {
   ctor != st.realm.array.constructor
-  && list.any(dict.values(st.store.meta.realms), fn(r) {
-    r.array.constructor == ctor
-  })
+  && list.any(rt_store.realms(st), fn(r) { r.array.constructor == ctor })
 }
 
 fn species_construct(
@@ -1481,42 +1496,68 @@ fn species_construct(
   }
 }
 
-fn write_species_result(
+// what writing one after the other leaves, when target is an array that takes them all as
+// plain data: no property of its own is in the way, and its length can grow
+fn write_side_by_side(
   st: Agent,
   target: Handle,
-  els: JsElements,
-  length: Int,
-  set_length: Option(Int),
-) -> Agent {
-  use <- within_budget(st, length)
-  let st = write_species_elements(st, target, els, 0, length)
-  case set_length {
-    None -> st
-    Some(n) -> generic_set_length(st, target, n)
-  }
-}
-
-fn write_species_elements(
-  st: Agent,
-  target: Handle,
-  els: JsElements,
-  idx: Int,
-  length: Int,
-) -> Agent {
-  case idx >= length {
-    True -> st
-    False ->
-      case elements.get_option(els, idx) {
-        None -> write_species_elements(st, target, els, idx + 1, length)
-        Some(val) -> {
-          let st = write_species_element(st, target, idx, val)
-          write_species_elements(st, target, els, idx + 1, length)
-        }
-      }
+  from: Int,
+  vals: List(JsVal),
+  count: Int,
+) -> Option(Agent) {
+  use <- bool.guard(count == 0, Some(st))
+  case rt_store.cell_get(st, target) {
+    SObject(
+      kind: ArrayObj(length:),
+      props:,
+      elements: els,
+      extensible: integrity.True,
+      ..,
+    ) as cell
+      if from + count <= max_array_length
+    -> {
+      let takes_all =
+        index_range_plain(st, props, None, from, count)
+        && !prop_map.has_key(props, names.length)
+      use <- bool.guard(!takes_all, None)
+      let kind = ArrayObj(int.max(length, from + count))
+      let elements = elements.write_list(els, from, vals)
+      Some(rt_store.cell_set(st, target, SObject(..cell, kind:, elements:)))
+    }
+    _ -> None
   }
 }
 
 pub fn write_species_element(
+  st: Agent,
+  target: Handle,
+  idx: Int,
+  val: JsVal,
+) -> Agent {
+  case rt_store.cell_get(st, target) {
+    // where no property is in its way
+    SObject(
+      kind: ArrayObj(length:),
+      props:,
+      elements: els,
+      extensible: integrity.True,
+      ..,
+    ) as cell
+      if idx < max_array_length
+    ->
+      case prop_map.is_empty(props) {
+        True -> {
+          let kind = ArrayObj(int.max(length, idx + 1))
+          let elements = elements.set(els, idx, val)
+          rt_store.cell_set(st, target, SObject(..cell, kind:, elements:))
+        }
+        False -> define_species_element(st, target, idx, val)
+      }
+    _ -> define_species_element(st, target, idx, val)
+  }
+}
+
+fn define_species_element(
   st: Agent,
   target: Handle,
   idx: Int,
@@ -1531,8 +1572,7 @@ pub fn write_species_element(
       enumerable: Some(True),
       configurable: Some(True),
     )
-  let #(ok, st) =
-    rt_obj.define_own_prop(st, target, StringKey(key.index(idx)), desc)
+  let #(ok, st) = rt_obj.define_own_prop(st, target, key.index(idx), desc)
   case ok {
     True -> st
     False ->
@@ -1553,6 +1593,25 @@ fn copy_range_to_species(
   fuel: Int,
 ) -> Agent {
   check_budget(st, fuel <= 0 && remaining > 0)
+  let all_at_once = {
+    use #(els, _proto) <- option.then(dense_snapshot(st, src))
+    use vals <- option.then(elements.range_list(els, src_idx, remaining))
+    write_side_by_side(st, target, dst_idx, vals, remaining)
+  }
+  use <- option.lazy_unwrap(all_at_once)
+  copy_each_to_species(st, src, src_idx, target, dst_idx, remaining, fuel)
+}
+
+fn copy_each_to_species(
+  st: Agent,
+  src: JsVal,
+  src_idx: Int,
+  target: Handle,
+  dst_idx: Int,
+  remaining: Int,
+  fuel: Int,
+) -> Agent {
+  check_budget(st, fuel <= 0 && remaining > 0)
   case remaining <= 0 {
     True -> st
     False -> {
@@ -1561,7 +1620,7 @@ fn copy_range_to_species(
         None -> st
         Some(val) -> write_species_element(st, target, dst_idx, val)
       }
-      copy_range_to_species(
+      copy_each_to_species(
         st,
         src,
         src_idx + 1,
@@ -1662,7 +1721,7 @@ fn array_index_of(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  use <- whole_array_search(st, this, args, Strict, mk_int)
+  use <- plain_array_search(st, this, args, Strict, mk_int)
   forward_search_driver(st, this, args, Strict, SkipHoles, mk_int)
 }
 
@@ -1671,7 +1730,7 @@ fn array_includes(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  use <- whole_array_search(st, this, args, SameValueZero, fn(found) {
+  use <- plain_array_search(st, this, args, SameValueZero, fn(found) {
     mk_bool(found >= 0)
   })
   forward_search_driver(st, this, args, SameValueZero, VisitHoles, fn(found) {
@@ -1680,8 +1739,12 @@ fn array_includes(
 }
 
 /// includes over a plain array without holes
-pub fn plain_includes(st: Agent, this: JsVal, search: JsVal) -> Option(JsVal) {
-  case scan_whole_array(st, this, search, SameValueZero) {
+pub fn plain_includes(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(JsVal) {
+  case scan_plain_array(st, this, args, SameValueZero) {
     Match(_) -> Some(mk_bool(True))
     Absent -> Some(mk_bool(False))
     HoleAt(_) -> None
@@ -1689,29 +1752,21 @@ pub fn plain_includes(st: Agent, this: JsVal, search: JsVal) -> Option(JsVal) {
 }
 
 /// indexOf over a plain array without holes
-pub fn plain_index_of(st: Agent, this: JsVal, search: JsVal) -> Option(JsVal) {
-  case scan_whole_array(st, this, search, Strict) {
+pub fn plain_index_of(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> Option(JsVal) {
+  case scan_plain_array(st, this, args, Strict) {
     Match(i) -> Some(mk_int(i))
     Absent -> Some(mk_int(-1))
     HoleAt(_) -> None
   }
 }
 
-/// isArray of anything but a proxy, which may be revoked
-pub fn plain_is_array(st: Agent, v: JsVal) -> Option(JsVal) {
-  case classify(v) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: ArrayObj(_), ..) -> Some(mk_bool(True))
-        SObject(kind: types.ProxyObj(..), ..) -> None
-        _ -> Some(mk_bool(False))
-      }
-    _ -> Some(mk_bool(False))
-  }
-}
-
-// with one argument and a plain array without holes, nothing can run user code
-fn whole_array_search(
+// with a plain array without holes and no start that is an object, nothing can
+// run user code
+fn plain_array_search(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
@@ -1719,14 +1774,10 @@ fn whole_array_search(
   wrap: fn(Int) -> JsVal,
   otherwise: fn() -> #(JsVal, Agent),
 ) -> #(JsVal, Agent) {
-  case args {
-    [search] ->
-      case scan_whole_array(st, this, search, eq) {
-        Match(i) -> #(wrap(i), st)
-        Absent -> #(wrap(-1), st)
-        HoleAt(_) -> otherwise()
-      }
-    _ -> otherwise()
+  case scan_plain_array(st, this, args, eq) {
+    Match(i) -> #(wrap(i), st)
+    Absent -> #(wrap(-1), st)
+    HoleAt(_) -> otherwise()
   }
 }
 
@@ -1809,8 +1860,13 @@ fn scan_forward(
   eq: EqMode,
 ) -> Scan
 
-@external(erlang, "arc_rt_array_ffi", "scan_whole_array")
-fn scan_whole_array(st: Agent, this: JsVal, search: JsVal, eq: EqMode) -> Scan
+@external(erlang, "arc_rt_array_ffi", "scan_plain_array")
+fn scan_plain_array(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+  eq: EqMode,
+) -> Scan
 
 @external(erlang, "arc_rt_array_ffi", "scan_backward")
 fn scan_backward(els: JsElements, search: JsVal, idx: Int, eq: EqMode) -> Scan
@@ -1862,7 +1918,14 @@ fn search_forward_snapshot(
     HoleAt(i) -> {
       let fuel = fuel - { i - idx }
       check_budget(st, fuel <= 0)
-      let #(inherited, st) = hole_is_inherited(st, proto, i)
+      let next = case hole_mode {
+        SkipHoles -> elements.after_gap(st, this, i, length, 1)
+        VisitHoles -> i
+      }
+      let #(inherited, st) = case next == i {
+        True -> hole_is_inherited(st, proto, i)
+        False -> #(False, st)
+      }
       let matched = case inherited, hole_mode {
         False, VisitHoles -> eq_apply(eq, mk_undefined(), search)
         _, _ -> False
@@ -1886,7 +1949,7 @@ fn search_forward_snapshot(
             this,
             els,
             proto,
-            i + 1,
+            int.max(next, i + 1),
             length,
             search,
             eq,
@@ -1970,7 +2033,11 @@ fn search_backward_snapshot(
     HoleAt(i) -> {
       let fuel = fuel - { idx - i }
       check_budget(st, fuel <= 0)
-      let #(inherited, st) = hole_is_inherited(st, proto, i)
+      let next = elements.after_gap(st, this, i, -1, -1)
+      let #(inherited, st) = case next == i {
+        True -> hole_is_inherited(st, proto, i)
+        False -> #(False, st)
+      }
       case inherited {
         True -> search_backward_generic(st, this, i, search, fuel)
         False ->
@@ -1979,7 +2046,7 @@ fn search_backward_snapshot(
             this,
             els,
             proto,
-            i - 1,
+            int.min(next, i - 1),
             search,
             fuel - 1,
           )
@@ -2048,7 +2115,7 @@ fn iterate_array(
   arr: JsVal,
   length: Int,
   dir: Direction,
-  cb: ElementFn,
+  cb: elements.Callback,
   hole_mode: HoleMode,
   wanted: Bool,
   cont: fn(FoundAt, Agent) -> #(JsVal, Agent),
@@ -2060,19 +2127,42 @@ fn iterate_array(
   cont(found, st)
 }
 
-fn iterate_array_loop(
+pub fn iterate_array_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
   end: Int,
   step: Int,
   fuel: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   hole_mode: HoleMode,
   wanted: Bool,
 ) -> #(FoundAt, Agent) {
-  let #(idx, found, st) =
-    elements.until(st, arr, from: idx, to: end, by: step, with: cb, is: wanted)
+  let #(idx, found, st) = case hole_mode {
+    // the budget is for elements that are missing
+    VisitHoles -> {
+      let visit_gaps = fuel >= { end - idx } * step
+      elements.find(
+        st,
+        arr,
+        from: idx,
+        to: end,
+        by: step,
+        with: cb,
+        visit_gaps:,
+      )
+    }
+    SkipHoles ->
+      elements.until(
+        st,
+        arr,
+        from: idx,
+        to: end,
+        by: step,
+        with: cb,
+        is: wanted,
+      )
+  }
   use <- bool.guard(found != NotFound || idx == end, #(found, st))
   check_budget(st, fuel <= 0)
   let #(maybe_elem, st) = probe_index_if_present(st, arr, idx)
@@ -2092,15 +2182,12 @@ fn iterate_array_loop(
   iterate_array_loop(st, arr, idx, end, step, fuel - 1, cb, hole_mode, wanted)
 }
 
-pub type ElementFn =
-  elements.Callback
-
-fn map_dense(
+pub fn map_dense(
   st: Agent,
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: List(JsVal),
 ) -> #(JsElements, Agent) {
   let #(idx, acc, st) =
@@ -2126,7 +2213,7 @@ fn map_sparse(
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: JsElements,
 ) -> #(JsElements, Agent) {
   case idx >= length {
@@ -2145,18 +2232,21 @@ fn map_sparse(
             elements.set(acc, idx, result),
           )
         }
-        None -> map_sparse(st, arr, idx + 1, length, cb, acc)
+        None -> {
+          let idx = elements.after_gap(st, arr, idx + 1, length, 1)
+          map_sparse(st, arr, idx, length, cb, acc)
+        }
       }
     }
   }
 }
 
-fn array_filter_loop(
+pub fn array_filter_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   kept: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   let #(idx, kept, st) =
@@ -2188,12 +2278,12 @@ fn array_for_each(
   #(mk_undefined(), array_for_each_loop(st, this, 0, length, call))
 }
 
-fn array_for_each_loop(
+pub fn array_for_each_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
 ) -> Agent {
   let #(idx, st) = elements.each(st, arr, from: idx, to: length, with: cb)
   case idx == length, idx >= limits.max_iteration {
@@ -2214,17 +2304,62 @@ fn array_map(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use call, st <- require_callback(st, args)
   let #(species, st) = array_species_create(st, this, length)
   use <- within_budget(st, length)
-  let #(els, st) = map_dense(st, this, 0, length, call, [])
   case species {
-    None -> finish_array(st, els, length)
+    None -> {
+      let #(els, st) = map_dense(st, this, 0, length, call, [])
+      finish_array(st, els, length)
+    }
     Some(target) -> {
-      let st = write_species_result(st, target, els, length, None)
+      let #(Nil, st) = {
+        use st, elem, idx, Nil <- fold_present(st, this, 0, length, Nil)
+        let #(mapped, st) = call(st, [elem, mk_int(idx), this])
+        #(Nil, write_species_element(st, target, idx, mapped))
+      }
       #(mk_object(target), st)
     }
   }
 }
 
-fn finish_array(
+// for a result made by a class of the program, which may look at it from a callback, a
+// getter or a proxy, so each value has to be in it before the next one is asked for
+fn fold_present(
+  st: Agent,
+  arr: JsVal,
+  idx: Int,
+  length: Int,
+  acc: acc,
+  with step: fn(Agent, JsVal, Int, acc) -> #(acc, Agent),
+) -> #(acc, Agent) {
+  fold_present_loop(st, arr, idx, length, acc, step, rt_gc.watch(st))
+}
+
+fn fold_present_loop(
+  st: Agent,
+  arr: JsVal,
+  idx: Int,
+  length: Int,
+  acc: acc,
+  step: fn(Agent, JsVal, Int, acc) -> #(acc, Agent),
+  watch: rt_gc.Watch,
+) -> #(acc, Agent) {
+  case idx >= length {
+    True -> #(acc, st)
+    False ->
+      case get_index_if_present(st, arr, idx) {
+        #(Some(elem), st) -> {
+          let #(acc, st) = step(st, elem, idx, acc)
+          let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+          fold_present_loop(st, arr, idx + 1, length, acc, step, watch)
+        }
+        #(None, st) -> {
+          let idx = elements.after_gap(st, arr, idx + 1, length, 1)
+          fold_present_loop(st, arr, idx, length, acc, step, watch)
+        }
+      }
+  }
+}
+
+pub fn finish_array(
   st: Agent,
   elements: JsElements,
   length: Int,
@@ -2238,19 +2373,20 @@ fn array_filter(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use call, st <- require_callback(st, args)
   let #(species, st) = array_species_create(st, this, 0)
   use <- within_budget(st, length)
-  let #(kept_rev, st) = array_filter_loop(st, this, 0, length, call, [])
   case species {
-    None -> realm_ops.new_array(st, list.reverse(kept_rev))
+    None -> {
+      let #(kept_rev, st) = array_filter_loop(st, this, 0, length, call, [])
+      realm_ops.new_array(st, list.reverse(kept_rev))
+    }
     Some(target) -> {
-      let vals = list.reverse(kept_rev)
-      let st =
-        write_species_result(
-          st,
-          target,
-          elements.from_list(vals),
-          list.length(vals),
-          None,
-        )
+      let #(_kept, st) = {
+        use st, elem, idx, to <- fold_present(st, this, 0, length, 0)
+        let #(keep, st) = call(st, [elem, mk_int(idx), this])
+        case rt_val.to_boolean(keep) {
+          True -> #(to + 1, write_species_element(st, target, to, elem))
+          False -> #(to, st)
+        }
+      }
       #(mk_object(target), st)
     }
   }
@@ -2429,12 +2565,12 @@ fn find_present(
   }
 }
 
-fn reduce_directed_loop(
+pub fn reduce_directed_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
   end: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: JsVal,
   step: Int,
   fuel: Int,
@@ -2455,6 +2591,17 @@ pub fn delete_trailing(st: Agent, h: Handle, idx: Int, length: Int) -> Agent {
     True -> st
     False ->
       delete_trailing(generic_delete_index(st, h, idx), h, idx + 1, length)
+  }
+}
+
+// the same from the end, as splice does it
+fn delete_from_end(st: Agent, h: Handle, idx: Int, length: Int) -> Agent {
+  case idx >= length {
+    True -> st
+    False -> {
+      let last = length - 1
+      delete_from_end(generic_delete_index(st, h, last), h, idx, last)
+    }
   }
 }
 
@@ -2555,7 +2702,7 @@ fn splice_shift(
               shift,
               limits.max_iteration,
             )
-          delete_trailing(st, h, length + shift, length)
+          delete_from_end(st, h, length + shift, length)
         }
         False -> st
       }
@@ -2573,37 +2720,85 @@ fn array_flat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     }
   }
   let #(species, st) = array_species_create(st, this, 0)
-  let #(kept_rev, st) = flatten_into(st, this, length, depth, [])
-  finish_species_list(st, kept_rev, species)
-}
-
-fn finish_species_list(
-  st: Agent,
-  kept_rev: List(JsVal),
-  species: Option(Handle),
-) -> #(JsVal, Agent) {
-  let kept = list.reverse(kept_rev)
+  // then it ran nothing of the program's
+  let plain = elements.flat(st, this, length, depth)
   case species {
-    None -> realm_ops.new_array(st, kept)
+    None -> {
+      let #(kept_rev, st) = case plain {
+        Some(kept_rev) -> #(kept_rev, st)
+        None -> flatten_into(st, this, length, depth, 0, [])
+      }
+      realm_ops.new_array(st, list.reverse(kept_rev))
+    }
     Some(target) -> {
-      let count = list.length(kept)
-      let st =
-        write_species_result(st, target, elements.from_list(kept), count, None)
+      let all_at_once = {
+        use kept_rev <- option.then(plain)
+        let count = list.length(kept_rev)
+        write_side_by_side(st, target, 0, list.reverse(kept_rev), count)
+      }
+      use <- option.lazy_unwrap(
+        option.map(all_at_once, fn(st) { #(mk_object(target), st) }),
+      )
+      use <- within_budget(st, length)
+      let #(_count, st) = {
+        use st, elem, _idx, to <- fold_present(st, this, 0, length, 0)
+        flatten_to_species(st, elem, depth, 0, target, to)
+      }
       #(mk_object(target), st)
     }
   }
 }
 
-// returns elements reversed
+// the place after the last one written. `nested` is as in flatten_into
+fn flatten_to_species(
+  st: Agent,
+  value: JsVal,
+  depth: Int,
+  nested: Int,
+  target: Handle,
+  to: Int,
+) -> #(Int, Agent) {
+  let is_array = depth > 0 && rt_abstract_ops.is_array(st, value)
+  case classify(value) {
+    KHandle(h) if is_array -> {
+      let #(length, st) = object_length(st, h)
+      use <- bool.lazy_guard(nested > limits.max_call_depth, fn() {
+        rt_val.throw_range_error(st, "Maximum call stack size exceeded")
+      })
+      let all_at_once = {
+        use <- bool.guard(depth > 1, None)
+        use items <- option.then(elements.plain_items(st, value))
+        let count = list.length(items)
+        use st <- option.map(write_side_by_side(st, target, to, items, count))
+        #(to + count, st)
+      }
+      use <- option.lazy_unwrap(all_at_once)
+      use <- within_budget(st, length)
+      use st, elem, _idx, to <- fold_present(st, value, 0, length, to)
+      flatten_to_species(st, elem, depth - 1, nested + 1, target, to)
+    }
+    _ -> #(to + 1, write_species_element(st, target, to, value))
+  }
+}
+
+// returns elements reversed. `nested` is how many arrays it went into, without end when
+// one holds itself
 fn flatten_into(
   st: Agent,
   src: JsVal,
   length: Int,
   depth: Int,
+  nested: Int,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   use <- within_budget(st, length)
-  flatten_into_loop(st, src, 0, length, depth, acc)
+  use <- bool.lazy_guard(nested > limits.max_call_depth, fn() {
+    rt_val.throw_range_error(st, "Maximum call stack size exceeded")
+  })
+  case elements.plain_items(st, src) {
+    Some(items) if depth == 0 -> #(list.fold(items, acc, list.prepend), st)
+    _ -> flatten_into_loop(st, src, 0, length, depth, nested, acc)
+  }
 }
 
 fn flatten_into_loop(
@@ -2612,6 +2807,7 @@ fn flatten_into_loop(
   idx: Int,
   length: Int,
   depth: Int,
+  nested: Int,
   acc: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   case idx >= length {
@@ -2619,29 +2815,33 @@ fn flatten_into_loop(
     False -> {
       let #(maybe_elem, st) = get_index_if_present(st, src, idx)
       case maybe_elem {
-        None -> flatten_into_loop(st, src, idx + 1, length, depth, acc)
-        Some(elem) ->
-          case depth > 0 {
-            True -> {
-              case classify(elem), rt_abstract_ops.is_array(st, elem) {
-                KHandle(sub_h), True -> {
-                  let #(sub_len, st) = object_length(st, sub_h)
-                  let #(new_acc, st) =
-                    flatten_into(st, elem, sub_len, depth - 1, acc)
-                  flatten_into_loop(st, src, idx + 1, length, depth, new_acc)
-                }
-                _, _ ->
-                  flatten_into_loop(st, src, idx + 1, length, depth, [
-                    elem,
-                    ..acc
-                  ])
-              }
-            }
-            False ->
-              flatten_into_loop(st, src, idx + 1, length, depth, [elem, ..acc])
-          }
+        None -> {
+          let idx = elements.after_gap(st, src, idx + 1, length, 1)
+          flatten_into_loop(st, src, idx, length, depth, nested, acc)
+        }
+        Some(elem) -> {
+          let #(acc, st) = flatten_element(st, elem, depth, nested, acc)
+          flatten_into_loop(st, src, idx + 1, length, depth, nested, acc)
+        }
       }
     }
+  }
+}
+
+fn flatten_element(
+  st: Agent,
+  elem: JsVal,
+  depth: Int,
+  nested: Int,
+  acc: List(JsVal),
+) -> #(List(JsVal), Agent) {
+  let is_array = depth > 0 && rt_abstract_ops.is_array(st, elem)
+  case classify(elem) {
+    KHandle(elem_h) if is_array -> {
+      let #(length, st) = object_length(st, elem_h)
+      flatten_into(st, elem, length, depth - 1, nested + 1, acc)
+    }
+    _ -> #([elem, ..acc], st)
   }
 }
 
@@ -2654,38 +2854,103 @@ fn array_flat_map(
   use call, st <- require_callback(st, args)
   use <- within_budget(st, length)
   let #(species, st) = array_species_create(st, this, 0)
-  let #(kept_rev, st) = array_flat_map_loop(st, this, 0, length, call, [])
-  finish_species_list(st, kept_rev, species)
+  case species {
+    None -> {
+      let #(kept_rev, st) =
+        array_flat_map_loop(st, this, 0, length, call, [], 0, rt_gc.watch(st))
+      realm_ops.new_array(st, list.reverse(kept_rev))
+    }
+    Some(target) -> {
+      let #(_count, st) = {
+        use st, elem, idx, to <- fold_present(st, this, 0, length, 0)
+        let #(mapped, st) = call(st, [elem, mk_int(idx), this])
+        flatten_to_species(st, mapped, 1, 0, target, to)
+      }
+      #(mk_object(target), st)
+    }
+  }
 }
 
-fn array_flat_map_loop(
+/// the rest from `idx` on, in front of what `acc` has, the last one first
+pub fn array_flat_map_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
   length: Int,
-  cb: ElementFn,
+  cb: elements.Callback,
   acc: List(JsVal),
+  count: Int,
+  watch: rt_gc.Watch,
 ) -> #(List(JsVal), Agent) {
+  let elements.FlatMapped(index: idx, left:, count:, acc:, st:) =
+    elements.flat_map(
+      st,
+      arr,
+      from: idx,
+      to: length,
+      with: cb,
+      count:,
+      onto: acc,
+    )
+  let #(left, st) = case left {
+    None if idx < length ->
+      case probe_index_if_present(st, arr, idx) {
+        #(Some(elem), st) -> {
+          let #(mapped, st) = cb(st, [elem, mk_int(idx), arr])
+          #(Some(mapped), st)
+        }
+        #(None, st) -> #(None, st)
+      }
+    _ -> #(left, st)
+  }
+  let #(acc, count, st) = case left {
+    Some(mapped) -> flat_map_value(st, mapped, acc, count)
+    None -> #(acc, count, st)
+  }
   case idx >= length {
     True -> #(acc, st)
     False -> {
-      let #(maybe_elem, st) = get_index_if_present(st, arr, idx)
-      case maybe_elem {
-        None -> array_flat_map_loop(st, arr, idx + 1, length, cb, acc)
-        Some(elem) -> {
-          let #(mapped, st) = cb(st, [elem, mk_int(idx), arr])
-          case classify(mapped), rt_abstract_ops.is_array(st, mapped) {
-            KHandle(sub_h), True -> {
-              let #(sub_len, st) = object_length(st, sub_h)
-              let #(new_acc, st) = flatten_into(st, mapped, sub_len, 0, acc)
-              array_flat_map_loop(st, arr, idx + 1, length, cb, new_acc)
-            }
-            _, _ ->
-              array_flat_map_loop(st, arr, idx + 1, length, cb, [mapped, ..acc])
-          }
-        }
-      }
+      let #(watch, st) = rt_gc.between_calls(st, watch, held: acc, count:)
+      array_flat_map_loop(st, arr, idx + 1, length, cb, acc, count, watch)
     }
+  }
+}
+
+/// `acc` with `mapped`, or with all its elements when that is an array
+pub fn flat_map_value(
+  st: Agent,
+  mapped: JsVal,
+  acc: List(JsVal),
+  count: Int,
+) -> #(List(JsVal), Int, Agent) {
+  case classify(mapped) {
+    KHandle(mapped_h) -> flat_map_object(st, mapped, mapped_h, acc, count)
+    _ -> #([mapped, ..acc], count + 1, st)
+  }
+}
+
+fn flat_map_object(
+  st: Agent,
+  mapped: JsVal,
+  mapped_h: Handle,
+  acc: List(JsVal),
+  count: Int,
+) -> #(List(JsVal), Int, Agent) {
+  case elements.plain_items(st, mapped) {
+    Some(items) -> #(
+      list.fold(items, acc, list.prepend),
+      count + list.length(items),
+      st,
+    )
+    None ->
+      case rt_abstract_ops.is_array(st, mapped) {
+        True -> {
+          let #(length, st) = object_length(st, mapped_h)
+          let #(acc, st) = flatten_into(st, mapped, length, 0, 0, acc)
+          #(acc, count + length, st)
+        }
+        False -> #([mapped, ..acc], count + 1, st)
+      }
   }
 }
 
@@ -2774,6 +3039,13 @@ fn array_to_spliced(
   let item_count = list.length(items)
   let new_len = length + item_count - actual_skip_count
   use <- guard_safe_length(st, new_len)
+  use <- option.lazy_unwrap({
+    use whole <- option.map(elements.whole(st, this, length))
+    let new_elements =
+      elements.spliced(whole, length, actual_start, actual_skip_count, items)
+      |> elements.truncate(new_len)
+    alloc_array(st, new_len, new_elements, array_proto)
+  })
   let #(new_elements, st) =
     copy_range_dense(st, this, 0, 0, actual_start, elements.new())
   let new_elements = elements.write_list(new_elements, actual_start, items)
@@ -2803,6 +3075,11 @@ fn array_with(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
         [_, r, ..] -> r
         _ -> mk_undefined()
       }
+      use <- option.lazy_unwrap({
+        use whole <- option.map(elements.whole(st, this, length))
+        let new_elements = elements.set(whole, actual_index, replacement)
+        alloc_array(st, length, new_elements, array_proto)
+      })
       let #(new_elements, st) =
         copy_range_dense(st, this, 0, 0, actual_index, elements.new())
       let new_elements = elements.set(new_elements, actual_index, replacement)
@@ -2828,7 +3105,10 @@ fn array_to_reversed(
   let array_proto = st.realm.array.prototype
   use this, _h, length, st <- require_array(st, this)
   use <- within_budget(st, length)
-  let #(reversed, st) = collect_elements_descending(st, this, length - 1, [])
+  let #(reversed, st) = case elements.plain_items(st, this) {
+    Some(items) -> #(list.reverse(items), st)
+    None -> collect_elements_descending(st, this, length - 1, [])
+  }
   alloc_array(st, length, elements.from_list(reversed), array_proto)
 }
 
@@ -2849,7 +3129,7 @@ fn collect_elements_descending(
 
 fn array_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   use array, h, st <- require_object(st, this)
-  let #(func, st) = rt_obj.get_prop(st, mk_object(h), StringKey(names.join))
+  let #(func, st) = rt_obj.get_prop(st, mk_object(h), names.join)
   case rt_val.is_callable(st, func) {
     True -> rt_call.call(st, func, array, [])
     False -> b_object.dispatch(st, ObjectPrototypeToString, array, [])
@@ -2903,8 +3183,7 @@ fn array_to_locale_string_loop(
             ["", ..acc],
           )
         _ -> {
-          let #(method, st) =
-            rt_obj.get_prop(st, elem, StringKey(names.to_locale_string))
+          let #(method, st) = rt_obj.get_prop(st, elem, names.to_locale_string)
           use method <- helpers.require_callable(st, method, fn() {
             not_a_function(st, method)
           })

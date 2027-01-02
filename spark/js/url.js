@@ -2380,10 +2380,7 @@ const internalUrl = {
   slashedProtocol,
 };
 require("spark:internal").addLoader(
-  (id) => {
-    if (id !== "internal/url") throw new Error("no module " + id + " here");
-    return internalUrl;
-  },
+  (id) => (id === "internal/url" ? internalUrl : undefined),
   (id) => {
     throw new Error("no module " + id + " here");
   },

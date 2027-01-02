@@ -9,10 +9,9 @@ const {
   validateString,
 } = require("spark:errors");
 const { DOMException } = require("spark:domexception");
-const { startedAt } = require("spark:loop");
+const loop = require("spark:loop");
 
-const timeOrigin = startedAt.time;
-const sinceStart = () => native.now() - startedAt.clock;
+const sinceStart = () => native.now() - loop.startedAt.clock;
 
 const kSkipThrow = Symbol("skipThrow");
 const kName = Symbol("name");
@@ -389,12 +388,12 @@ class Performance {
 
   get timeOrigin() {
     checkField(this, kBrand, "Performance");
-    return timeOrigin;
+    return loop.startedAt.time;
   }
 
   toJSON() {
     checkField(this, kBrand, "Performance");
-    return { timeOrigin };
+    return { timeOrigin: loop.startedAt.time };
   }
 
   get [Symbol.toStringTag]() {

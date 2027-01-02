@@ -196,8 +196,17 @@ function isArrayIndex(key) {
   );
 }
 
+// node's constants can't be changed
+function fixed(constants) {
+  for (const name in constants) {
+    Object.defineProperty(constants, name, { writable: false, configurable: false });
+  }
+  return constants;
+}
+
 // node's zlib constants, by name
-const zlibConstants = {
+const zlibConstants = fixed({
+  __proto__: null,
   Z_NO_FLUSH: 0,
   Z_PARTIAL_FLUSH: 1,
   Z_SYNC_FLUSH: 2,
@@ -368,11 +377,11 @@ const zlibConstants = {
   ZSTD_error_dstBuffer_null: 74,
   ZSTD_error_noForwardProgress_destFull: 80,
   ZSTD_error_noForwardProgress_inputEmpty: 82,
-};
+});
 
 // node's fs constants, with linux's numbers, which are also what an Open want
 // carries
-const fsConstants = {
+const fsConstants = fixed({
   __proto__: null,
   UV_FS_SYMLINK_DIR: 1,
   UV_FS_SYMLINK_JUNCTION: 2,
@@ -434,7 +443,7 @@ const fsConstants = {
   COPYFILE_FICLONE: 2,
   UV_FS_COPYFILE_FICLONE_FORCE: 4,
   COPYFILE_FICLONE_FORCE: 4,
-};
+});
 
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
@@ -507,6 +516,7 @@ const bindings = {
       );
     },
     getPromiseDetails: (promise) => promiseDetails(promise),
+    markPromiseAsHandled: (promise) => native.markPromiseAsHandled(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
       if (details === undefined || exotics.has(proxy)) return undefined;
@@ -647,6 +657,7 @@ const bindings = {
     crypto: {},
     zlib: zlibConstants,
     trace: {},
+    internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
   config: () => ({
     hasIntl: false,
@@ -782,7 +793,8 @@ const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
-// then this port, then other ports' stand-ins
+// then this port, then other ports' stand-ins. A port gives undefined for a
+// file it doesn't have
 const fileLoaders = (loop.fileLoaders ??= []);
 const standInLoaders = [];
 
@@ -802,7 +814,8 @@ const asking = new Set();
 function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
     try {
-      return fileLoaders[i](id);
+      const found = fileLoaders[i](id);
+      if (found !== undefined) return found;
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -933,6 +946,10 @@ const holders = new Map(
     "spark:blob": ["blob", "internal/blob", "internal/file"],
     "spark:dom_events": ["internal/abort_controller", "internal/event_target"],
     "spark:navigator": ["internal/locks", "internal/navigator"],
+    "node:stream/iter": [
+      "internal/streams/iter/classic", "internal/streams/iter/pull",
+      "internal/streams/iter/types", "internal/streams/iter/utils",
+    ],
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 
@@ -945,6 +962,7 @@ const bindingHomes = {
   cares_wrap: "spark:handles",
   fs: "node:fs",
   js_stream: "spark:handles",
+  http_parser: "spark:http_parser",
   messaging: "node:worker_threads",
   pipe_wrap: "spark:handles",
   process_wrap: "spark:handles",
@@ -957,6 +975,7 @@ const bindingHomes = {
   udp_wrap: "spark:handles",
   v8: "node:v8",
   worker: "node:worker_threads",
+  zlib: "node:zlib",
 };
 
 function internalBinding(name) {
@@ -1022,7 +1041,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     "internal/util/debuglog": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -1275,6 +1294,9 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional("node:process");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error(`${name} was read before the program started`);
+    }
     const fromEnv = real?.env?.NODE_OPTIONS?.match(/\S+/g) ?? [];
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
@@ -8828,10 +8850,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error("no module " + name + " in this port");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -8886,10 +8905,7 @@ function port(require, files, standIns = {}) {
   }
 
   function shared(name) {
-    if (!Object.hasOwn(files, name)) {
-      throw new Error("no module " + name + " in this port");
-    }
-    return own(name);
+    return Object.hasOwn(files, name) ? own(name) : undefined;
   }
 
   function load(name) {
