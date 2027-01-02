@@ -140,7 +140,7 @@ function(_, _) -> miss.
 
 %% with the halves that arc_rt_wtf8.hrl is about
 text(S) when is_binary(S) -> S;
-text({?STR_TAG, Text, _, _}) -> Text.
+text({?STR_TAG, Text, _, _}) when is_binary(Text) -> Text.
 
 size(S) when is_binary(S) -> byte_size(S);
 size({?STR_TAG, _, Length, _}) -> Length.
@@ -161,7 +161,7 @@ all_joined(S, []) -> S.
 
 %% a $ in With stands for something else
 replaced(_, <<>>, _, _) -> miss;
-replaced(S, Search, With, All) ->
+replaced(S, Search, With, All) when is_binary(Search) ->
     Text = text(S),
     Most = case All of
         true -> byte_size(Text) div byte_size(Search);
@@ -181,13 +181,14 @@ replaced(S, Search, With, All) ->
 
 %% what the builtin Which made in St, which brings the next collection nearer when it
 %% is a long text. A piece of a text, or one that was there, takes nothing new
-made({V, St} = Made, Which) when byte_size(V) >= ?LONG_TEXT ->
+made({V, St} = Made, Which) when is_binary(V), byte_size(V) >= ?LONG_TEXT ->
     case makes_text(Which) of
         true -> {V, arc_rt_store_ffi:with_made(St, V)};
         by_append -> {V, arc_rt_store_ffi:with_joined(St, V)};
         false -> Made
     end;
-made({{?STR_TAG, Text, _, _} = V, St} = Made, Which) when byte_size(Text) >= ?LONG_TEXT ->
+made({{?STR_TAG, Text, _, _} = V, St} = Made, Which)
+  when is_binary(Text), byte_size(Text) >= ?LONG_TEXT ->
     case makes_text(Which) of
         true -> {V, arc_rt_store_ffi:with_made(St, Text)};
         by_append -> {V, arc_rt_store_ffi:with_joined(St, Text)};

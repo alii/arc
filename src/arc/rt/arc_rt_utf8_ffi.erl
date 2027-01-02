@@ -39,7 +39,7 @@ contains(Hay, Needle, From) -> find(Hay, Needle, From) =/= nomatch.
 
 %% whether Needle begins at byte At
 is_at(_, _, At) when At < 0 -> false;
-is_at(Hay, Needle, At) ->
+is_at(Hay, Needle, At) when is_binary(Needle) ->
     Size = byte_size(Needle),
     case Hay of
         <<_:At/binary, Needle:Size/binary, _/binary>> -> true;
@@ -48,10 +48,11 @@ is_at(Hay, Needle, At) ->
 
 %% byte offset of a non-empty Needle at or after byte From. binary:match/3
 %% compiles its pattern every time, which a short search does not make up for
-find(Hay, <<First, Rest/binary>>, From) when byte_size(Hay) - From =< ?SHORT_SEARCH ->
+find(Hay, <<First, Rest/binary>>, From)
+  when is_binary(Hay), byte_size(Hay) - From =< ?SHORT_SEARCH ->
     <<_:From/binary, Tail/binary>> = Hay,
     scan(Tail, First, Rest, byte_size(Rest), From, ?SEVEN(First));
-find(Hay, Needle, From) ->
+find(Hay, Needle, From) when is_binary(Hay) ->
     case binary:match(Hay, Needle, [{scope, {From, byte_size(Hay) - From}}]) of
         {At, _} -> At;
         nomatch -> nomatch
@@ -73,7 +74,7 @@ scan_each(<<_, Tail/binary>>, First, Rest, Size, At, Seven) ->
 scan_each(<<>>, _, _, _, _, _) -> nomatch.
 
 %% byte offset of the last non-empty Needle that begins at byte From or before
-find_last(Hay, Needle, From) ->
+find_last(Hay, Needle, From) when is_binary(Hay), is_binary(Needle) ->
     case min(From, byte_size(Hay) - byte_size(Needle)) of
         Hi when Hi < 0 -> nomatch;
         Hi when Hi + byte_size(Needle) =< ?SHORT_SEARCH ->
@@ -117,7 +118,8 @@ matches(Hay, Needle, false) ->
         nomatch -> [];
         At -> [At]
     end;
-matches(Hay, Needle, true) when byte_size(Hay) =< ?SHORT_SEARCH -> each(Hay, Needle, 0);
+matches(Hay, Needle, true) when is_binary(Hay), byte_size(Hay) =< ?SHORT_SEARCH ->
+    each(Hay, Needle, 0);
 matches(Hay, Needle, true) ->
     case erlang:system_info(machine) of
         "BEAM" -> [At || {At, _} <- binary:matches(Hay, Needle)];
@@ -131,7 +133,7 @@ some_matches(Hay, Needle, From) ->
     {Spans, Next} = some_spans(Hay, Needle, From),
     {lists:reverse(Spans), Next}.
 
-some_spans(Hay, Needle, From) ->
+some_spans(Hay, Needle, From) when is_binary(Needle) ->
     Size = byte_size(Needle),
     case erlang:system_info(machine) of
         "BEAM" when byte_size(Hay) - From > ?PART + Size ->
@@ -161,7 +163,7 @@ boundaries(<<C/utf8, R/binary>>, At) -> [At | boundaries(R, At + byte_size(<<C/u
 boundaries(<<>>, At) -> [At].
 
 %% looking for a few parts one at a time beats splitting all of a long text
-split(Hay, Sep, Lim) when byte_size(Hay) =< ?SHORT_SEARCH; Lim =< ?FEW_PARTS ->
+split(Hay, Sep, Lim) when is_binary(Hay), byte_size(Hay) =< ?SHORT_SEARCH; Lim =< ?FEW_PARTS ->
     parts(Hay, Sep, 0, Lim);
 split(Hay, Sep, Lim) ->
     Parts = binary:split(Hay, Sep, [global]),
@@ -173,7 +175,7 @@ split(Hay, Sep, Lim) ->
     end.
 
 parts(_, _, _, 0) -> [];
-parts(Hay, Sep, From, Lim) ->
+parts(Hay, Sep, From, Lim) when is_binary(Hay), is_binary(Sep) ->
     case find(Hay, Sep, From) of
         nomatch -> [?PIECE(Hay, From, (byte_size(Hay) - From))];
         At -> [?PIECE(Hay, From, (At - From)) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
@@ -196,7 +198,7 @@ next_parts({Hay, Sep, Start, Seen, Lim}) ->
 
 %% search is non-empty. atomvm's replace refuses an empty text
 replace_literal(<<>>, _, _, _) -> <<>>;
-replace_literal(Hay, Search, Repl, true) when byte_size(Hay) =< ?PART ->
+replace_literal(Hay, Search, Repl, true) when is_binary(Hay), byte_size(Hay) =< ?PART ->
     binary:replace(Hay, Search, Repl, [global]);
 replace_literal(Hay, Search, Repl, true) -> replace_parts(Hay, Search, Repl, 0, 0, []);
 replace_literal(Hay, Search, Repl, false) ->
@@ -246,26 +248,26 @@ ascii_lower(Bin) -> ascii_map(Bin, ?LOWER_LO, ?LOWER_HI).
         ((W) bxor (((((W) + (L)) band (bnot ((W) + (H)))) band 16#80808080808080) bsr 2))).
 
 %% up to four words are made at once, with no binary to grow
-ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 7 ->
+ascii_map(Bin, Lo, Hi) when is_binary(Bin), byte_size(Bin) =< 7 ->
     N = bit_size(Bin),
     case Bin of
         <<A:N>> when ?IS_ASCII(A) -> {some, <<?RECASED(A):N>>};
         _ -> none
     end;
-ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 14 ->
+ascii_map(Bin, Lo, Hi) when is_binary(Bin), byte_size(Bin) =< 14 ->
     N = bit_size(Bin) - 56,
     case Bin of
         <<A:56, B:N>> when ?IS_ASCII(A bor B) -> {some, <<?RECASED(A):56, ?RECASED(B):N>>};
         _ -> none
     end;
-ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 21 ->
+ascii_map(Bin, Lo, Hi) when is_binary(Bin), byte_size(Bin) =< 21 ->
     N = bit_size(Bin) - 112,
     case Bin of
         <<A:56, B:56, C:N>> when ?IS_ASCII(A bor B bor C) ->
             {some, <<?RECASED(A):56, ?RECASED(B):56, ?RECASED(C):N>>};
         _ -> none
     end;
-ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 28 ->
+ascii_map(Bin, Lo, Hi) when is_binary(Bin), byte_size(Bin) =< 28 ->
     N = bit_size(Bin) - 168,
     case Bin of
         <<A:56, B:56, C:56, D:N>> when ?IS_ASCII(A bor B bor C bor D) ->
@@ -358,7 +360,7 @@ trim_leading_js_ws(<<16#E3, 16#80, 16#80, R/binary>>) -> trim_leading_js_ws(R);
 trim_leading_js_ws(<<16#EF, 16#BB, 16#BF, R/binary>>) -> trim_leading_js_ws(R);
 trim_leading_js_ws(Bin) -> Bin.
 
-trim_trailing_js_ws(Bin) ->
+trim_trailing_js_ws(Bin) when is_binary(Bin) ->
     Size = byte_size(Bin),
     case trail(Bin, Size) of
         Size -> Bin;

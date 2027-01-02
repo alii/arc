@@ -129,7 +129,7 @@ forward(_, _, _, Idx, End) when Idx >= End -> absent;
 forward(How, Slots, Search, Idx, End) ->
     case arc_tree_array_ffi:run_at(Idx, Slots) of
         none -> {hole_at, Idx};
-        {Idx, Run} when End - Idx >= ?RUN, tuple_size(Run) =:= ?RUN ->
+        {Idx, Run} when End - Idx >= ?RUN, is_tuple(Run), tuple_size(Run) =:= ?RUN ->
             case ends_search(Run, Search) of
                 false -> forward(How, Slots, Search, Idx + ?RUN, End);
                 true -> in_run(How, Slots, Search, Idx, End, Idx, Run)

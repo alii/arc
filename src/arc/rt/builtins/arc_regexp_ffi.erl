@@ -913,7 +913,7 @@ find(Program, GroupCount, String, Offset, Sticky, Checked) ->
 %% the same, or give_up when it is pcre's to find. Offset is where a character begins,
 %% or past the end
 find_short(never, _, _, _, _) -> no_match;
-find_short(_, _, String, Offset, _) when Offset > byte_size(String) -> no_match;
+find_short(_, _, String, Offset, _) when is_binary(String), Offset > byte_size(String) -> no_match;
 find_short({_, none, _, _}, _, _, _, _) -> give_up;
 find_short({_, Short, _, _}, GroupCount, String, Offset, Sticky) ->
     arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount).
@@ -925,7 +925,8 @@ find_few({_, Short, _, _}, GroupCount, String, From, AtMost) ->
 %% every match from a byte offset on, the last first, as {done, Found}. A text can have
 %% millions, so after Batch of them it is {part, Found, Next}, where Next() finds more
 find_all(never, _, _, _, _, _, _) -> {done, []};
-find_all(_, _, String, From, _, _, _) when From > byte_size(String) -> {done, []};
+find_all(_, _, String, From, _, _, _) when is_binary(String), From > byte_size(String) ->
+    {done, []};
 find_all({_, Short, _, _} = Program, GroupCount, String, From, Sticky, Checked, Batch) ->
     Near = Short =/= none andalso not Sticky
         andalso arc_regexp_short_ffi:all(Short, String, From, GroupCount, Batch),
@@ -947,7 +948,7 @@ and_more([{match, Whole, _} | _] = Found, Task, Batch) ->
 
 after_match(Whole, {_, _, String, _, _} = Task, AtMost) ->
     case past(Whole, String) of
-        At when At > byte_size(String) -> [];
+        At when is_binary(String), At > byte_size(String) -> [];
         At -> some(Task, At, AtMost)
     end.
 
@@ -982,7 +983,7 @@ far({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found, Pa
     case run(Program, GroupCount, String, From, Sticky, Checked) of
         {match, {Start, _} = Whole, _} = Match when Left > 1 ->
             case past(Whole, String) of
-                At when At > byte_size(String) -> [Match | Found];
+                At when is_binary(String), At > byte_size(String) -> [Match | Found];
                 At when Patience > 0, Start - From < ?NEAR ->
                     near(Task, At, Left - 1, [Match | Found], Patience);
                 At -> far(Task, At, Left - 1, [Match | Found], Patience)
