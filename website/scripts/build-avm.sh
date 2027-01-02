@@ -227,6 +227,16 @@ for fn in $(grep -oE '^pub fn [a-z_]+' "$REPO_ROOT/src/arc/rt/builtins/intl_date
   }
 done
 
+# gleam build puts a package's tests in with its modules: lists the rest
+without_tests() {
+  local package="$1" ebin="$2"
+  comm -23 \
+    <(cd "$ebin" && ls *.beam | sort) \
+    <(cd "$package/test" && find . -name '*.gleam' -o -name '*.erl' |
+      sed 's|^\./||; s|/|@|g; s|\.[a-z]*$|.beam|' | sort) |
+    sed "s|^|$ebin/|"
+}
+
 echo "==> pack arc.avm"
 # First occurrence of a module wins: shims first so they shadow the real
 # arc_unicode_ffi/arc_regexp_ffi beams (and AtomVM's own string module).
@@ -235,8 +245,8 @@ echo "==> pack arc.avm"
 escript "$WEBSITE/scripts/pack_avm.escript" "$OUT/arc.avm" arc_aot_wasm_ffi \
   "$SHIM_OUT"/*.beam \
   "$ARC_OUT"/*.beam \
-  "$AOT_BUILD"/arc_aot/ebin/*.beam \
-  "$REPO_ROOT"/build/dev/erlang/arc/ebin/*.beam \
+  $(without_tests "$REPO_ROOT/aot" "$AOT_BUILD/arc_aot/ebin") \
+  $(without_tests "$REPO_ROOT" "$REPO_ROOT/build/dev/erlang/arc/ebin") \
   "$REPO_ROOT"/build/dev/erlang/gleam_stdlib/ebin/*.beam \
   "$AOT_BUILD"/gleam_erlang/ebin/*.beam \
   "$AOT_BUILD"/carder/ebin/*.beam \
