@@ -283,6 +283,12 @@ pub fn prepare_call(st: Agent, callee: JsVal, this: JsVal) -> Callback {
   fn(st, args) { call(st, callee, this, args) }
 }
 
+/// the same for a loop that counts as one call itself
+pub fn prepare_element_call(st: Agent, callee: JsVal, this: JsVal) -> Callback {
+  use <- option.lazy_unwrap(try_prepare_element_call(st, callee, this))
+  fn(st, args) { call(st, callee, this, args) }
+}
+
 @external(erlang, "arc_rt_call_ffi", "call_compiled")
 fn call_compiled(
   st: Agent,

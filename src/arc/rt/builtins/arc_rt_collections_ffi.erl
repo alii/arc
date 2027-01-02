@@ -39,7 +39,8 @@ entry({K, V}) -> {arc_rt_val_ffi:map_key(K), V}.
 made(Entries, St) -> {?SOME, {arc_ordered_entries_ffi:from_list(Entries), St}}.
 
 %% calls Call with each entry of the map or set Id, the ones added on the way too
-each(St, Id, Call, This, Watch) -> each(St, Id, 0, Call, This, Watch).
+each(St, Id, Call, This, Watch) ->
+    element(2, ?COUNTED(St, St1, {undefined, each(St1, Id, 0, Call, This, Watch)})).
 
 %% the same from the cursor From on
 each(St, Id, From, Call, This, Watch) ->

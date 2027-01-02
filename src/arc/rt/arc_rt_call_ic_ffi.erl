@@ -9,6 +9,8 @@
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
 
+-compile({inline, [arg_list/4, ic_plain/3]}).
+
 %% deltablue proto chains reach 3 hops
 -define(WALK_MAX_HOPS, 4).
 -define(IC_CALL_WAYS, 16).
@@ -280,6 +282,8 @@ call_kind(St, ?COMPILEDFN(Code, Home, _, _, DirectEntry), Fn, Recv, N, A, B, C) 
 call_kind(St, {?NATIVEFN_TAG, Token, _, _, _, _}, _, Recv, N, A, B, C) ->
     arc_rt_native_answers_ffi:call(St, Token, Recv, arg_list(N, A, B, C)).
 
+birth_plain(Birth, K) -> ?LAZY_KEY_IS_PLAIN(Birth, K).
+
 %% {hit, Fn, Kind} | miss | stale (chain changed) | spent (own way mismatch)
 ic_probe(Cells, RId, RCell, K, Ways) when element(1, RCell) =:= ?SOBJECT_TAG ->
     case Ways of
@@ -290,7 +294,7 @@ ic_probe(Cells, RId, RCell, K, Ways) when element(1, RCell) =:= ?SOBJECT_TAG ->
             end;
         _ ->
             Own = is_map_key(?KEY_ID(K), element(?SOBJECT_PROPS, RCell))
-                orelse not arc_rt_obj_ffi:named_plain(element(?SOBJECT_KIND, RCell), K),
+                orelse not ?NAMED_KEY_IS_PLAIN(element(?SOBJECT_KIND, RCell), K),
             case Own of
                 true -> miss;
                 false -> ic_plain(Cells, element(?SOBJECT_PROTO, RCell), Ways)
@@ -306,6 +310,12 @@ ic_probe(_, _, _, _, _) -> miss.
 
 ic_plain(Cells, {?SOME, PId} = Proto, Ways) ->
     case Ways of
+        %% found right on the prototype
+        #{{?ICPLAIN_TAG, PId} := {[{PId, PCell}], Fn, Kind}} ->
+            case arena_get(PId, Cells) of
+                PCell -> {hit, Fn, Kind};
+                _ -> stale
+            end;
         #{{?ICPLAIN_TAG, PId} := {Chain, Fn, Kind}} ->
             case ic_chain_ok(Cells, Proto, Chain) of
                 true -> {hit, Fn, Kind};

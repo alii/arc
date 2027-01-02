@@ -55,6 +55,8 @@ answer(St, {Group, Which} = Token, This, Args) ->
                 _ -> miss
             end;
         iterator_n -> ?IF_DONE(arc_rt_iterators_ffi:next(St, This, Token));
+        intl_n when Which =:= {intl_host_override, string_locale_compare} ->
+            locale_compare(St, This, Args);
         big_int_n -> ?UNLESS_MISS(St, arc_rt_number_ffi:bigint_kernel(Which, This, Args));
         _ -> miss
     end;
@@ -68,6 +70,11 @@ plain(St, Token, This, Args) ->
 
 first([V | _]) -> V;
 first([]) -> undefined.
+
+locale_compare(St, This, [That]) when ?IS_STR(This), ?IS_STR(That) ->
+    {'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
+                                                    arc_rt_js_string_ffi:text(That)), St};
+locale_compare(_, _, _) -> miss.
 
 of_function(St, function_call, Fn, [This | Args]) ->
     called(St, Fn, This, Args);

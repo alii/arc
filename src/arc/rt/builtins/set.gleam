@@ -253,7 +253,7 @@ fn set_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use cb <- helpers.require_callable(st, cb, fn() {
     "Set.prototype.forEach callback is not a function"
   })
-  let call = rt_call.prepare_call(st, cb, this_arg)
+  let call = rt_call.prepare_element_call(st, cb, this_arg)
   let st = collections.each(st, set.handle, call, this, rt_gc.watch(st))
   #(mk_undefined(), st)
 }
