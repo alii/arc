@@ -13,12 +13,11 @@ import arc/rt/types.{
 }
 import gleam/dict.{type Dict}
 import gleam/list
-import gleam/option.{None}
 import gleam/result
 import gleam/set.{type Set}
 
 // bump on any change to the image or runtime records
-pub const abi_version = 34
+pub const abi_version = 35
 
 pub type SnapshotError {
   SnapshotContainsCompiledCode(handle: Handle)
@@ -299,10 +298,7 @@ fn drop_regexp_matcher(cell: Cell) -> Cell {
         ..cell,
         kind: NativeFn(
           ..kind,
-          token: RegExpN(RegExpConstructor(
-            proto_props: None,
-            compiled: dict.new(),
-          )),
+          token: RegExpN(RegExpConstructor(types.new_regexp_memo())),
         ),
       )
     _ -> cell

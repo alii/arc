@@ -14,7 +14,8 @@
          named_write_walk/5, chain_takes_named_write/4, named_plain/2,
          chain_takes_index_write/4, index_chain_plain/3, remembering/2,
          shape_slots_new/0, shape_slots_get/2, shape_slots_set/3,
-         shape_slots_append/2, shape_step/1, shaped_own_keys/1, get_symbol_data/3]).
+         shape_slots_append/2, shape_step/1, shaped_own_keys/1, get_symbol_data/3,
+         get_named_data/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -113,6 +114,11 @@ read_wrapper(St, Which, Recv, K) ->
 
 general_get(St, Recv, K) ->
     'arc@rt@obj':get_prop_untyped_key(St, Recv, {?STRINGKEY_TAG, K}).
+
+%% a property that is plain data wherever it is found, or miss
+get_named_data(St, {?HANDLE_TAG, _} = Recv, K) ->
+    proto_read(element(?AGENT_CELLS, St), ?STORED(?STORE_SHAPES, St), {?SOME, Recv}, K,
+               ?MAX_PROTO_HOPS).
 
 %% §10.1.8.1 ordinary get while every hop is plain data
 proto_read(_, _, ?NONE, _, _) -> undefined;

@@ -86,6 +86,25 @@ pub fn validate_flags(flags: String) -> Result(RegexFlags, PatternError) {
   RegexFlags(mode:, text: flags)
 }
 
+/// valid flags in the order that `flags` gives them, which is that of the alphabet
+pub fn ordered_flags(flags: String) -> String {
+  case are_in_order(<<flags:utf8>>) {
+    True -> flags
+    False ->
+      string.to_graphemes(flags)
+      |> list.sort(string.compare)
+      |> string.concat
+  }
+}
+
+fn are_in_order(flags: BitArray) -> Bool {
+  case flags {
+    <<a, b, _:bits>> if a > b -> False
+    <<_, rest:bits>> -> are_in_order(rest)
+    _ -> True
+  }
+}
+
 fn scan_regex_flags(
   src: BitArray,
   pos: Int,
