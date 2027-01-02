@@ -160,6 +160,7 @@ const shipped_sources = [
   #("node:readline/promises", js.readline_promises),
   #("node:readline", js.readline),
   #("node:punycode", js.punycode),
+  #("node:sea", js.sea),
   #("node:domain", js.domain),
   #("node:cluster", js.cluster),
   #("node:child_process", js.child_process),

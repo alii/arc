@@ -1041,6 +1041,7 @@ test-module-nearest-parent-package-json-cache.js
 test-module-nodemodulepaths.js
 test-module-parent-deprecation.js
 test-module-parent-setter-deprecation.js
+test-module-prototype-mutation.js
 test-module-relative-lookup.js
 test-module-relative-resolve-cache.js
 test-module-run-main-monkey-patch.js
@@ -1422,6 +1423,8 @@ test-runner-v8-deserializer.mjs
 test-runner-wait-for.js
 test-runner-xfail.js
 test-safe-get-env.js
+test-sea-assets-not-in-sea.js
+test-sea-get-asset-keys.js
 test-shadow-realm-globals.js
 test-shadow-realm-preload-module.js
 test-shadow-realm.js
@@ -1764,6 +1767,7 @@ test-util-inspect-proxy.js
 test-util-inspect-regexp.js
 test-util-isDeepStrictEqual.js
 test-util-isPartialDeepStrictEqual.js
+test-util-primordial-monkeypatching.js
 test-util-promisify.js
 test-util-sleep.js
 test-util-stripvtcontrolcharacters.js

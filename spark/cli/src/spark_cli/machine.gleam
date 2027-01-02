@@ -46,6 +46,7 @@ import spark/punycode
 import spark/querystring
 import spark/readline
 import spark/readline_promises
+import spark/sea
 import spark/serdes
 import spark/stream
 import spark/string_decoder
@@ -123,6 +124,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     readline_promises.builtin(),
     readline.builtin(),
     punycode.builtin(),
+    sea.builtin(),
     domain.builtin(),
     cluster.builtin(),
     child_process.builtin(),

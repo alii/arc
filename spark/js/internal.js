@@ -166,7 +166,7 @@ function makePrimordials() {
   primordials.SafePromiseRace = (promises, mapFn) =>
     Promise.race(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromisePrototypeFinally = (promise, onFinally) =>
-    promise.finally(onFinally);
+    primordials.PromisePrototypeFinally(promise, onFinally);
   primordials.PromisePrototypeThen = (promise, onFulfilled, onRejected) =>
     promise.then(onFulfilled, onRejected);
   primordials.makeSafe = (unsafe, safe) => safe;
@@ -4769,7 +4769,7 @@ const files = {
     }
 
     const builtInObjects = new SafeSet(
-      Object.getOwnPropertyNames(globalThis).filter((e) => (/^[A-Z][a-zA-Z0-9]+$/).exec(e) !== null),
+      ObjectGetOwnPropertyNames(globalThis).filter((e) => (/^[A-Z][a-zA-Z0-9]+$/).exec(e) !== null),
     );
 
     const isUndetectableObject = (v) => typeof v === 'undefined' && v !== undefined;
@@ -4860,7 +4860,7 @@ const files = {
 
       if (isCrossContext) {
         Object.setPrototypeOf(ret, null);
-        for (const key of Object.keys(ret)) {
+        for (const key of ObjectKeys(ret)) {
           if ((typeof ret[key] === 'object' || typeof ret[key] === 'function') &&
               ret[key] !== null) {
             delete ret[key];
@@ -4914,7 +4914,7 @@ const files = {
         if (typeof opts === 'boolean') {
           ctx.showHidden = opts;
         } else if (opts) {
-          const optKeys = Object.keys(opts);
+          const optKeys = ObjectKeys(opts);
           for (let i = 0; i < optKeys.length; ++i) {
             const key = optKeys[i];
             if (
@@ -4941,7 +4941,7 @@ const files = {
       },
       set(options) {
         validateObject(options, 'options');
-        return Object.assign(inspectDefaultOptions, options);
+        return ObjectAssign(inspectDefaultOptions, options);
       },
     });
 
@@ -5022,7 +5022,7 @@ const files = {
     defineColorAlias('inverse', 'swapcolors');
     defineColorAlias('doubleunderline', 'doubleUnderline');
 
-    inspect.styles = Object.assign({ __proto__: null }, {
+    inspect.styles = ObjectAssign({ __proto__: null }, {
       special: 'cyan',
       number: 'yellow',
       bigint: 'yellow',
@@ -5512,16 +5512,16 @@ const files = {
       let keys;
       const symbols = ObjectGetOwnPropertySymbols(value);
       if (showHidden) {
-        keys = Object.getOwnPropertyNames(value);
+        keys = ObjectGetOwnPropertyNames(value);
         if (symbols.length !== 0)
           ArrayPrototypePushApply(keys, symbols);
       } else {
         try {
-          keys = Object.keys(value);
+          keys = ObjectKeys(value);
         } catch (err) {
           assert(isNativeError(err) && err.name === 'ReferenceError' &&
                  isModuleNamespaceObject(value));
-          keys = Object.getOwnPropertyNames(value);
+          keys = ObjectGetOwnPropertyNames(value);
         }
         if (symbols.length !== 0) {
           const filter = (key) => ObjectPrototypePropertyIsEnumerable(value, key);
@@ -6627,7 +6627,7 @@ const files = {
     }
 
     function formatSpecialArray(ctx, value, recurseTimes, maxLength, output, i) {
-      const keys = Object.keys(value);
+      const keys = ObjectKeys(value);
       let index = i;
       for (; i < keys.length && output.length < maxLength; i++) {
         const key = keys[i];

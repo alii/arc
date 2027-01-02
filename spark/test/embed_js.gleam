@@ -63,6 +63,7 @@ const names = [
   "readline_promises",
   "readline",
   "punycode",
+  "sea",
   "domain",
   "cluster",
   "child_process",
