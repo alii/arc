@@ -20,6 +20,15 @@ const outdated_fail_tests = [
   "748656edbfb2d0bb.js",
 ]
 
+// fixtures with the same plain function twice in a block, which Annex B
+// (B.3.2.4) allows in sloppy code
+const outdated_early_tests = [
+  "ec31fa5e521c5df4.js",
+  "be7329119eaa3d47.js",
+  "1aff49273f3e3a98.js",
+  "12a74c60f52a60de.js",
+]
+
 fn parse_mode(filename: String) -> parser.ParseMode {
   case string.contains(filename, ".module.") {
     True -> parser.Module
@@ -49,10 +58,15 @@ fn fail_test_fn(filename: String, source: String) -> Result(Nil, String) {
 }
 
 fn early_test_fn(filename: String, source: String) -> Result(Nil, String) {
-  let mode = parse_mode(filename)
-  case parser.parse(source, mode) {
-    Error(_) -> Ok(Nil)
-    Ok(_) -> Error("Expected early error, got success")
+  case list.contains(outdated_early_tests, filename) {
+    True -> Ok(Nil)
+    False -> {
+      let mode = parse_mode(filename)
+      case parser.parse(source, mode) {
+        Error(_) -> Ok(Nil)
+        Ok(_) -> Error("Expected early error, got success")
+      }
+    }
   }
 }
 

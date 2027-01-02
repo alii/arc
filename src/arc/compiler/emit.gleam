@@ -59,6 +59,14 @@ type Frame {
   LabeledBlockFrame(break_target: LabelId, label: String)
   // never a target; crossing emits pop_try, finally gosub, drops
   BarrierFrame(pop_try: Int, label_finally: Option(LabelId), drop_count: Int)
+  // a finally body, with its return address and slot to drop
+  FinallyFrame(value: Option(FinallyValue))
+}
+
+// completion slots of a finally body and of what's around it. only a break or a
+// continue out of the body has its value count
+type FinallyValue {
+  FinallyValue(inner: Int, outer: Int)
 }
 
 type LoopIter {
@@ -1973,9 +1981,17 @@ fn emit_finally_subroutine(
   let e = emit_op(e, opcode.Throw)
 
   let e = emit_ir(e, IrLabel(fin_label))
-  let e = push_barrier(e, pop_try: 0, label_finally: None, drop: 2)
   let saved_cv = e.place.completion_var
-  let e = completing(e, None)
+  let #(value, e) = case saved_cv {
+    None -> #(None, e)
+    Some(outer) -> {
+      let #(inner, e) = fresh_slot(e)
+      let e = emit_store_const(e, inner, mk_undefined())
+      #(Some(FinallyValue(inner:, outer:)), e)
+    }
+  }
+  let e = push_frame(e, FinallyFrame(value:))
+  let e = completing(e, option.map(value, fn(value) { value.inner }))
   use e <- result.try(emit_finally(e))
   let e = completing(e, saved_cv)
   let e = pop_frame(e)
@@ -2036,8 +2052,11 @@ fn frame_target(
         True -> Some(break_target)
         False -> None
       }
-    SwitchFrame(..), True | LabeledBlockFrame(..), True | BarrierFrame(..), _ ->
-      None
+    SwitchFrame(..), True
+    | LabeledBlockFrame(..), True
+    | BarrierFrame(..), _
+    | FinallyFrame(..), _
+    -> None
   }
 }
 
@@ -2093,6 +2112,15 @@ fn emit_cross_frame(
         // the value doubles as the subroutine's dummy slot
         Some(lbl), True -> emit_ir(e, IrGosub(lbl))
         Some(lbl), False -> emit_gosub_normal(e, lbl)
+      }
+    }
+    FinallyFrame(..) if value_on_top -> emit_drop_under_top(e, 2)
+    FinallyFrame(value:) -> {
+      let e = repeat_ir(e, IrFinal(opcode.Pop), 2)
+      case value {
+        Some(FinallyValue(inner:, outer:)) ->
+          e |> emit_scratch_get(inner) |> emit_scratch_put(outer)
+        None -> e
       }
     }
   }
@@ -2585,6 +2613,11 @@ fn emit_catch_clause(
   emit_body: fn(Emitter) -> Result(Emitter, EmitError),
 ) -> Result(Emitter, EmitError) {
   let e = emit_ir(e, IrLabel(catch_label))
+  // what the try block got to doesn't count
+  let e = case e.place.completion_var {
+    Some(slot) -> emit_store_const(e, slot, mk_undefined())
+    None -> e
+  }
   case param {
     Some(pattern) -> {
       let Function(catch_params:, ..) = e.function
@@ -2628,6 +2661,9 @@ fn has_empty_completion(stmt: ast.Statement) -> Bool {
     | ast.ClassDeclaration(..)
     | ast.EmptyStatement
     | ast.DebuggerStatement -> True
+    ast.BlockStatement(body) ->
+      list.all(body, fn(s) { has_empty_completion(s.statement) })
+    ast.LabeledStatement(body:, ..) -> has_empty_completion(body)
     _ -> False
   }
 }
@@ -3261,8 +3297,7 @@ fn emit_stmt(e: Emitter, stmt: ast.Statement) -> Result(Emitter, EmitError) {
         | ast.SwitchStatement(..)
         | ast.TryStatement(..)
         | ast.WithStatement(..) -> {
-          let e = push_const(e, mk_undefined())
-          emit_scratch_put(e, v)
+          emit_store_const(e, v, mk_undefined())
         }
         _ -> e
       }

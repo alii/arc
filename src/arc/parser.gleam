@@ -1319,12 +1319,19 @@ fn register_function_name(
       |> mark_hoisted_function(name)
     // §14.2.2 lexical; annex b §B.3.2 var-hoist candidate
     True, _ -> {
-      let p2 = register_lexical_name(p, name, scope.LetBinding, name_pos)
-      let p2 = mark_hoisted_function(p2, name)
-      case !has(p, strict) && is_plain {
-        False -> p2
-        True ->
-          Parser(..p2, scopes: scope_builder.annexb_candidate(p2.scopes, name))
+      let is_sloppy_plain = is_sloppy && is_plain
+      case scope_builder.declare_lexical(p.scopes, name, scope.LetBinding) {
+        Ok(scopes) if is_sloppy_plain ->
+          Parser(..p, scopes: scope_builder.annexb_candidate(scopes, name))
+          |> mark_hoisted_function(name)
+        Ok(scopes) -> Parser(..p, scopes:) |> mark_hoisted_function(name)
+        Error(Nil) -> {
+          // annex b §B.3.3.4: sloppy code may declare it again
+          let is_again =
+            is_sloppy_plain && scope_builder.is_annexb_candidate(p.scopes, name)
+          use <- bool.guard(is_again, p)
+          fail(IdentifierAlreadyDeclared(name_pos, name))
+        }
       }
     }
     False, False ->

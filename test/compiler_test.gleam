@@ -7439,6 +7439,55 @@ pub fn eval_basic_test() -> Nil {
   assert_normal("eval('1+1')", KNum(JFloat(2.0)))
 }
 
+// a statement without a value leaves the one before it
+pub fn eval_keeps_last_value_test() -> Nil {
+  let gives = fn(source, expected) {
+    assert_normal("eval('" <> source <> "')", KNum(JFloat(expected)))
+  }
+  gives("5; {}", 5.0)
+  gives("5; { let x = 1; function f() {} }", 5.0)
+  gives("5; { ; { class A {} } }", 5.0)
+  gives("5; a: { var x = 1 }", 5.0)
+  gives("{ 5; {} }", 5.0)
+  gives("for (let i = 0; i < 3; i++) { i; {} }", 2.0)
+  gives("try { 5; { const x = 1 } } catch {}", 5.0)
+  gives("5; { 6; {} }", 6.0)
+  gives("try { 5 } finally { 6 }", 5.0)
+  gives("a: try { 5 } finally { 6; break a }", 6.0)
+  gives("do { try { 5 } finally { 6; continue } } while (0)", 6.0)
+}
+
+// what a try block got to before it threw doesn't count, and what a finally
+// block replaces doesn't either
+pub fn eval_forgets_value_of_abrupt_try_test() -> Nil {
+  let forgets = fn(source) { assert_normal("eval('" <> source <> "')", KUndef) }
+  forgets("1; do { try { 5; throw 0 } catch {} } while (0)")
+  forgets("a: try { 5 } finally { break a }")
+  forgets("do { try { 5 } finally { { var x = 1 } continue } } while (0)")
+}
+
+// annex b §B.3.3.4
+pub fn function_declared_twice_in_block_test() -> Nil {
+  assert_normal_number(
+    "{ function f() { return 1 } function f() { return 2 } var n = f() } n + f()",
+    4.0,
+  )
+  assert_normal_number(
+    "switch (1) { case 0: function f() { return 1 } case 1: function f() { return 3 } } f()",
+    3.0,
+  )
+  let clashes = fn(source) {
+    let assert Error("parse error: " <> _) = run_js(source)
+    Nil
+  }
+  clashes("'use strict'; { function f() {} function f() {} }")
+  clashes("{ function f() {} function* f() {} }")
+  clashes("{ async function f() {} function f() {} }")
+  clashes("{ function f() {} let f }")
+  clashes("{ let f; function f() {} }")
+  clashes("{ function f() {} var f }")
+}
+
 pub fn eval_global_write_test() -> Nil {
   assert_normal("eval('var x=5'); x", KNum(JFloat(5.0)))
 }

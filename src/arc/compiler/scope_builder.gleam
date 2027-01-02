@@ -1184,6 +1184,12 @@ pub fn annexb_candidate(sb: ScopeBuilder, name: String) -> ScopeBuilder {
   ])
 }
 
+/// whether a plain function of a sloppy block already has this name there
+pub fn is_annexb_candidate(sb: ScopeBuilder, name: String) -> Bool {
+  sb.function.annexb_candidates
+  |> list.contains(#(sb.here.id, name_id.of(name)))
+}
+
 pub fn set_fn_source(sb: ScopeBuilder, source: FnSource) -> ScopeBuilder {
   use function <- update_current_fn(sb)
   RawFunctionInfo(..function, source: Some(source))
