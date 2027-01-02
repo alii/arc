@@ -4,7 +4,7 @@
          kept_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
          shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0, collected/0,
-         weighed/2, weighed_text/2, small_promise/3]).
+         weighed/2, weighed_text/2, with_joined/2, with_made/2, small_promise/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -181,6 +181,22 @@ weighed(St, Elements) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_GC_AT, St,
                element(?AGENT_GC_AT, St) - (Elements bsr ?ELEMENTS_PER_CELL_BITS)).
 
+%% the agent after an operator made the long text V
+with_joined(St, {?STR_TAG, Text, _, _}) -> with_joined(St, Text);
+with_joined(St, V) ->
+    case ?ROOM_OF(V) of
+        Room when ?NEW_ROOM(Room, V) -> weighed_text(St, Room);
+        _ -> St
+    end.
+
+%% the agent after a builtin made the long text V. A piece of a longer one takes
+%% nothing new
+with_made(St, V) ->
+    case ?ROOM_OF(V) of
+        Room when Room =< 2 * byte_size(V) -> weighed_text(St, Room);
+        _ -> St
+    end.
+
 weighed_text(St, Bytes) when tuple_size(St) =:= ?AGENT_SIZE ->
     setelement(?AGENT_GC_AT, St, element(?AGENT_GC_AT, St) - (Bytes bsr ?TEXT_PER_CELL_BITS)).
 
@@ -327,7 +343,7 @@ room_for_binaries() ->
 make_room(unknown, _) -> nil;
 make_room(Held, Room) ->
     Needed = case Held > ?ROOM div 2 of
-        true -> 3 * Held;
+        true -> 2 * Held;
         false -> ?ROOM
     end,
     put(?ROOM_FOR_BINARIES, Needed),

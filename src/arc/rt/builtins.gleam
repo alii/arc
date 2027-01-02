@@ -588,6 +588,8 @@ pub fn dispatch_native(
         types.ArrayPrototypeToSorted -> array_sort.to_sorted(st, this, args)
         types.ArrayFrom -> array_from.from(st, this, args)
         types.ArrayOf -> array_from.of(st, this, args)
+        types.ArrayPrototypeJoin ->
+          b_array.dispatch(st, n, this, args) |> list_made(n)
         _ -> b_array.dispatch(st, n, this, args)
       }
     StringN(n) -> b_string.dispatch(st, n, this, args) |> string_made(n)
@@ -599,7 +601,7 @@ pub fn dispatch_native(
     JsonN(n) -> b_json.dispatch(st, n, this, args) |> text_made(n)
     ReflectN(n) -> b_reflect.dispatch(st, n, this, args)
     ConsoleN(n) -> b_console.dispatch(st, n, this, args)
-    GlobalN(n) -> global_fns.dispatch(st, n, this, args)
+    GlobalN(n) -> global_fns.dispatch(st, n, this, args) |> global_made(n)
     DateN(n) -> b_date.dispatch(st, n, this, args)
     RegExpN(n) ->
       case n {
@@ -769,6 +771,19 @@ fn string_made(made: #(JsVal, Agent), by: types.StringNative) -> #(JsVal, Agent)
 @external(erlang, "arc_rt_string_ffi", "made")
 fn text_made(made: #(JsVal, Agent), by: types.JsonNative) -> #(JsVal, Agent)
 
+@external(erlang, "arc_rt_string_ffi", "made")
+fn list_made(made: #(JsVal, Agent), by: types.ArrayNative) -> #(JsVal, Agent)
+
+@external(erlang, "arc_rt_string_ffi", "made")
+fn global_made(made: #(JsVal, Agent), by: types.GlobalNative) -> #(JsVal, Agent)
+
+type Host {
+  ByHost
+}
+
+@external(erlang, "arc_rt_string_ffi", "made")
+fn host_made(made: #(JsVal, Agent), by: Host) -> #(JsVal, Agent)
+
 fn call_host_fn(
   st: Agent,
   id: Int,
@@ -779,7 +794,7 @@ fn call_host_fn(
   case dict.get(st.store.meta.host_fns, id) {
     Ok(HostFnEntry(call:)) ->
       case call(st, args, this, new_target) {
-        #(Ok(v), st) -> #(v, st)
+        #(Ok(v), st) -> host_made(#(v, st), ByHost)
         #(Error(thrown), st) -> rt_store.throw(st, thrown)
       }
     Error(Nil) ->
