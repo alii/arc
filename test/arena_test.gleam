@@ -48,6 +48,49 @@ pub fn overwrite_and_free_test() {
   assert arena.count(a) == 298
 }
 
+@external(erlang, "arc_rt_arena_ffi", "add")
+fn add(first: Int, cells: List(a), cells_of: arena.Arena(a)) -> arena.Arena(a)
+
+fn ids(from: Int, count: Int) -> List(Int) {
+  int.range(from:, to: from + count, with: [], run: list.prepend)
+  |> list.reverse
+}
+
+// around the end of a leaf, of the low leaves, and of a trie of each height
+pub fn add_is_a_set_for_each_test() {
+  use first <- list.each([
+    0,
+    1,
+    13,
+    16,
+    30,
+    2040,
+    2047,
+    2048,
+    4095,
+    16_380,
+    524_280,
+  ])
+  use count <- list.each([0, 1, 3, 4, 5, 15, 16, 17, 20, 33, 600])
+  let before =
+    ids(int.max(first - 40, 0), int.min(first, 40))
+    |> list.fold(arena.new(), fn(a, id) { arena.set(id, -id, a) })
+  let new = ids(first, count)
+  let one_by_one = list.fold(new, before, fn(a, id) { arena.set(id, id, a) })
+  let added = add(first, new, before)
+  let all = arena.fold(fn(id, v, seen) { [#(id, v), ..seen] }, [], _)
+  assert all(added) == all(one_by_one)
+  // and what follows finds the arena in order
+  let next = first + count
+  let later = fn(a) {
+    arena.set(next, 7, a) |> arena.set(int.max(first - 20, 0), 8, _)
+  }
+  assert all(later(added)) == all(later(one_by_one))
+  list.each(new, fn(id) {
+    assert arena.get_option(id, added) == Some(id)
+  })
+}
+
 @external(erlang, "arc_rt_gc_ffi", "mark")
 fn mark(
   cells: arena.Arena(Cell),
