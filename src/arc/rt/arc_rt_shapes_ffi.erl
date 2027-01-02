@@ -15,13 +15,13 @@ rest(Shapes, First, Cells, W, Before) ->
                                         ?IS_SHAPED(Cell)],
     Used = arc_rt_arena_ffi:fold(
         fun(Id, Cell, Acc) when Id >= W, ?IS_SHAPED(Cell),
-                                not is_map_key(?SHAPE_ID(Cell), Acc) ->
+                                not ?IN_MAP(?SHAPE_ID(Cell), Acc) ->
                 Acc#{?SHAPE_ID(Cell) => []};
            (_, _, Acc) -> Acc
         end, maps:from_list(Changed), Cells),
     Idle = maps:filter(
         fun(Id, Shape) -> Id >= First andalso Id > ?BEFORE_LITERALS_SHAPE
-                          andalso not is_map_key(Id, Used)
+                          andalso not ?IN_MAP(Id, Used)
                           andalso tuple_size(held_or_id(Shape)) =:= 2
         end, Shapes),
     maps:fold(fun(Id, Shape, Acc) -> without_offsets(Id, Shape, Idle, Acc) end, Shapes, Shapes).
@@ -35,7 +35,7 @@ held_or_id(Shape) ->
 
 without_offsets(Id, Shape, Idle, Shapes) ->
     Steps = element(?SHAPE_TRANSITIONS, Shape),
-    Steps1 = maps:fold(fun(Step, {To, _}, Ids) when is_map_key(To, Idle) -> Ids#{Step := To};
+    Steps1 = maps:fold(fun(Step, {To, _}, Ids) when ?IN_MAP(To, Idle) -> Ids#{Step := To};
                           (_, _, Ids) -> Ids
                        end, Steps, Steps),
     Shape1 = setelement(?SHAPE_TRANSITIONS, Shape, Steps1),

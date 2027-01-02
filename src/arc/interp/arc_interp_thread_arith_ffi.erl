@@ -733,7 +733,7 @@ switch_on(Targets, No) ->
     {Texts, Others} = maps:fold(fun(Key, N, {Texts, Others}) ->
         case text(Key) of
             none -> {Texts, Others#{Key => N}};
-            Text ->
+            Text when is_binary(Text) ->
                 Size = byte_size(Text),
                 Alike = maps:get(Size, Texts, #{}),
                 {Texts#{Size => Alike#{Text => N}}, Others}
@@ -760,7 +760,11 @@ switch_general(T, St, ?ENV, Texts, Others, No) ->
         none when is_float(T), abs(T) =< ?MAX_SAFE_INT, trunc(T) == T ->
             maps:get(trunc(T), Others, No);
         none -> No;
-        Text -> maps:get(Text, maps:get(byte_size(Text), Texts, #{}), No)
+        Text when is_binary(Text) ->
+            case Texts of
+                #{byte_size(Text) := #{Text := Target}} -> Target;
+                _ -> No
+            end
     end,
     ?GO(N, T, St).
 

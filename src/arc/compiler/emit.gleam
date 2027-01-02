@@ -33,7 +33,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
-import gleam/string
 
 /// the code of a function or of a whole unit, and what its frame has to hold
 pub type FunctionCode {
@@ -1505,8 +1504,7 @@ fn emit_op(e: Emitter, op: opcode.Op) -> Emitter {
 }
 
 fn track_arguments_ref(e: Emitter, name: String) -> Emitter {
-  // every name that is read comes by here, so most are told apart by their length
-  case string.byte_size(name) == 9 && name == "arguments" {
+  case name_id.text_is_arguments(name) {
     True ->
       Emitter(
         ..e,
@@ -1886,15 +1884,8 @@ fn push_text(e: Emitter, text: String) -> Emitter {
 
 // a long slice of the source keeps all of it in memory, and the garbage collector
 // counts all of it again for each slice in another process
-fn unshared(text: String) -> String {
-  case string.byte_size(text) > 64 {
-    True -> copy(text)
-    False -> text
-  }
-}
-
-@external(erlang, "binary", "copy")
-fn copy(text: String) -> String
+@external(erlang, "arc_bytes_ffi", "unshared")
+fn unshared(text: String) -> String
 
 // #x names use brand-checked private opcodes; [obj, ..] -> [val, ..]
 fn emit_get_field(e: Emitter, name: String) -> Emitter {

@@ -640,16 +640,16 @@ array_grown(St, St1, Id, Len) ->
     end.
 
 forget(St, Store, Id)
-  when not is_map_key(Id, element(?STORE_PLAIN_WRITE_PROTOS, Store)),
-       not is_map_key(Id, element(?STOREMETA_PLAIN_INDEX_PROTOS, element(?STORE_META, Store))) ->
+  when not ?IN_MAP(Id, element(?STORE_PLAIN_WRITE_PROTOS, Store)),
+       not ?IN_MAP(Id, element(?STOREMETA_PLAIN_INDEX_PROTOS, element(?STORE_META, Store))) ->
     St;
 forget(St, Store, Id) ->
-    Store1 = case is_map_key(Id, element(?STORE_PLAIN_WRITE_PROTOS, Store)) of
+    Store1 = case ?IN_MAP(Id, element(?STORE_PLAIN_WRITE_PROTOS, Store)) of
         true -> setelement(?STORE_PLAIN_WRITE_PROTOS, Store, #{});
         false -> Store
     end,
     Meta = element(?STORE_META, Store),
-    Store2 = case is_map_key(Id, element(?STOREMETA_PLAIN_INDEX_PROTOS, Meta)) of
+    Store2 = case ?IN_MAP(Id, element(?STOREMETA_PLAIN_INDEX_PROTOS, Meta)) of
         true ->
             setelement(?STORE_META, Store1,
                        setelement(?STOREMETA_PLAIN_INDEX_PROTOS, Meta, #{}));

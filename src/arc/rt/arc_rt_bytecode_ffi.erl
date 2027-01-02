@@ -4,7 +4,7 @@
 -include("arc_rt_layout.hrl").
 
 %% these are not on the heap
--define(IS_LONG(Text), byte_size(Text) > 64).
+-define(IS_LONG(Text), is_binary(Text) andalso byte_size(Text) > 64).
 
 %% the template with each key and string that is in it more than once made
 %% the one term. The compiler makes them apart, and a copy between processes
@@ -91,8 +91,8 @@ term(X, Seen) -> {X, Seen}.
 has_long(0, _) -> false;
 has_long(Place, Literals) ->
     case element(Place, Literals) of
-        {?KEY_NAMED, _, Text} when not ?IS_LONG(Text) -> has_long(Place - 1, Literals);
-        Text when is_binary(Text), not ?IS_LONG(Text) -> has_long(Place - 1, Literals);
+        {?KEY_NAMED, _, Text} when is_binary(Text), byte_size(Text) =< 64 -> has_long(Place - 1, Literals);
+        Text when is_binary(Text), byte_size(Text) =< 64 -> has_long(Place - 1, Literals);
         Text when is_binary(Text) -> true;
         X when is_tuple(X) -> true;
         _ -> has_long(Place - 1, Literals)

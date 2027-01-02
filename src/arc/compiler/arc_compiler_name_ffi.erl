@@ -3,8 +3,9 @@
 -export([of_text/1, to_text/1, sorted/1, distinct/1, is_arguments/1]).
 
 %% up to seven bytes go at the top of a 59-bit number, with their count in the
-%% low three bits, so these compare as the texts do. A longer text stays itself
-of_text(Text) when byte_size(Text) > 7 -> Text;
+%% low three bits, so these compare as the texts do. A longer text stays itself.
+%% byte_size is only quick where the compiler knows that what it gets is a binary
+of_text(Text) when is_binary(Text), byte_size(Text) > 7 -> Text;
 of_text(<<A:8>>) -> (A bsl 51) bor 1;
 of_text(<<A:16>>) -> (A bsl 43) bor 2;
 of_text(<<A:24>>) -> (A bsl 35) bor 3;
@@ -26,5 +27,5 @@ sorted(Ids) -> lists:sort(Ids).
 distinct(Ids) -> lists:usort(Ids).
 
 %% comparing the size first is much quicker
-is_arguments(Id) when is_integer(Id) -> false;
-is_arguments(Text) -> byte_size(Text) =:= 9 andalso Text =:= <<"arguments">>.
+is_arguments(Text) when is_binary(Text), byte_size(Text) =:= 9 -> Text =:= <<"arguments">>;
+is_arguments(_) -> false.

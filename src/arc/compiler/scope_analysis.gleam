@@ -20,6 +20,7 @@ import arc/compiler/scope_builder.{
   type Node, type RawBinding, type RawScope, type Region, type ScopeBuilder,
   type Write, FnDeclSource, Left, Node, Ready, Write,
 }
+import arc/internal/quick_dict
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -271,7 +272,7 @@ fn settle_function(node: Node, around: Around) -> Closed {
       gathered.own_writes,
       gathered.captured,
     )
-    case dict.get(captured, declaration) {
+    case quick_dict.get(captured, declaration) {
       // nothing inside captures it, so its writes don't matter
       Error(Nil) -> captured
       Ok(Capture(written:, ..) as capture) -> {
@@ -360,7 +361,7 @@ fn settle_scope(
   }
   let declares = {
     use declares, name <- list.fold(scope.declared, [])
-    let assert Ok(binding) = dict.get(scope.bindings, name)
+    let assert Ok(binding) = quick_dict.get(scope.bindings, name)
     [held(uses, name, binding, scope), ..declares]
   }
   let declares = case scope.shimmed {
@@ -374,7 +375,7 @@ fn settle_scope(
       is_strict: scope.is_strict,
       is_var_boundary: scope.is_var_boundary,
       declares:,
-      annexb_blocked: dict.get(uses.annexb.blocked, scope.id)
+      annexb_blocked: quick_dict.get(uses.annexb.blocked, scope.id)
         |> result.unwrap([]),
       function:,
       inside:,
@@ -407,13 +408,13 @@ fn without_shims(
   let params = {
     use shim, name <- list.map2(shims, names)
     option.then(name, fn(name) {
-      dict.get(in_place, name) |> option.from_result
+      quick_dict.get(in_place, name) |> option.from_result
     })
     |> option.unwrap(shim)
   }
   list.append(
     params,
-    list.filter(own, fn(held) { !dict.has_key(in_place, held.name) }),
+    list.filter(own, fn(held) { !quick_dict.has_key(in_place, held.name) }),
   )
 }
 
@@ -428,7 +429,7 @@ fn held(
     ParamBinding, scope_builder.Written if scope.shimmed != None -> LetBinding
     kind, _ -> kind
   }
-  let #(boxed, once) = case dict.get(uses.captured, binding.declaration) {
+  let #(boxed, once) = case quick_dict.get(uses.captured, binding.declaration) {
     Ok(capture) ->
       case can_copy(uses, name, kind, capture) {
         True -> #(False, False)
@@ -491,7 +492,7 @@ fn stays(
     VarBinding ->
       !name_id.is_arguments(name)
       && !set.contains(uses.annexb.hoisted_names, name)
-      && !{ scope.is_var_boundary && dict.has_key(uses.at_top, name) }
+      && !{ scope.is_var_boundary && quick_dict.has_key(uses.at_top, name) }
     ParamBinding | FnNameBinding | CaptureBinding -> False
   }
 }
@@ -622,7 +623,7 @@ fn gather_reads(
 ) -> #(List(NameId), List(Int), Bool, Bool) {
   case reads {
     [name, ..reads] if left > 0 ->
-      case dict.get(declared, name) {
+      case quick_dict.get(declared, name) {
         Error(Nil) -> {
           let free = [name, ..free]
           gather_reads(
@@ -688,7 +689,7 @@ fn gather_writes(
     -> {
       let order_stamp = int.max(order_stamp, around.stamps_from)
       let guard = int.max(guard, around.guards_from)
-      let gathered = case dict.get(declared, name) {
+      let gathered = case quick_dict.get(declared, name) {
         Error(Nil) -> {
           let write = Write(..write, order_stamp:, guard:)
           Gathered(..gathered, writes: [write, ..gathered.writes])
@@ -751,10 +752,10 @@ fn gather_function(
         gathered.uses_own_name,
       ),
     )
-    case dict.get(declared, name) {
+    case quick_dict.get(declared, name) {
       Error(Nil) -> #([name, ..free], captured, uses_arguments, uses_own_name)
       Ok(binding) -> {
-        let capture = case dict.get(captured, binding.declaration) {
+        let capture = case quick_dict.get(captured, binding.declaration) {
           Error(Nil) -> Capture(first: id, hoisted:, written: None)
           Ok(Capture(first:, hoisted: before, written:)) ->
             Capture(
@@ -830,7 +831,7 @@ fn settle_annexb(
   use <- bool.guard(candidates == [], annexb)
   let blocks = scopes_around_blocks(node, [], dict.new())
   use annexb, #(block_id, name) <- list.fold(candidates, annexb)
-  let assert Ok(outside) = dict.get(blocks, block_id)
+  let assert Ok(outside) = quick_dict.get(blocks, block_id)
     as "scope_analysis: the block of an Annex B function is not there"
   case list.any(outside, annexb_blocked_by(_, name)) {
     True -> {
@@ -842,7 +843,7 @@ fn settle_annexb(
     }
     False -> {
       let is_declared =
-        dict.has_key(scope.bindings, name)
+        quick_dict.has_key(scope.bindings, name)
         || set.contains(annexb.hoisted_names, name)
       let declared = case is_declared {
         True -> annexb.declared
@@ -961,7 +962,7 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
   let seeds = {
     use seeds, name, slot <- dict.fold(opts.parent_names, dict.new())
     let CaptureSeed(boxed:, once:, declared_kind:, within:) =
-      dict.get(opts.parent_seeds, name)
+      quick_dict.get(opts.parent_seeds, name)
       |> result.unwrap(CaptureSeed(True, False, parent_declared_kind, within: 0))
     dict.insert(
       seeds,
@@ -1008,7 +1009,7 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
     root_binding_is_local(root_kind, opts, kind)
     && case root_kind, kind {
       Script, LetBinding | Script, ConstBinding -> True
-      _, _ -> !shares_vars || !dict.has_key(seeds, name)
+      _, _ -> !shares_vars || !quick_dict.has_key(seeds, name)
     }
   }
   let laid =
@@ -1026,7 +1027,7 @@ pub fn lay_out(root: Settled, opts: AnalyzeOpts) -> ScopeTree {
   let twins =
     list.filter(root_facts.twins, fn(twin) {
       root_binding_is_local(root_kind, opts, VarBinding)
-      && !dict.has_key(seeds, twin.name)
+      && !quick_dict.has_key(seeds, twin.name)
     })
   let laid =
     lay_out_top(
@@ -1106,7 +1107,7 @@ fn captured_lexical(
   eval_inside: Bool,
   parent_boxed: LexicalRefs,
 ) -> LexicalFrame {
-  let captured = fn(ref) { dict.get(captures, ref) |> option.from_result }
+  let captured = fn(ref) { quick_dict.get(captures, ref) |> option.from_result }
   let available = lexical.refs_present(captures)
   LexicalFrame(
     slots: lexical.captured_slots(
@@ -1158,7 +1159,7 @@ fn lay_out_function(
     SettledLeft(id:, is_strict:, is_arrow:, lexical_refs:, free:, packed_at:) -> {
       let seeds = {
         use name <- list.map(free)
-        dict.get(view.visible, name) |> option.from_result
+        quick_dict.get(view.visible, name) |> option.from_result
       }
       let captures =
         list.zip(free, seeds)
@@ -1224,7 +1225,7 @@ fn seed_of(held: Binding) -> scope.CaptureSeed {
 }
 
 fn see_holder(view: View, holder: Holder) -> Binding {
-  let assert Ok(held) = dict.get(view.visible, holder.variable)
+  let assert Ok(held) = quick_dict.get(view.visible, holder.variable)
     as "scope_analysis: a holder that the code in it doesn't see"
   held
 }
@@ -1242,12 +1243,12 @@ fn lay_out_whole(
   let names = case facts.eval_inside {
     True -> dict.keys(view.visible) |> name_id.sorted
     False ->
-      list.filter(facts.free, dict.has_key(view.visible, _))
+      list.filter(facts.free, quick_dict.has_key(view.visible, _))
       |> list.append(list.map(view.holders, fn(holder) { holder.variable }))
   }
   let captured = {
     use name, slot <- list.index_map(names)
-    let assert Ok(held) = dict.get(view.visible, name)
+    let assert Ok(held) = quick_dict.get(view.visible, name)
     let CaptureSeed(boxed:, once:, declared_kind:, within:) = seed_of(held)
     #(
       NameCapture(name:, parent_slot: held.slot),

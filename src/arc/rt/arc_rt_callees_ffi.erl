@@ -131,7 +131,7 @@ unfilled([Callee | Rest], Place, Places) ->
     [Bare | unfilled(Rest, Place + 1, Places)];
 unfilled([], _, _) -> [].
 
-is_listed(P, Callees) -> is_map_key(P, element(4, element(1, Callees))).
+is_listed(P, Callees) -> ?IN_MAP(P, element(4, element(1, Callees))).
 
 %% P has become ?WATCHEDOBJ, and was of the shape Was or none
 watch(P, Was, Callees) ->

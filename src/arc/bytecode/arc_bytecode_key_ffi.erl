@@ -8,7 +8,7 @@ named(Bin) -> {named, hash(Bin) * 2, Bin}.
 -define(MAX_INDEX, 16#FFFFFFFE).
 %% with a text of its own. One of more than 64 bytes that was cut from another keeps
 %% that whole
-detached({Tag, Id, Text}) when byte_size(Text) > 64 -> {Tag, Id, binary:copy(Text)};
+detached({Tag, Id, Text}) when is_binary(Text), byte_size(Text) > 64 -> {Tag, Id, binary:copy(Text)};
 detached(Key) -> Key.
 
 -define(SHORT(Bits), (((1 bsl Bits) bor N) bsl 1) bor 1).
@@ -21,7 +21,7 @@ detached(Key) -> Key.
 %% the key that text from running code stands for: an index, if it is what a number
 %% would be written as, which takes ten digits at most. A short one is read once for
 %% both questions
-of_text(Bin) ->
+of_text(Bin) when is_binary(Bin) ->
     case byte_size(Bin) of
         0 -> named(Bin);
         1 -> <<N:8>> = Bin, ?SHORT_KEY(8);
@@ -89,7 +89,7 @@ place(sym_async_dispose) -> 15.
 %% multiplies by an odd constant and folds the top bits back down, because a
 %% multiply only carries upwards. Every product stays under 2^59, so nothing here
 %% is ever a bignum
-hash(Bin) ->
+hash(Bin) when is_binary(Bin) ->
     case byte_size(Bin) of
         0 -> 3;
         1 -> <<N:8>> = Bin, ?SHORT(8);

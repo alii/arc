@@ -64,7 +64,7 @@
 -define(WITH_FREE_INDEX(St, Cells, Proto, Idx),
         (case Proto of
              {?SOME, Nearest}
-               when is_map_key(Nearest, element(?STOREMETA_PLAIN_INDEX_PROTOS,
+               when ?IN_MAP(Nearest, element(?STOREMETA_PLAIN_INDEX_PROTOS,
                                                 ?STORED(?STORE_META, St))) ->
                  St;
              _ -> arc_rt_obj_ffi:with_free_index(St, Cells, Proto, Idx)
@@ -143,6 +143,9 @@
 %% a float away from zero, where rounding could give -0, and from where floats are whole
 -define(ROUNDS(X),
         is_float(X), X < 1.0e15, X > -1.0e15, (X >= 1.0 orelse X =< -1.0)).
+%% The VM looks a key up in place only where the compiler knows that it is in a map, and
+%% calls a function in C otherwise. So do byte_size and tuple_size
+-define(IN_MAP(Key, Map), (is_map(Map) andalso is_map_key(Key, Map))).
 -define(STR_TAG, js_str).
 -define(IS_STR(V), (is_binary(V) orelse
                     (is_tuple(V) andalso tuple_size(V) =:= 4
@@ -552,7 +555,7 @@
 -define(TABLE_HAS(K, Table),
         case ?IS_FEW(Table) of
             true -> ?PLACE_IN_FEW(K, Table) > 0;
-            false -> is_map_key(K, element(?ORDERED_ENTRIES, Table))
+            false -> ?IN_MAP(K, element(?ORDERED_ENTRIES, Table))
         end).
 -define(TABLE_SIZE(Table),
         case ?IS_FEW(Table) of
@@ -877,7 +880,10 @@
 %% a shorter one is taken for what an object may have
 -define(LONG_TEXT, 4096).
 %% whether V is such a text, in either form
--define(IS_LONG_STR(V), byte_size(V) >= ?LONG_TEXT; byte_size(element(2, V)) >= ?LONG_TEXT).
+-define(IS_LONG_STR(V),
+        (is_binary(V) andalso byte_size(V) >= ?LONG_TEXT
+         orelse is_tuple(V) andalso tuple_size(V) =:= 4 andalso element(1, V) =:= ?STR_TAG
+                andalso is_binary(element(2, V)) andalso byte_size(element(2, V)) >= ?LONG_TEXT)).
 
 %% whether an operator that gave the long text V took new room for it, where Room is
 %% how much there is of the binary V is in. An append that finds no room behind its
@@ -1014,7 +1020,7 @@
 %% write under this id alone?
 -define(LETS_WRITE(Memo, Id),
         ((Memo =:= nil andalso Id =/= ?KEY_ID(?PROTO_KEY))
-         orelse (is_map(Memo) andalso not is_map_key(Id, Memo)))).
+         orelse (is_map(Memo) andalso not ?IN_MAP(Id, Memo)))).
 
 %% false for exotic or virtual named keys; needs a local birth_plain/2
 %% length and name are short, so their ids alone tell them apart

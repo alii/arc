@@ -21,3 +21,7 @@ pub fn distinct(ids: List(NameId)) -> List(NameId)
 
 @external(erlang, "arc_compiler_name_ffi", "is_arguments")
 pub fn is_arguments(id: NameId) -> Bool
+
+/// every name that is read is asked this
+@external(erlang, "arc_compiler_name_ffi", "is_arguments")
+pub fn text_is_arguments(name: String) -> Bool

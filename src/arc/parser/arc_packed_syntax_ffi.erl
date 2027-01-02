@@ -480,7 +480,7 @@ joined(Functions, Size, {_, NewestFirst, _}) ->
     Starts = starts(Names, Size + 4 * (length(Names) + 1), <<>>),
     iolist_to_binary([<<Size:32>>, lists:reverse(Functions), Starts, Names]).
 
-starts([Name | Names], At, Starts) ->
+starts([Name | Names], At, Starts) when is_binary(Name) ->
     starts(Names, At + byte_size(Name), <<Starts/binary, At:32>>);
 starts([], End, Starts) ->
     <<Starts/binary, End:32>>.

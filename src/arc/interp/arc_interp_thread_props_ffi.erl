@@ -374,7 +374,7 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                                 {?SARRAY_TAG, _, {_, P}} when P =:= At -> Hit;
                                 {?SOBJECT_TAG, Kind, {_, P}, Props, _, _}
                                   when P =:= At, element(1, Kind) =:= Is,
-                                       not is_map_key(Id, Props) -> Hit;
+                                       not ?IN_MAP(Id, Props) -> Hit;
                                 {?SPROMISE_TAG, _, {_, P}, _} when P =:= At -> Hit;
                                 {?STYPEDARRAY_TAG, _, _, _, _, P}
                                   when P =:= At, Is =:= ?TYPEDARRAYOBJ_TAG -> Hit;
@@ -915,7 +915,7 @@ fill(T, St, ?ENV, OneByOne, N, H, Ids, Shape, Values) when ?IS_HANDLE(H) ->
                 #{P := nil} ->
                     set_cell(T, St, ?ENV1, N, H, filled(Shape, Proto, Values));
                 #{P := Memo} ->
-                    case lists:any(fun(Id) -> is_map_key(Id, Memo) end, Ids) of
+                    case lists:any(fun(Id) -> ?IN_MAP(Id, Memo) end, Ids) of
                         true -> ?GO(OneByOne, T, St);
                         false -> set_cell(T, St, ?ENV1, N, H, filled(Shape, Proto, Values))
                     end;
@@ -1022,7 +1022,7 @@ define_field({_, Id, _} = K, N, Pc) when ?IS_OP(N) ->
     fun(V, [Recv | St], ?ENV) ->
         ?LOOK(Recv),
         case Near1 of
-            _ when ?IS_SHAPED(Near1), not is_map_key(Id, ?OFFSETS(Near1)) ->
+            _ when ?IS_SHAPED(Near1), not ?IN_MAP(Id, ?OFFSETS(Near1)) ->
                 ?DEFINE_SLOT(Step, field(V, St, ?ENV1, N, Pc, K, Recv));
             _ -> field(V, St, ?ENV1, N, Pc, K, Recv)
         end
@@ -1053,7 +1053,7 @@ define_local_field(I, V, K, _, N, Pc) when ?IS_OP(N), ?IS_PLACE(I) ->
 %% Near is the cell at Recv
 define(V, St, ?ENV, N, Pc, {_, Id, _} = K, Recv) ->
     case Near of
-        _ when ?IS_SHAPED(Near), not is_map_key(Id, ?OFFSETS(Near)) ->
+        _ when ?IS_SHAPED(Near), not ?IN_MAP(Id, ?OFFSETS(Near)) ->
             Step = ?SHAPE_STEP(K),
             ?STAY,
             ?DEFINE_SLOT(Step, field(V, St, ?ENV, N, Pc, K, Recv));
@@ -1125,7 +1125,7 @@ define_private(N, Pc) when ?IS_OP(N) ->
 define_private(V, St, ?ENV, N, Pc, {?KEY_PRIVATE, Id, _} = K, Recv) when ?IS_HANDLE(Recv) ->
     ?LOOK(Recv),
     case Near1 of
-        _ when ?IS_SHAPED(Near1), not is_map_key(Id, ?OFFSETS(Near1)) ->
+        _ when ?IS_SHAPED(Near1), not ?IN_MAP(Id, ?OFFSETS(Near1)) ->
             ?DEFINE_SLOT(Id, ?CORE:via(define_private_field, [V, K, Recv | St], ?ENV1, N, Pc, c));
         _ ->
             case arc_interp_prop_ffi:private_define(A, Recv, K, V) of
@@ -1143,7 +1143,7 @@ define_private_method(N, Pc) when ?IS_OP(N) ->
 define_private_method(V, St, ?ENV, N, Pc, {?KEY_PRIVATE, Id, _} = K, Recv) when ?IS_HANDLE(Recv) ->
     ?LOOK(Recv),
     case Near1 of
-        _ when ?IS_SHAPED(Near1), not is_map_key(Id, ?OFFSETS(Near1)) ->
+        _ when ?IS_SHAPED(Near1), not ?IN_MAP(Id, ?OFFSETS(Near1)) ->
             ?DEFINE_SLOT(Id, ?CORE:via(define_private_method, [V, K, Recv | St], ?ENV1, N, Pc, c));
         _ -> ?CORE:via(define_private_method, [V, K, Recv | St], ?ENV1, N, Pc, c)
     end;
@@ -1338,7 +1338,7 @@ elem_missed(Key, St, ?ENV, N, Pc, Recv) ->
                     elem_general(Key, St, ?ENV, N, Pc, Recv);
                 {_, _, {?VEC_TAG, _, Shift, _, _, _}} when Shift > 16 ->
                     elem_general(Key, St, ?ENV, N, Pc, Recv);
-                _ when Props =/= #{}, is_map_key(?INDEX_SLOT(Key), Props) ->
+                _ when Props =/= #{}, ?IN_MAP(?INDEX_SLOT(Key), Props) ->
                     elem_general(Key, St, ?ENV, N, Pc, Recv);
                 _ -> elem_lacking(Key, St, ?ENV, N, Pc, Recv, P)
             end;
@@ -1710,7 +1710,7 @@ with_get(KeepThis, K, Hit, Miss, Op, Pc) when ?IS_OP(Hit), ?IS_OP(Miss) ->
 with_ref(K, Hit, Miss, Op, Pc) when ?IS_OP(Hit), ?IS_OP(Miss) ->
     ?FN -> ?IN_SCOPE(K, Miss, Op, Pc, _, ?GO1(Hit, T, St)) end.
 
--define(HIDES_NAMES(Props), is_map_key(?KEY_ID(?SYMBOL_UNSCOPABLES), Props)).
+-define(HIDES_NAMES(Props), ?IN_MAP(?KEY_ID(?SYMBOL_UNSCOPABLES), Props)).
 
 %% §9.1.1.2.1 hasbinding and the value: absent when the object has no K, and miss
 %% when finding out could be observed

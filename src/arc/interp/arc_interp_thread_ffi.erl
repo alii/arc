@@ -466,7 +466,7 @@ field_use(Op) ->
 hints(A, #func_template{id = Id, bytecode = Ops} = Template, Notes, L) ->
     Learning = learning(tuple_to_list(Ops), 1),
     %% that many functions have the id 0
-    CanWait = Id =/= 0 andalso not is_map_key(waited, Notes),
+    CanWait = Id =/= 0 andalso not ?IN_MAP(waited, Notes),
     {_, Captured} = ?CALLS:laid_out(Template),
     Met = [begin
                Recv = receiver(From, Pc, Ops, A, L),
@@ -490,7 +490,7 @@ hints(A, #func_template{id = Id, bytecode = Ops} = Template, Notes, L) ->
     ByKey = maps:from_list([{K, Hint} || {_, _, K, {Seen, At} = Hint, _} <- Met, Seen =/= adds, At >= 0]),
     [{Pc, Hint} || {Pc, Op, K, Own, Recv} <- Met,
                    Hint <- [case Own of
-                                none when Recv =:= miss, not is_map_key(K, ByKey) -> guessed(A, Op, K);
+                                none when Recv =:= miss, not ?IN_MAP(K, ByKey) -> guessed(A, Op, K);
                                 none -> maps:get(K, ByKey, none);
                                 {at_rest, P, _} ->
                                     case lists:member(P, Written) of
@@ -887,7 +887,7 @@ unshaped(A, V, K) ->
         {?SOBJECT_TAG, Kind, _, #{?KEY_ID(K) := _}, _, _}
           when ?IS_PLAIN_KIND(Kind); ?IS_LISTED_KIND(Kind) -> own;
         {?SOBJECT_TAG, Kind, Proto, Props, _, _}
-          when is_tuple(Kind), not is_map_key(?KEY_ID(K), Props) ->
+          when is_tuple(Kind), not ?IN_MAP(?KEY_ID(K), Props) ->
             case arc_rt_obj_ffi:named_plain(Kind, K) of
                 true -> {element(1, Kind), Proto};
                 false -> none
@@ -990,10 +990,10 @@ first_fields(_, _) -> none.
 
 fields(Ops, Pc, I, Seen) when map_size(Seen) =< 16 ->
     case element(Pc, Ops) of
-        {put_local_local_field, I, J, {?KEY_NAMED, Id, _} = K} when not is_map_key(Id, Seen) ->
+        {put_local_local_field, I, J, {?KEY_NAMED, Id, _} = K} when not ?IN_MAP(Id, Seen) ->
             [{K, J, true} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
         {Tag, I, V, {?KEY_NAMED, Id, _} = K}
-          when not is_map_key(Id, Seen),
+          when not ?IN_MAP(Id, Seen),
                (Tag =:= put_local_const_field orelse Tag =:= define_local_const_field) ->
             [{K, {V}, Tag =:= put_local_const_field} | fields(Ops, Pc + 1, I, Seen#{Id => nil})];
         _ -> []
@@ -1004,8 +1004,8 @@ fields(_, _, _, _) -> [].
 %% among them
 fields_shape({Pc, _, Fields} = Run, #cx{pcs = Pcs, shapes = Shapes} = X) ->
     Past = Pc + length(Fields),
-    case is_map_key(Past, Pcs)
-         andalso not lists:any(fun(P) -> is_map_key(P, Pcs) end, lists:seq(Pc + 1, Past - 1))
+    case ?IN_MAP(Past, Pcs)
+         andalso not lists:any(fun(P) -> ?IN_MAP(P, Pcs) end, lists:seq(Pc + 1, Past - 1))
          andalso shape_after(Fields, Shapes, ?RECEIVER_HELD) of
         {_, _} = Shape -> X#cx{fields = {Run, Shape}};
         _ -> X
@@ -1197,7 +1197,7 @@ shared({new_object_with, Ks, _}, Keys) -> lists:foldl(fun share/2, Keys, Ks);
 shared({new_object_shaped, Ks, _}, Keys) -> lists:foldl(fun share/2, Keys, Ks);
 shared(_, Keys) -> Keys.
 
-share({?KEY_NAMED, Id, _} = K, Keys) when not ?ID_IS_EXACT(Id), not is_map_key(Id, Keys) ->
+share({?KEY_NAMED, Id, _} = K, Keys) when not ?ID_IS_EXACT(Id), not ?IN_MAP(Id, Keys) ->
     Keys#{Id => K};
 share(_, Keys) -> Keys.
 
@@ -1442,7 +1442,7 @@ at(Pc, e, #cx{ops = Ops, fields = {{Pc, I, Fields}, Shape}} = X) ->
     ?PROPS:first_fields(place(I, X), [?KEY_ID(K) || {K, _, true} <- Fields], Sources, Shape,
                         op(element(Pc, Ops), Pc, e, X), from(Pc + length(Fields), e, X));
 at(Pc, c, #cx{fields = {{Pc, _, _}, _}} = X) -> spill(at(Pc, e, X));
-at(Pc, S, #cx{ops = Ops, runs = Runs} = X) when is_map_key(Pc, Runs) ->
+at(Pc, S, #cx{ops = Ops, runs = Runs} = X) when ?IN_MAP(Pc, Runs) ->
     waiting(map_get(Pc, Runs), element(Pc, Ops), Pc, S, X);
 at(Pc, S, #cx{ops = Ops} = X) -> op(element(Pc, Ops), Pc, S, X).
 
@@ -1682,7 +1682,7 @@ op({bin_op_local_local, Op, I, J}, Pc, S, X) ->
     ?ARITH:binop(Op, local_local, {place(I, X), place(J, X)}, S, ?ON(c), Pc);
 op({bin_op_local_const, add, I, V}, Pc, e, #cx{ops = Ops, runs = Runs} = X)
   when is_binary(V), Pc < tuple_size(Ops), element(1, element(Pc + 1, Ops)) =:= put_local,
-       not is_map(Runs) orelse not is_map_key(Pc + 1, Runs) ->
+       not is_map(Runs) orelse not ?IN_MAP(Pc + 1, Runs) ->
     {put_local, D} = element(Pc + 1, Ops),
     ?ARITH:append(place(I, X), V, place(D, X), from(Pc + 2, e, X), Pc);
 op({bin_op_local_const, Op, I, V}, Pc, S, X) ->
@@ -2124,11 +2124,11 @@ taking(to_string_val, Pc, X) ->
 taking(type_of, Pc, #cx{ops = Ops, pcs = Pcs} = X) ->
     case element(Pc + 1, Ops) of
         {cmp_const_jump, Name, Op, Yes, No}
-          when is_binary(Name), not is_map_key(Pc + 1, Pcs),
+          when is_binary(Name), not ?IN_MAP(Pc + 1, Pcs),
                (Op =:= strict_eq orelse Op =:= loose_eq) ->
             ?ARITH:of_type(Name, from(Yes, e, X), from(No, e, X), Pc);
         {cmp_const_jump, Name, Op, Yes, No}
-          when is_binary(Name), not is_map_key(Pc + 1, Pcs),
+          when is_binary(Name), not ?IN_MAP(Pc + 1, Pcs),
                (Op =:= strict_not_eq orelse Op =:= loose_not_eq) ->
             ?ARITH:of_type(Name, from(No, e, X), from(Yes, e, X), Pc);
         _ ->
@@ -2228,7 +2228,7 @@ taking(iterator_next, Pc, #cx{ops = Ops} = X) ->
     {More, Done} = after_next(Pc, X),
     Site = step_site(More, ?ITER:takes_step(More, Done, Pc), Done, Pc, X),
     case {element(Pc + 1, Ops), element(Pc + 2, Ops)} of
-        {{jump_if_true, _}, {unpack_array, _, _}} when not is_map_key(Pc + 1, X#cx.pcs) ->
+        {{jump_if_true, _}, {unpack_array, _, _}} when not ?IN_MAP(Pc + 1, X#cx.pcs) ->
             next_to_unpack(Site, Done);
         _ -> next(Site, Done)
     end;
@@ -2309,8 +2309,8 @@ taking(private_in_dyn = Op, Pc, X) ->
     N = ?ON(c),
     fun({?KEY_PRIVATE, Id, _} = T, [Obj | St1], ?ENV) ->
         case ?IS_HANDLE(Obj) andalso arena_get(Obj, ?CELLS(A)) of
-            Cell when ?IS_SHAPED(Cell) -> ?GO(N, is_map_key(Id, ?OFFSETS(Cell)), St1);
-            {?SOBJECT_TAG, _, _, Props, _, _} -> ?GO(N, is_map_key(Id, Props), St1);
+            Cell when ?IS_SHAPED(Cell) -> ?GO(N, ?IN_MAP(Id, ?OFFSETS(Cell)), St1);
+            {?SOBJECT_TAG, _, _, Props, _, _} -> ?GO(N, ?IN_MAP(Id, Props), St1);
             {?STYPEDARRAY_TAG, _, _, _, _, _} -> ?GO(N, false, St1);
             _ -> via(Op, [T, Obj | St1], ?ENV, N, Pc, c)
         end
@@ -2346,7 +2346,7 @@ installed(Op, K, Fn, Obj, #agent{cells = Cells, prop_seq = Seq} = A)
     end,
     case Found of
         {?SOBJECT_TAG, ?ORDINARY, Proto, Props, Elems, true}
-          when not is_map_key(?KEY_ID(K), Props) ->
+          when not ?IN_MAP(?KEY_ID(K), Props) ->
             case arena_get(Fn, Cells) of
                 #s_closure{template = #func_template{name = {?SOME, _}}} = Method ->
                     Props1 = Props#{?KEY_ID(K) => installing(Op, K, Fn, Seq)},
@@ -2431,9 +2431,9 @@ on_nullish(Yes, No) when ?IS_OP(Yes), ?IS_OP(No) ->
 %% which the next op nearly always branches on. These take just the value
 after_next(Pc, #cx{ops = Ops, pcs = Pcs} = X) ->
     case element(Pc + 1, Ops) of
-        {jump_if_true, To} when not is_map_key(Pc + 1, Pcs) ->
+        {jump_if_true, To} when not ?IN_MAP(Pc + 1, Pcs) ->
             {from(Pc + 2, c, X), from(To, c, X)};
-        {jump_if_false, To} when not is_map_key(Pc + 1, Pcs) ->
+        {jump_if_false, To} when not ?IN_MAP(Pc + 1, Pcs) ->
             {from(To, c, X), from(Pc + 2, c, X)};
         %% a head, so that holding it twice holds no code twice
         _ ->
