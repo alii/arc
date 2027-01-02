@@ -391,7 +391,7 @@ fn specifiers(builtins: List(Builtin(host))) -> List(String) {
 
 // in the order that they are registered in
 fn with_own(builtins: List(Builtin(host))) -> List(Builtin(host)) {
-  [errors_builtin(), internal_builtin(), ..builtins]
+  [errors_builtin(), internal_builtin(), node_options.builtin(), ..builtins]
 }
 
 // node-style errors for the bundled js. Only builtins can require it
