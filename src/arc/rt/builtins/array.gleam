@@ -2046,7 +2046,7 @@ fn iterate_array(
   cont(found, st)
 }
 
-fn iterate_array_loop(
+pub fn iterate_array_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
@@ -2078,7 +2078,7 @@ fn iterate_array_loop(
   iterate_array_loop(st, arr, idx, end, step, fuel - 1, cb, hole_mode, wanted)
 }
 
-fn map_dense(
+pub fn map_dense(
   st: Agent,
   arr: JsVal,
   idx: Int,
@@ -2134,7 +2134,7 @@ fn map_sparse(
   }
 }
 
-fn array_filter_loop(
+pub fn array_filter_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
@@ -2171,7 +2171,7 @@ fn array_for_each(
   #(mk_undefined(), array_for_each_loop(st, this, 0, length, call))
 }
 
-fn array_for_each_loop(
+pub fn array_for_each_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,
@@ -2207,7 +2207,7 @@ fn array_map(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   }
 }
 
-fn finish_array(
+pub fn finish_array(
   st: Agent,
   elements: JsElements,
   length: Int,
@@ -2412,7 +2412,7 @@ fn find_present(
   }
 }
 
-fn reduce_directed_loop(
+pub fn reduce_directed_loop(
   st: Agent,
   arr: JsVal,
   idx: Int,

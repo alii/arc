@@ -356,6 +356,20 @@
 -define(MAY_COLLECT(A, F),
         ?DUE_IN_RUN(A#agent.next_id, A#agent.gc_at, F#frame.began)).
 
+%% §10.2.1.2 what the callee gets as this, or miss
+-define(BOUND_THIS(Takes, This),
+        (case Takes of
+             as_given -> This;
+             coerced ->
+                 case This of
+                     Obj when ?IS_HANDLE(Obj) -> This;
+                     undefined -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
+                     null -> element(?REALM_GLOBAL_OBJECT, A#agent.realm);
+                     _ -> miss
+                 end;
+             _ -> miss
+         end)).
+
 %% the Entry of a function that reads its arguments puts them there
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,

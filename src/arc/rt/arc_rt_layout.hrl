@@ -34,6 +34,7 @@
 -define(STORE_CALLEES, 2).
 %% the place in them that arc_rt_iteration_ffi keeps
 -define(CALLEES_ITERATION, 2).
+-define(CALLEES_SPECIES, 3).
 -define(STORE_SHAPES, 3).
 -define(STORE_NEXT_SHAPE, 4).
 -define(STORE_ICS, 5).
