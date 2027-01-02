@@ -66,6 +66,7 @@ import spark/v8
 import spark/vfs
 import spark/vm
 import spark/web_streams
+import spark/webassembly
 import spark/worker_threads
 import spark/zip
 import spark/zlib
@@ -108,6 +109,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     vfs.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
+    webassembly.builtin(),
     blob.builtin(),
     fetch.builtin(),
     crypto.builtin(),
@@ -284,6 +286,9 @@ pub fn this_process(
       #("spark", "0.1.0"),
       #("modules", "147"),
       #("openssl", openssl_version()),
+      // not in here, but programs read them to tell what works
+      #("uv", "1.52.1"),
+      #("v8", "14.6.202.34-node.37"),
     ],
   )
 }
