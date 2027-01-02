@@ -14,9 +14,10 @@ import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type JsVal, type JsValKind, JFloat, JNan, JNegInf, JPosInf, KBool,
   KHandle, KNull, KNum, KStr, KUndef, PromiseFulfilled, PromisePending,
-  PromiseRejected, StringKey, mk_int, mk_object, mk_undefined,
+  PromiseRejected, mk_int, mk_object, mk_undefined,
 }
 import gleam/dict
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
@@ -1684,6 +1685,95 @@ pub fn function_declaration_name_test() -> Nil {
 
 pub fn function_expression_named_name_test() -> Nil {
   assert_normal("var f = function bar() {}; f.name", KStr("bar"))
+}
+
+pub fn assigning_a_const_before_its_declaration_test() -> Nil {
+  use #(code, error) <- list.each([
+    #("c = 1; const c = 2;", "ReferenceError"),
+    #("const c = (c = 1);", "ReferenceError"),
+    #("const f = () => { c = 1; }; f(); const c = 2;", "ReferenceError"),
+    #("[c] = [1]; const c = 2;", "ReferenceError"),
+    #("const c = 2; c = 1;", "TypeError"),
+    #("const f = () => { c = 1; }; const c = 2; f();", "TypeError"),
+  ])
+  assert_normal(
+    "(function () { try { " <> code <> " } catch (e) { return e.name; } })()",
+    KStr(error),
+  )
+}
+
+// each iteration makes the names of a loop's head anew, so what the right side
+// captured never gets a value
+pub fn closure_in_the_right_side_of_a_loop_head_test() -> Nil {
+  use head <- list.each([
+    "const x of [f = () => x]", "let x in { a: (f = () => x) }",
+    "const [x] of [[f = () => x]]",
+  ])
+  assert_normal(
+    "(function () { let f; for ("
+      <> head
+      <> ") ; try { return f(); } catch (e) { return e.name; } })()",
+    KStr("ReferenceError"),
+  )
+}
+
+// a direct eval sees the variables that are in scope where it stands
+pub fn eval_sees_the_names_around_it_test() -> Nil {
+  use #(body, expected) <- list.each([
+    #("{ let x = 1; } { let x = 2; return eval('x'); }", "2"),
+    #("{ let x = 1; } var y = 3; return eval('typeof x');", "undefined"),
+    #("let x = 1; { eval('x'); let x = 2; }", "ReferenceError"),
+    #("let x = 1; for (let x of [2]) { eval('x = 3'); } return x;", "1"),
+    #("{ let x = 1; } eval('var x = 3'); return x;", "3"),
+    #("try { return eval('typeof c'); } catch ({ c }) {}", "undefined"),
+    #("const c = 1; eval('c = 2');", "TypeError"),
+    #("eval('l = 2'); let l;", "ReferenceError"),
+    #("const c = 1; eval('let c = 2'); return c;", "1"),
+    #("var v = 1; eval('var v = 2'); return v;", "2"),
+    #("return (function f() { eval('f = 1'); return typeof f; })()", "function"),
+    #(
+      "return (function (x = eval('typeof f')) { function f() {} return x; })()",
+      "undefined",
+    ),
+    #("return (function f({}) { eval('f'); let f; })({})", "ReferenceError"),
+    #(
+      "var f = 1; return (() => { { function f() {} } return eval('typeof f') })()",
+      "function",
+    ),
+  ])
+  assert_normal(
+    "(function () { try { "
+      <> body
+      <> " } catch (e) { return e.name; } })() + ''",
+    KStr(expected),
+  )
+}
+
+pub fn arguments_in_an_eval_test() -> Nil {
+  use #(function, expected) <- list.each([
+    #("function () { return eval('arguments.length'); }", "2"),
+    #("function () { return (() => eval('arguments.length'))(); }", "2"),
+    #("function () { return eval('() => arguments.length')(); }", "2"),
+    #("function (a = eval('arguments.length')) { return a; }", "7"),
+    #("function (a, b, c = eval('arguments.length')) { return c; }", "2"),
+    #("function (arguments) { return eval('arguments'); }", "7"),
+    #("function (arguments) { return arguments; }", "7"),
+    #("function () { let arguments = 1; return eval('arguments'); }", "1"),
+    #("function () { eval('var arguments = 1'); return arguments; }", "1"),
+  ])
+  assert_normal("(" <> function <> ")(7, 8) + ''", KStr(expected))
+}
+
+// names the body declares are not in scope where defaults run
+pub fn function_expression_name_in_a_default_test() -> Nil {
+  use body <- list.each([
+    "var f = 1;", "let f = 1;", "function f() {}", "{ function f() {} }",
+  ])
+  let source = fn(default) {
+    "(function f(a = " <> default <> ") { " <> body <> " return a; })()"
+  }
+  assert_normal(source("typeof f"), KStr("function"))
+  assert_normal(source("eval('typeof f')"), KStr("function"))
 }
 
 pub fn function_expression_anonymous_name_test() -> Nil {
@@ -5764,6 +5854,35 @@ pub fn class_field_init_new_target_undefined_test() -> Nil {
   )
 }
 
+/// §13.3 the arguments after an inner new are its own, and the next ones those of the
+/// outer new
+pub fn new_of_new_test() -> Nil {
+  assert_normal(
+    "function Made(b) { this.b = b }
+     function X(a) { return a === 'f' ? Made : a ? { Y: Made, tag: () => Made } : this }
+     const not = (make) => { try { make() } catch (e) { return e.name } };
+     [
+       (new new X('f')(1)).b, new new X('f')(2).b, (new new X('f')).constructor === Made,
+       new new X(1).Y(3).b, new new X(1).tag`t`(4).b, typeof new new X(1).Y,
+       not(() => new new X), not(() => new new X(1)), not(() => new new RegExp),
+       not(() => new Function('new new X(1) = 1')),
+     ].join()",
+    KStr("1,2,true,3,4,object,TypeError,TypeError,TypeError,SyntaxError"),
+  )
+}
+
+pub fn new_of_new_target_test() -> Nil {
+  assert_normal(
+    "class K {
+       constructor(deep) { this.deep = deep; if (deep) this.in = new new.target(deep - 1); if (deep === 1) this.of = new new.target.Of(7).v }
+     }
+     K.Of = class { constructor(v) { this.v = v } };
+     class L extends K {}
+     JSON.stringify(new L(2)) + (new L(1).in instanceof L)",
+    KStr("{\"deep\":2,\"in\":{\"deep\":1,\"in\":{\"deep\":0},\"of\":7}}true"),
+  )
+}
+
 pub fn new_target_basic_test() -> Nil {
   assert_normal_number(
     "let r;
@@ -7249,7 +7368,7 @@ pub fn module_repl_harness_globals_test() -> Nil {
 
   let global_object = mk_object(st.realm.global_object)
   let assert #(True, st) =
-    rt_obj.has_prop(st, global_object, StringKey(named("greetFromHarness")))
+    rt_obj.has_prop(st, global_object, named("greetFromHarness"))
 
   let module_source = "greetFromHarness()"
   let specifier = "<test-module>"

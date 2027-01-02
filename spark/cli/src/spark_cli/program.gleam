@@ -1,22 +1,23 @@
 //// runs one program to its end
 
-import arc/engine.{type Engine}
+import arc/engine
 import arc/host_hooks
 import arc/zoneinfo
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/float
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None}
 import gleam/result
 import spark.{
-  type Compiled, type Runtime, type StartError, Finished, Waiting, WakeIn,
+  type Prepared, type Runtime, type StartError, Finished, Waiting, WakeIn,
 }
+import spark/facts.{type Facts}
 import spark/io.{
   type Answer, type Failure, type Io, type ReplySlip, type Stream, type Want,
-  AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
-  Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
-  CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io, Kill,
-  KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
+  AboutLoad, AboutMachine, AboutNetwork, AboutOs, AboutProcess, Accept, Access,
+  AnyFraction, Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure,
+  Connect, CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io,
+  Kill, KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
   NameOf, NameServers, Names, NextChanges, NextSignal, Number, Offer, OfferTo,
   Open, ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
   Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
@@ -68,60 +69,59 @@ type Running {
 }
 
 pub fn run(
-  compiled: Option(Compiled(Nil)),
+  prepared: Prepared(Nil),
   program: Program,
 ) -> Result(Nil, StartError) {
   let running = Running(program:, inbox: process.new_subject())
-  let builtins = machine.builtins()
   let files = files.start()
   let handles = case program.owns_vm {
     True -> handles.take_inherited(handles.start(), files)
     False -> handles.start()
   }
   let io = real_io(running, files, handles)
-  use rt <- result.map(case compiled {
-    Some(compiled) -> spark.start_compiled(compiled, builtins, io)
-    None -> spark.start(blank_engine(), builtins, io)
-  })
+  use rt <- result.map(spark.start_prepared(prepared, io))
   finish(spark.run_main(rt), running)
 }
 
-/// an engine that has read nothing of the machine. Spark asks for all it needs
-pub fn blank_engine() -> Engine(host) {
-  engine.new_with_hooks(host_hooks.none())
-}
-
-/// spark's own js, which only the first program of each build has to compile.
-/// Getting it ready takes far more memory than it does, so that is left to a
-/// process that ends
-pub fn compiled() -> Compiled(Nil) {
+/// all of spark, set up and waiting for a program. Only the first program of
+/// each build has to do that, and this reads what it left. Either takes far more
+/// memory than what comes of it, so it's left to a process that ends
+pub fn prepared(platform: Platform) -> Prepared(Nil) {
   use <- in_a_process_of_its_own
-  compiled_js(
-    fn() {
-      let assert Ok(compiled) = spark.compile(blank_engine())
-      compiled
-    },
-    fn(compiled) {
-      let assert Ok(data) = spark.save(compiled)
+  let about = machine.this_machine(platform)
+  kept_for(
+    about,
+    fn() { prepare(about) },
+    fn(prepared, build) {
+      let assert Ok(data) = spark.save(prepared, build:)
       data
     },
-    fn(data) {
-      let assert Ok(compiled) = spark.load(data)
-      compiled
+    fn(data, build) {
+      let assert Ok(prepared) = spark.load(data, machine.builtins(), build:)
+      prepared
     },
   )
   |> spark.share("spark")
 }
 
+/// from an engine that has read nothing of the machine. Spark asks for all it
+/// needs
+pub fn prepare(about: Facts) -> Prepared(Nil) {
+  let engine = engine.new_with_hooks(host_hooks.none())
+  let assert Ok(prepared) = spark.prepare(engine, machine.builtins(), about)
+  prepared
+}
+
 @external(erlang, "spark_cli_ffi", "in_a_process_of_its_own")
 fn in_a_process_of_its_own(work: fn() -> a) -> a
 
-@external(erlang, "spark_cli_ffi", "compiled_js")
-fn compiled_js(
-  compile: fn() -> Compiled(Nil),
-  save: fn(Compiled(Nil)) -> BitArray,
-  load: fn(BitArray) -> Compiled(Nil),
-) -> Compiled(Nil)
+@external(erlang, "spark_cli_ffi", "kept_for")
+fn kept_for(
+  about: Facts,
+  prepare: fn() -> Prepared(Nil),
+  save: fn(Prepared(Nil), BitArray) -> BitArray,
+  load: fn(BitArray, BitArray) -> Prepared(Nil),
+) -> Prepared(Nil)
 
 fn finish(rt: Runtime(Nil), running: Running) -> Nil {
   let #(more, rt) = spark.before_exit(run_loop(rt, running, 0))
@@ -295,7 +295,6 @@ fn perform(
     AnyFraction -> Ok(Fraction(float.random()))
     AboutProcess ->
       machine.this_process(
-        platform: program.platform,
         options: program.options,
         argv: [machine.exec_path(), ..program.arguments],
         env: program.env(),
@@ -303,7 +302,8 @@ fn perform(
       )
       |> Facts
       |> Ok
-    AboutOs -> Ok(Facts(machine.this_os(program.platform)))
+    AboutMachine -> Ok(Facts(machine.this_machine(program.platform)))
+    AboutOs -> Ok(Facts(machine.this_os()))
     AboutNetwork -> Ok(Facts(machine.this_network()))
     AboutLoad -> Ok(Facts(load.now()))
     Priority(pid:) -> load.priority(pid)

@@ -104,7 +104,7 @@ failure({Reason, _Rest}) -> failure(Reason);
 failure(closed) -> failure(ecanceled);
 failure(timeout) -> failure(etimedout);
 failure(Reason) when is_atom(Reason) ->
-    {error, {failure, string:uppercase(atom_to_binary(Reason))}};
+    {error, {failure, spark_cli_ffi:code_name(Reason)}};
 failure(_) -> {error, {failure, <<"UNKNOWN">>}}.
 
 done(ok) -> {ok, done};

@@ -1,87 +1,90 @@
 import arc/bytecode/binop
 import arc/bytecode/error_kind.{TypeError}
-import arc/bytecode/key.{Index, named}
+import arc/bytecode/key.{type PropertyKey, Index, Symbol, named}
 import arc/bytecode/names
 import arc/bytecode/opcode.{
-  type Op, ApplyArguments, ArrayFrom, ArrayFromList, ArrayFromWithHoles,
+  type Op, ApplyArguments, ArrayFrom, ArrayFromItems, ArrayFromWithHoles,
+  ArrayOfConstants, AsyncLoopNext, AsyncLoopObject, AsyncLoopTake, AsyncYield,
   AsyncYieldStarNext, AsyncYieldStarResume, Await, BinOp, BinOpConst,
   BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField, BinOpLocalLocal,
-  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxLocal, BoxLocals, Call,
-  CallApply, CallConstructor, CallConstructorApply, CallEval, CallMethod,
-  CallMethodApply, CallNew, CmpConstJump, CmpJump, CmpLocalConstJump,
-  CmpLocalLocalJump, CompileSelf, CreateArguments, CreateRestArray, DecLocal,
-  DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar,
-  DefineAccessor, DefineAccessorComputed, DefineField, DefineFieldComputed,
-  DefineMethod, DefineMethodComputed, DefinePrivateAccessor, DefinePrivateField,
-  DefinePrivateMethod, DeleteElem, DeleteField, DeleteGlobalVar, Dup,
-  DynamicImport, DynamicImportDefer, DynamicImportSource, ForInNext, ForInStart,
-  GetAsyncIterator, GetBoxed, GetDisposer, GetElem, GetElemKeep, GetElemLocals,
-  GetElemPostInc, GetEnv, GetEnvBoxed, GetEvalVar, GetField, GetFieldCall,
-  GetFieldCall1, GetFieldKeep, GetGlobal, GetIterator, GetLocal, GetLocalField,
-  GetLocalFieldCall, GetLocalFieldKeep, GetPrivateFieldDyn,
+  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxGrouped, BoxLocal, BoxLocals,
+  Call, CallConstructor, CallConstructorSpread, CallEval, CallMethod,
+  CallMethodSpread, CallNew, CallSpread, CmpConstJump, CmpJump,
+  CmpLocalConstJump, CmpLocalLocalJump, CompileSelf, CreateArguments,
+  CreateRestArray, DecLocal, DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex,
+  DeclareGlobalVar, DefineAccessor, DefineAccessorComputed, DefineField,
+  DefineFieldComputed, DefineLocalConstField, DefineMethod, DefineMethodComputed,
+  DefinePrivateAccessor, DefinePrivateField, DefinePrivateMethod, DeleteElem,
+  DeleteField, DeleteGlobalVar, Dup, DynamicImport, DynamicImportDefer,
+  DynamicImportSource, ForInNext, ForInStart, GetAsyncIterator, GetBoxed,
+  GetBoxedOnce, GetDisposer, GetElem, GetElemKeep, GetElemLocals, GetElemPostInc,
+  GetEnv, GetEnvBoxed, GetEnvBoxedOnce, GetField, GetFieldCall, GetFieldCall1,
+  GetFieldKeep, GetGlobal, GetGrouped, GetGroupedBoxed, GetIterator, GetLocal,
+  GetLocalField, GetLocalFieldCall, GetLocalFieldKeep, GetPrivateFieldDyn,
   GetPrivateFieldDynKeep, GetPrototypeOf, GetSuperValue, GetSuperValueKeep,
-  GetTemplateObject, Gosub, IncLocal, IncLocalCmpConstJump, IncLocalCmpLocalJump,
-  IncLocalJump, InitGlobalLex, InitialYield, IterateView, IteratorCheckObject,
-  IteratorClose, IteratorCloseThrow, IteratorNext, IteratorRecord, IteratorRest,
-  Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal, JumpIfNotNullish,
-  JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue, JumpIfTrueOrPop,
-  JumpUndefinedIfNullish, KeepUnitText, ListAdd, ListFrom, ListOfArguments,
-  ListSpread, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
+  GetTemplateObject, Gosub, GroupLocals, IncLocal, IncLocalCmpConstJump,
+  IncLocalCmpLocalJump, IncLocalJump, InitGlobalLex, InitialYield, IterateView,
+  IteratorCheckObject, IteratorClose, IteratorCloseThrow, IteratorNext,
+  IteratorRecord, Jump, JumpIfFalse, JumpIfFalseOrPop, JumpIfLocal,
+  JumpIfNotNullish, JumpIfNotNullishOrPop, JumpIfNullish, JumpIfTrue,
+  JumpIfTrueOrPop, JumpUndefinedIfNullish, KeepSyntax, LiftIterator,
+  LowerIterator, MakeClosure, MakeLazyClosure, MakeMethod, MakeSuppressed,
   NewObject, NewObjectShaped, NewObjectWith, NewPrivateName, NewRegExp,
   ObjectRestCopy, ObjectSpread, Pop, PopTry, PostDecLocal, PostIncLocal,
   PrivateInDyn, PushConst, PushTry, PutBoxed, PutBoxedCheckInit, PutElem,
   PutElemPop, PutEnvBoxed, PutEnvBoxedCheckInit, PutEvalVar, PutField,
-  PutFieldPop, PutGlobal, PutLocal, PutLocalCheckInit, PutLocalConstField,
-  PutLocalLocalField, PutPrivateFieldDyn, PutSuperValue, Ret, Return, Rot3,
-  Safepoint, SetProto, SetupDerivedClass, Swap, Throw, ThrowConstAssign,
-  ThrowReferenceError, ToObject, ToPropertyKey, ToStringVal, TypeOf,
-  TypeofEvalVar, TypeofGlobal, UnaryOp, UnpackArray, Unrot4, WithDeleteVar,
-  WithGetRefValue, WithGetVar, WithGetVarThis, WithMakeRef, WithPutRefValue,
-  WithPutVar, Yield, YieldStar,
+  PutFieldPop, PutGlobal, PutGrouped, PutGroupedBoxed, PutLocal,
+  PutLocalCheckInit, PutLocalConstField, PutLocalLocalField, PutPrivateFieldDyn,
+  PutSuperValue, RequireObjectCoercible, Ret, Return, Rot3, Safepoint, SetProto,
+  SetupDerivedClass, Spread, SpreadArguments, SpreadEnd, SpreadPush, SpreadStart,
+  StartAsyncLoop, Swap, SwitchOn, Throw, ThrowConstAssign, ThrowReferenceError,
+  ToObject, ToPropertyKey, ToStringVal, TypeOf, TypeofGlobal, UnaryOp,
+  UnpackArray, WithDeleteVar, WithGetRefValue, WithGetVar, WithGetVarThis,
+  WithMakeRef, WithPutRefValue, WithPutVar, Yield, YieldStar,
 }
-import arc/internal/tuple_array
+import arc/internal/tuple_array.{type TupleArray}
 import arc/internal/unsafe
 import arc/interp/call
 import arc/interp/eval
 import arc/interp/frames
 import arc/interp/guard.{
-  Thrown, Value, guarded2, guarded3, guarded4, guarded5, guarded7, guarded_unit3,
-  guarded_unit4, guarded_unit5, guarded_unit6,
+  guarded2, guarded3, guarded4, guarded5, guarded7, guarded_unit3, guarded_unit4,
+  guarded_unit5, guarded_unit6,
 }
 import arc/interp/kernel
 import arc/interp/lazy
-import arc/interp/park
 import arc/interp/state.{
-  type Outcome, type State, type StepExit, type VmError, AsyncDelegateResume,
-  Completed, DelegateYield, Frame, InternalError, Returned, StackUnderflow,
-  State, Suspended, SuspensionLeak, Threw, VmFailed, Yielded,
+  type Outcome, type State, type StepExit, type VmError, AnyValue,
+  AsyncDelegateResume, Completed, DelegateHandOn, DelegateYield, Frame,
+  InternalError, Returned, StackUnderflow, State, Suspended, SuspensionLeak,
+  Threw, VmFailed, Yielded,
 }
 import arc/interp/thread
 import arc/interp/using
 import arc/module/dynamic_import
-import arc/rt/arena
 import arc/rt/async as rt_async
+import arc/rt/async_loop
 import arc/rt/builtins/error as b_error
 import arc/rt/builtins/global_fns
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/regexp as b_regexp
-import arc/rt/bytecode.{type SuspendedFrame, ParkedOp, ParkedStart, TryFrame}
+import arc/rt/bytecode.{TryFrame}
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/class as rt_class
 import arc/rt/env as rt_env
 import arc/rt/inspect as rt_inspect
+import arc/rt/iteration
 import arc/rt/lang as rt_lang
-import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type LexicalGlobal, type ObjectKey,
-  AccessorProperty, Agent, BytecodeFn, DataProperty, FunctionApply, FunctionN,
-  HintString, KHandle, KNull, KNum, KStr, KSym, KUndef, NativeFn, Realm, SBox,
-  SObject, SShapedObject, StringKey, SymbolKey, UnitSite, classify, mk_bool,
-  mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
+  type Agent, type GenStep, type Handle, type JsVal, type LexicalGlobal,
+  AccessorProperty, Agent, BytecodeFn, DataProperty, Ends, FunctionApply,
+  FunctionN, HandsOn, HintString, KHandle, KNull, KNum, KStr, KSym, KUndef,
+  NativeFn, Realm, SBox, SObject, SShapedObject, UnitSite, Yields, classify,
+  mk_bool, mk_int, mk_object, mk_string, mk_tdz, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -159,12 +162,23 @@ fn array_iter_next_general(
   rec: JsVal,
   rest: List(JsVal),
 ) -> Result(State, StepExit) {
-  use #(#(done, value, rec), state) <- result.map(guarded2(
-    state,
-    rt_lang.for_of_next,
-    rec,
-  ))
-  State(..state, stack: [mk_bool(done), value, rec, ..rest], pc: state.pc + 1)
+  case guarded2(state, rt_lang.for_of_next, rec) {
+    Ok(#(#(done, value, rec), state)) ->
+      Ok(
+        State(
+          ..state,
+          stack: [mk_bool(done), value, rec, ..rest],
+          pc: state.pc + 1,
+        ),
+      )
+    Error(exit) -> Error(finished(exit, rest))
+  }
+}
+
+/// §7.4.6: an iterator whose next threw isn't closed
+fn finished(exit: StepExit, rest: List(JsVal)) -> StepExit {
+  use state <- state.map_exit(exit)
+  State(..state, stack: [mk_undefined(), ..rest])
 }
 
 fn materialize_record(
@@ -184,38 +198,86 @@ pub fn closable_record(
 // called by name from threaded code, for a step that did not go on
 pub fn after_exit(exit: StepExit) -> Result(#(Outcome, State), VmError) {
   case exit {
-    Returned(value, post) -> Ok(#(Completed(NormalCompletion(value)), post))
+    Returned(value, post) ->
+      case return_to_handler(post, value) {
+        Ok(handling) -> execute(handling)
+        Error(Returned(value, post)) -> thread.returned(post, value)
+        Error(exit) -> after_exit(exit)
+      }
     VmFailed(err, _) -> Error(err)
     Yielded(kind, yielded_value, post) -> {
       // must spread from post: the step may have run user code
-      let parked = case kind {
+      let below =
+        State(..post, stack: case post.stack {
+          [_arg_or_result, ..rest] -> rest
+          [] -> []
+        })
+      case kind {
         // keep pc so the resume re-executes yieldstar
-        DelegateYield ->
-          State(..post, stack: case post.stack {
-            [_arg, ..rest] -> rest
-            [] -> []
-          })
+        DelegateYield -> thread.yielded(below, yielded_value)
+        DelegateHandOn -> thread.handed_on(below, yielded_value)
         AsyncDelegateResume(next_pc:) ->
-          State(..post, pc: next_pc, stack: case post.stack {
-            [_result_obj, ..rest] -> rest
-            [] -> []
-          })
+          thread.yielded(State(..below, pc: next_pc), yielded_value)
       }
-      Ok(#(Suspended(state.Yield, yielded_value), parked))
     }
     Threw(thrown, post) ->
       case unwind_to_catch(post, thrown) {
-        Some(caught) -> execute(caught)
-        None -> Ok(#(Completed(ThrowCompletion(thrown)), post))
+        Ok(caught) -> execute(caught)
+        Error(outermost) -> Ok(#(Completed(ThrowCompletion(thrown)), outermost))
       }
   }
 }
 
-// walks up caller frames when this frame has no handler
-pub fn unwind_to_catch(state: State, thrown: JsVal) -> Option(State) {
+// §27.5.3.4 what a return from outside goes on with: the finally around where the
+// body waits, which comes back here with the value when it is done, or once the
+// iterators of the loops around it are closed, the return itself
+pub fn return_to_handler(
+  state: State,
+  value: JsVal,
+) -> Result(State, StepExit) {
+  case state.frame.try_stack {
+    [] -> Error(Returned(value, state))
+    [TryFrame(kind:, stack_depth:, ..), ..rest] -> {
+      let below = State(..state, frame: Frame(..state.frame, try_stack: rest))
+      let stack = state.truncate_stack(state.stack, stack_depth)
+      case kind, stack {
+        opcode.Finally(fin_label:), _ ->
+          Ok(
+            State(
+              ..below,
+              stack: [mk_int(bytecode.return_retpc), value, ..stack],
+              pc: fin_label,
+            ),
+          )
+        opcode.IterCloseGuard, [iterator, ..stack] -> {
+          use #(iterator, below) <- result.try(closable_record(
+            State(..below, stack:),
+            iterator,
+          ))
+          use below <- result.try(case iterator == mk_undefined() {
+            True -> Ok(below)
+            False ->
+              guard.guarded_unit(below, rt_lang.iter_close(
+                _,
+                iterator,
+                abrupt: False,
+              ))
+          })
+          return_to_handler(below, value)
+        }
+        opcode.IterCloseGuard, [] -> return_to_handler(below, value)
+        opcode.CatchOnly, _ -> return_to_handler(below, value)
+      }
+    }
+  }
+}
+
+// walks up caller frames when this frame has no handler. The error is the outermost
+// frame, when that has none either
+pub fn unwind_to_catch(state: State, thrown: JsVal) -> Result(State, State) {
   case state.frame.try_stack {
     [TryFrame(catch_target:, stack_depth:, kind: _), ..rest_try] ->
-      Some(
+      Ok(
         State(
           ..state,
           stack: [thrown, ..state.truncate_stack(state.stack, stack_depth)],
@@ -223,7 +285,7 @@ pub fn unwind_to_catch(state: State, thrown: JsVal) -> Option(State) {
           pc: catch_target,
         ),
       )
-    [] -> option.then(call.unwind_frame(state), unwind_to_catch(_, thrown))
+    [] -> result.try(call.unwind_frame(state), unwind_to_catch(_, thrown))
   }
 }
 
@@ -232,18 +294,43 @@ fn underflow(state: State, op: String) -> Result(a, StepExit) {
 }
 
 // called by name from threaded code, for whatever it does not run itself
-pub fn step(state: State, op: Op) -> Result(State, StepExit) {
-  case op {
-    CompileSelf -> lazy.first_call(state)
-    KeepUnitText(bytes, is_module) ->
+// §13.5.1.2 steps 5.d on
+fn delete_key(
+  state: State,
+  from: Handle,
+  k: PropertyKey,
+) -> Result(State, StepExit) {
+  use #(deleted, state) <- result.try(guarded3(
+    state,
+    rt_obj.delete_prop,
+    from,
+    k,
+  ))
+  case deleted, state.frame.func.is_strict {
+    False, True ->
+      state.throw_type_error(
+        state,
+        "Cannot delete property '" <> key.to_text(k) <> "'",
+      )
+    _, _ ->
       Ok(
         State(
           ..state,
-          agent: lazy.keep_unit_text(
-            state.agent,
-            state.frame.unit_id,
-            types.UnitText(bytes:, is_module:),
-          ),
+          stack: [mk_bool(deleted), ..state.stack],
+          pc: state.pc + 1,
+        ),
+      )
+  }
+}
+
+pub fn step(state: State, op: Op) -> Result(State, StepExit) {
+  case op {
+    CompileSelf -> lazy.first_call(state)
+    KeepSyntax(packed) ->
+      Ok(
+        State(
+          ..state,
+          agent: lazy.keep_syntax(state.agent, state.frame.unit.id, packed),
           pc: state.pc + 1,
         ),
       )
@@ -259,17 +346,25 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | MakeLazyClosure(..)
     | InitialYield
     | Yield
+    | AsyncYield
     | Await
+    | AsyncLoopNext
+    | AsyncLoopTake(..)
     | CreateArguments(..)
     | Pop
     | Dup
     | Swap
     | Rot3
-    | Unrot4
+    | LiftIterator(_)
+    | LowerIterator(_)
     | GetLocal(..)
     | PutLocal(..)
     | BoxLocal(..)
     | GetEnv(..)
+    | GroupLocals(..)
+    | GetGrouped(..)
+    | PutGrouped(..)
+    | BoxGrouped(..)
     | BinOpConst(..)
     | BinOpLocal(..)
     | BinOpLocalLocal(..)
@@ -285,12 +380,22 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | CmpLocalConstJump(..)
     | CmpJump(..)
     | CmpConstJump(..)
+    | SwitchOn(..)
     | Safepoint
     | JumpIfFalse(..)
     | JumpIfTrue(..)
     | JumpIfLocal(..)
     | IterateView(..)
     | UnpackArray(..)
+    | Spread(..)
+    | SpreadPush
+    | SpreadEnd
+    | SpreadArguments
+    | ArrayFromItems(..)
+    | ArrayFromWithHoles(..)
+    | CallSpread(..)
+    | CallMethodSpread(..)
+    | CallConstructorSpread(..)
     | JumpIfNullish(..)
     | JumpIfNotNullish(..)
     | JumpIfFalseOrPop(..)
@@ -300,13 +405,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | Gosub(..)
     | PopTry
     | ArrayFrom(..)
-    | ListFrom(..)
-    | ListAdd(..)
-    | ListOfArguments
-    | ArrayFromList(..)
-    | CallApply
-    | CallMethodApply
-    | CallConstructorApply
+    | ArrayOfConstants(..)
     | GetElemLocals(..)
     | Call(..)
     | CallMethod(..)
@@ -318,6 +417,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | GetLocalFieldCall(..)
     | PutLocalLocalField(..)
     | PutLocalConstField(..)
+    | DefineLocalConstField(..)
     | Return ->
       Error(VmFailed(InternalError("step", "threaded-only op"), state))
 
@@ -342,22 +442,29 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     BoxLocals(slots, uninit) -> {
-      let #(items, agent) =
-        box_slots(
-          tuple_array.to_list(state.locals),
-          1,
-          slots,
-          uninit,
-          state.agent,
-          [],
-        )
-      let locals = tuple_array.from_list(items)
+      let #(slots, grouped) =
+        list.split_while(slots, fn(slot) {
+          slot <= tuple_array.size(state.locals)
+        })
+      let #(locals, agent) = box_all(state.locals, slots, uninit, state.agent)
+      let #(locals, agent) = box_grouped(locals, grouped, uninit, agent)
       Ok(State(..state, agent:, locals:, pc: state.pc + 1))
     }
 
-    GetBoxed(index) ->
+    GetBoxed(index) | GetBoxedOnce(index) ->
       get_boxed(state, tuple_array.element(index, state.locals))
-    GetEnvBoxed(index) ->
+    GetGroupedBoxed(group, nth) ->
+      get_boxed(
+        state,
+        tuple_array.element(nth, kernel.nested_captures(group, state.locals)),
+      )
+    PutGroupedBoxed(group, nth) ->
+      put_boxed(
+        state,
+        tuple_array.element(nth, kernel.nested_captures(group, state.locals)),
+      )
+
+    GetEnvBoxed(index) | GetEnvBoxedOnce(index) ->
       get_boxed(
         state,
         tuple_array.element(index, kernel.nested_captures(1, state.locals)),
@@ -493,58 +600,20 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       State(..state, pc: state.pc + 1)
     }
 
-    GetEvalVar(name) ->
-      case lookup_eval_env(state, name) {
-        Some(v) ->
-          Ok(State(..state, stack: [v, ..state.stack], pc: state.pc + 1))
-        None -> step(state, GetGlobal(key.named(name)))
-      }
+    DeclareEvalVar(name, slot) -> {
+      use #(object, state) <- eval_vars(state, slot)
+      let agent = rt_env.eval_var_declare(state.agent, object, name)
+      Ok(State(..state, agent:, pc: state.pc + 1))
+    }
 
-    TypeofEvalVar(name) ->
-      case lookup_eval_env(state, name) {
-        Some(v) -> {
-          let t = rt_val.type_of(state.agent, v)
-          Ok(
-            State(
-              ..state,
-              stack: [mk_string(t), ..state.stack],
-              pc: state.pc + 1,
-            ),
-          )
+    PutEvalVar(name, slot) ->
+      case state.stack {
+        [value, ..stack] -> {
+          use #(object, state) <- eval_vars(state, slot)
+          let agent = rt_env.eval_var_set(state.agent, object, name, value)
+          Ok(State(..state, agent:, stack:, pc: state.pc + 1))
         }
-        None -> step(state, TypeofGlobal(key.named(name)))
-      }
-
-    PutEvalVar(name) ->
-      case state.frame.eval_env, state.stack {
-        Some(env), [v, ..rest] ->
-          case rt_env.eval_env_has(state.agent, env, name) {
-            False -> step(state, PutGlobal(key.named(name)))
-            True ->
-              Ok(
-                State(
-                  ..state,
-                  agent: rt_env.eval_env_set(state.agent, env, name, v),
-                  stack: rest,
-                  pc: state.pc + 1,
-                ),
-              )
-          }
-        _, _ -> step(state, PutGlobal(key.named(name)))
-      }
-
-    // §19.2.1.3 no eval scope: global var, deletable
-    DeclareEvalVar(name) ->
-      case state.frame.eval_env {
-        None -> step(state, DeclareGlobalVar(name, deletable: True))
-        Some(env) ->
-          Ok(
-            State(
-              ..state,
-              agent: rt_env.eval_env_declare(state.agent, env, name),
-              pc: state.pc + 1,
-            ),
-          )
+        [] -> underflow(state, "PutEvalVar")
       }
 
     ToStringVal ->
@@ -574,7 +643,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       let #(tpl, agent) =
         rt_lang.get_template_object(
           state.agent,
-          UnitSite(unit_id: state.frame.unit_id, site:),
+          UnitSite(unit_id: state.frame.unit.id, site:),
           cooked,
           raw,
         )
@@ -622,6 +691,23 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           State(..state, stack: [mk_object(h), ..rest], pc: state.pc + 1)
         }
         [] -> underflow(state, "ToObject")
+      }
+
+    RequireObjectCoercible ->
+      case state.stack {
+        [val, ..] ->
+          case classify(val) {
+            KNull | KUndef -> {
+              use #(_object, state) <- result.map(guarded2(
+                state,
+                rt_val.to_object,
+                val,
+              ))
+              State(..state, pc: state.pc + 1)
+            }
+            _ -> Ok(State(..state, pc: state.pc + 1))
+          }
+        [] -> underflow(state, "RequireObjectCoercible")
       }
 
     WithGetVar(name, target) ->
@@ -792,7 +878,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
             using.using_disposer,
             val,
             is_async,
-            state.frame.unit_id,
+            state.frame.unit,
           ))
           State(..state, stack: [disposer, ..state.stack])
         }
@@ -1134,7 +1220,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
               use state <- result.map(create_data_property_or_throw(
                 state,
                 h,
-                StringKey(k),
+                k,
                 value,
               ))
               State(..state, stack: [obj, ..rest], pc: state.pc + 1)
@@ -1153,7 +1239,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 state,
                 rt_class.define_method,
                 target,
-                StringKey(k),
+                k,
                 fn_h,
                 types.InstallMethod,
                 False,
@@ -1200,7 +1286,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 state,
                 rt_class.define_method,
                 target,
-                StringKey(k),
+                k,
                 fn_h,
                 accessor_install_kind(kind),
                 enumerable,
@@ -1355,74 +1441,24 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
 
     DeleteField(k) ->
       case state.stack {
-        [obj, ..rest] ->
-          case handle_of(obj) {
-            Some(h) -> {
-              use #(deleted, state) <- result.try(guarded3(
-                state,
-                rt_obj.delete_prop,
-                h,
-                StringKey(k),
-              ))
-              // §13.5.1.2 step 5.b.i
-              case deleted, state.frame.func.is_strict {
-                False, True ->
-                  state.throw_type_error(
-                    state,
-                    "Cannot delete property '" <> key.display_text(k) <> "'",
-                  )
-                _, _ ->
-                  Ok(
-                    State(
-                      ..state,
-                      stack: [mk_bool(deleted), ..rest],
-                      pc: state.pc + 1,
-                    ),
-                  )
-              }
-            }
-            None ->
-              Ok(
-                State(..state, stack: [mk_bool(True), ..rest], pc: state.pc + 1),
-              )
-          }
+        [obj, ..rest] -> {
+          use #(h, state) <- result.try(guarded2(state, rt_val.to_object, obj))
+          delete_key(State(..state, stack: rest), h, k)
+        }
         _ -> underflow(state, "DeleteField")
       }
 
     DeleteElem ->
       case state.stack {
-        [k, obj, ..rest] ->
-          case handle_of(obj) {
-            Some(h) -> {
-              use #(pk, state) <- result.try(guarded2(
-                state,
-                rt_val.to_property_key,
-                k,
-              ))
-              use #(deleted, state) <- result.try(guarded3(
-                state,
-                rt_obj.delete_prop,
-                h,
-                pk,
-              ))
-              case deleted, state.frame.func.is_strict {
-                False, True ->
-                  state.throw_type_error(state, "Cannot delete property")
-                _, _ ->
-                  Ok(
-                    State(
-                      ..state,
-                      stack: [mk_bool(deleted), ..rest],
-                      pc: state.pc + 1,
-                    ),
-                  )
-              }
-            }
-            None ->
-              Ok(
-                State(..state, stack: [mk_bool(True), ..rest], pc: state.pc + 1),
-              )
-          }
+        [k, obj, ..rest] -> {
+          use #(h, state) <- result.try(guarded2(state, rt_val.to_object, obj))
+          use #(k, state) <- result.try(guarded2(
+            state,
+            rt_val.to_property_key,
+            k,
+          ))
+          delete_key(State(..state, stack: rest), h, k)
+        }
         _ -> underflow(state, "DeleteElem")
       }
 
@@ -1468,17 +1504,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
             state,
             "Class extends value is not a constructor or null",
           )
-      }
-
-    // emitter guarantees holes non-empty, ascending, within count
-    ArrayFromWithHoles(count, holes) ->
-      case pop_n(state.stack, count - list.length(holes)) {
-        Some(#(values, rest)) -> {
-          let items = fill_holes(values, holes, 0, count, [])
-          let #(arr, agent) = rt_obj.new_array(state.agent, items)
-          Ok(State(..state, agent:, stack: [arr, ..rest], pc: state.pc + 1))
-        }
-        None -> underflow(state, "ArrayFromWithHoles")
       }
 
     GetElem ->
@@ -1543,22 +1568,8 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "PutElemPop")
       }
 
-    ListSpread ->
-      case state.stack {
-        [iterable, list, ..rest] -> {
-          use #(list, state) <- result.map(guarded3(
-            state,
-            rt_lang.spread_into_list,
-            unsafe.coerce(list),
-            iterable,
-          ))
-          State(..state, stack: [unsafe.coerce(list), ..rest], pc: state.pc + 1)
-        }
-        _ -> underflow(state, "ListSpread")
-      }
-
     // direct eval only if the callee is the intrinsic %eval%
-    CallEval(arity, param_scope_names, with_names, private_names) ->
+    CallEval(arity, place) ->
       case pop_n(state.stack, arity) {
         Some(#(args, [callee, ..rest_stack])) ->
           case global_fns.is_intrinsic_eval(state.agent, callee) {
@@ -1568,9 +1579,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                 eval.direct(
                   State(..state, stack: rest_stack),
                   args,
-                  param_scope_names,
-                  with_names,
-                  private_names,
+                  place,
                   run_eval_body,
                 )
               case res {
@@ -1688,7 +1697,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           ))
           State(
             ..state,
-            stack: [kernel.for_in_list(keys), ..rest],
+            stack: [kernel.for_in_list(state.agent, obj, keys), ..rest],
             pc: state.pc + 1,
           )
         }
@@ -1696,6 +1705,20 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
       }
 
     // §7.4.1 getiterator sync
+    // for map, filter, take and drop of an iterator, which leaves the loop nothing to do
+    SpreadStart ->
+      case state.stack {
+        [record, ..rest] -> {
+          use #(values, state) <- result.map(guarded2(
+            state,
+            rt_lang.helper_values,
+            record,
+          ))
+          State(..state, stack: [record, values, ..rest], pc: state.pc + 1)
+        }
+        _ -> underflow(state, "SpreadStart")
+      }
+
     GetIterator ->
       case state.stack {
         [iterable, ..rest] -> {
@@ -1721,6 +1744,33 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           State(..state, stack: [iterator, ..rest], pc: state.pc + 1)
         }
         _ -> underflow(state, "GetAsyncIterator")
+      }
+
+    StartAsyncLoop ->
+      case state.stack {
+        [iterable, ..rest] -> {
+          use #(iterator, state) <- result.map(guarded2(
+            state,
+            async_loop.start,
+            iterable,
+          ))
+          let iterator = unsafe.coerce(iterator)
+          State(..state, stack: [iterator, ..rest], pc: state.pc + 1)
+        }
+        _ -> underflow(state, "StartAsyncLoop")
+      }
+
+    AsyncLoopObject ->
+      case state.stack {
+        [iterator, ..rest] -> {
+          use #(object, state) <- result.map(guarded2(
+            state,
+            async_loop.object,
+            unsafe.coerce(iterator),
+          ))
+          State(..state, stack: [object, ..rest], pc: state.pc + 1)
+        }
+        _ -> underflow(state, "AsyncLoopObject")
       }
 
     // §7.4.4 step 4
@@ -1768,8 +1818,8 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
               use <- bool.lazy_guard(rt_lang.is_array_iter(rec), fn() {
                 array_iter_next_general(state, rec, rest)
               })
-              case kernel.iter_step(state.agent, rec) {
-                kernel.Advanced(done, val, agent) -> {
+              case iteration.iter_step(state.agent, rec) {
+                iteration.Advanced(done, val, agent) -> {
                   let record = case done {
                     True -> mk_undefined()
                     False -> rec
@@ -1783,7 +1833,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
                     ),
                   )
                 }
-                kernel.PairAdvanced(key, value, agent) -> {
+                iteration.PairAdvanced(key, value, agent) -> {
                   let #(pair, agent) = rt_obj.new_array(agent, [key, value])
                   Ok(
                     State(
@@ -1847,30 +1897,6 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
         _ -> underflow(state, "IteratorCloseThrow")
       }
 
-    // §13.15.5.3 rest element, drains without close
-    IteratorRest ->
-      case state.stack {
-        [rec, ..rest] -> {
-          let state = State(..state, stack: rest, pc: state.pc + 1)
-          case is_undef(rec) {
-            True -> {
-              let #(arr, agent) = rt_obj.new_array(state.agent, [])
-              Ok(State(..state, agent:, stack: [arr, ..rest]))
-            }
-            False -> {
-              use #(rec, state) <- result.try(materialize_record(state, rec))
-              use #(arr, state) <- result.map(guarded2(
-                state,
-                rt_lang.iter_rest,
-                rec,
-              ))
-              State(..state, stack: [arr, ..rest])
-            }
-          }
-        }
-        [] -> underflow(state, "IteratorRest")
-      }
-
     // §7.4.12 step 6
     IteratorCheckObject ->
       case state.stack {
@@ -1892,15 +1918,17 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
           use #(types.IteratorRecord(iterator, next_fn), state) <- result.try(
             delegate_target(state, record),
           )
-          use #(#(done, val), state) <- result.try(delegate_step(
+          use #(step, state) <- result.try(delegate_step(
             state,
             iterator,
             next_fn,
             arg,
           ))
-          case done {
-            True -> Ok(State(..state, stack: [val, ..rest], pc: state.pc + 1))
-            False -> Error(Yielded(DelegateYield, val, state))
+          case step {
+            Ends(val) ->
+              Ok(State(..state, stack: [val, ..rest], pc: state.pc + 1))
+            Yields(val) -> Error(Yielded(DelegateYield, val, state))
+            HandsOn(result) -> Error(Yielded(DelegateHandOn, result, state))
           }
         }
         _ -> underflow(state, "YieldStar")
@@ -2003,7 +2031,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
 
 // what import() in the running code tells the host is asking
 fn referrer(state: State) -> Option(String) {
-  rt_store.unit_origin(state.agent, state.frame.unit_id)
+  rt_store.unit_origin(state.agent, state.frame.unit.id)
   |> option.map(fn(origin) { origin.referrer })
 }
 
@@ -2019,6 +2047,49 @@ fn tdz_reference_error(state: State) -> Result(State, StepExit) {
     state,
     "Cannot access variable before initialization (TDZ)",
   )
+}
+
+fn box_all(
+  locals: TupleArray(JsVal),
+  slots: List(Int),
+  uninit: Bool,
+  agent: Agent,
+) -> #(TupleArray(JsVal), Agent) {
+  use <- bool.guard(slots == [], #(locals, agent))
+  let #(items, agent) =
+    box_slots(tuple_array.to_list(locals), 1, slots, uninit, agent, [])
+  #(tuple_array.from_list(items), agent)
+}
+
+// a slot past the end of the frame is in one of its groups, of which the last
+// holds the first ones
+fn box_grouped(
+  locals: TupleArray(JsVal),
+  slots: List(Int),
+  uninit: Bool,
+  agent: Agent,
+) -> #(TupleArray(JsVal), Agent) {
+  let end = tuple_array.size(locals)
+  let group_of = fn(slot) { end - { slot - end - 1 } / bytecode.group_size }
+  case slots {
+    [] -> #(locals, agent)
+    [slot, ..] -> {
+      let position = group_of(slot)
+      let #(own, later) =
+        list.split_while(slots, fn(slot) { group_of(slot) == position })
+      let #(group, agent) =
+        kernel.nested_captures(position, locals)
+        |> box_all(
+          list.map(own, fn(slot) {
+            { slot - end - 1 } % bytecode.group_size + 1
+          }),
+          uninit,
+          agent,
+        )
+      kernel.set_nested(position, locals, group)
+      |> box_grouped(later, uninit, agent)
+    }
+  }
 }
 
 fn box_slots(
@@ -2053,8 +2124,25 @@ fn read_box(state: State, local: JsVal) -> Option(JsVal) {
   }
 }
 
-fn lookup_eval_env(state: State, name: String) -> Option(JsVal) {
-  option.then(state.frame.eval_env, rt_env.eval_env_lookup(state.agent, _, name))
+// what the sloppy direct evals of a function declare, which the box in the slot
+// has once there is something
+fn eval_vars(
+  state: State,
+  slot: Int,
+  then: fn(#(Handle, State)) -> Result(State, StepExit),
+) -> Result(State, StepExit) {
+  case handle_of(tuple_array.element(slot, state.locals)) {
+    Some(box) ->
+      case handle_of(rt_store.box_get(state.agent, box)) {
+        Some(object) -> then(#(object, state))
+        None -> {
+          let #(object, agent) = rt_env.new_eval_vars(state.agent)
+          let agent = rt_store.box_set(agent, box, mk_object(object))
+          then(#(object, State(..state, agent:)))
+        }
+      }
+    None -> panic as "a direct eval's caller has no box for its vars"
+  }
 }
 
 // §6.2.5.6 putvalue, static key
@@ -2066,46 +2154,42 @@ fn put_field_step(
   stack: List(JsVal),
 ) -> Result(State, StepExit) {
   case classify(receiver) {
-    KHandle(_) -> {
-      use #(ok, state) <- result.try(guarded4(
-        state,
-        rt_obj.set_prop,
-        receiver,
-        StringKey(k),
-        value,
-      ))
-      case ok, state.frame.func.is_strict {
-        False, True ->
-          state.throw_type_error(
-            state,
-            "Cannot assign to read only property '"
-              <> key.display_text(k)
-              <> "' of object",
-          )
-        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
-    }
     KUndef | KNull ->
       state.throw_type_error(
         state,
         "Cannot set properties of "
           <> rt_val.nullish_label(receiver)
           <> " (setting '"
-          <> key.display_text(k)
+          <> key.to_text(k)
           <> "')",
       )
-    _ ->
-      case state.frame.func.is_strict {
-        True ->
-          state.throw_type_error(
-            state,
-            "Cannot create property '"
-              <> key.display_text(k)
-              <> "' on primitive value",
-          )
-        False -> Ok(State(..state, stack:, pc: state.pc + 1))
+    _ -> {
+      use #(ok, state) <- result.try(guarded4(
+        state,
+        rt_obj.set_prop,
+        receiver,
+        k,
+        value,
+      ))
+      case ok, state.frame.func.is_strict {
+        False, True -> refused_write(state, receiver, k)
+        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
       }
+    }
   }
+}
+
+fn refused_write(
+  state: State,
+  receiver: JsVal,
+  k: key.PropertyKey,
+) -> Result(State, StepExit) {
+  let name = key.to_text(k)
+  state.throw_type_error(state, case classify(receiver) {
+    KHandle(_) ->
+      "Cannot assign to read only property '" <> name <> "' of object"
+    _ -> "Cannot create property '" <> name <> "' on primitive value"
+  })
 }
 
 fn get_field(
@@ -2120,10 +2204,10 @@ fn get_field(
         "Cannot read properties of "
           <> rt_val.nullish_label(receiver)
           <> " (reading '"
-          <> key.display_text(k)
+          <> key.to_text(k)
           <> "')",
       )
-    _ -> guarded3(state, rt_obj.get_prop, receiver, StringKey(k))
+    _ -> guarded3(state, rt_obj.get_prop, receiver, k)
   }
 }
 
@@ -2134,7 +2218,7 @@ fn global_object_get(
 ) -> Result(#(JsVal, State), StepExit) {
   let agent = state.agent
   let global = agent.realm.global_object
-  let k = StringKey(named(name))
+  let k = named(name)
   case rt_obj.ordinary_own_property(agent, global, k) {
     Some(DataProperty(value:, ..)) -> Ok(#(value, state))
     Some(AccessorProperty(..)) ->
@@ -2172,7 +2256,7 @@ fn global_object_put(
   value: JsVal,
 ) -> Result(State, StepExit) {
   let global = mk_object(state.agent.realm.global_object)
-  let k = StringKey(named(name))
+  let k = named(name)
   case state.frame.func.is_strict {
     True -> {
       use #(has, state) <- result.try(guarded3(
@@ -2322,43 +2406,24 @@ fn put_elem_step(
   stack: List(JsVal),
 ) -> Result(State, StepExit) {
   case classify(receiver) {
-    KHandle(_) -> {
-      use #(pk, state) <- result.try(guarded2(state, rt_val.to_property_key, k))
-      let state =
-        State(
-          ..state,
-          agent: rt_obj.devolve_dictionary(state.agent, receiver, pk),
-        )
-      use #(ok, state) <- result.try(guarded4(
-        state,
-        rt_obj.set_prop,
-        receiver,
-        pk,
-        val,
-      ))
-      case ok, state.frame.func.is_strict {
-        False, True ->
-          state.throw_type_error(
-            state,
-            "Cannot assign to read only property of object",
-          )
-        _, _ -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
-    }
     KUndef | KNull ->
       state.throw_type_error(
         state,
         "Cannot set properties of undefined or null",
       )
-    _ ->
-      case state.frame.func.is_strict {
-        True ->
-          state.throw_type_error(
-            state,
-            "Cannot create property on primitive value",
-          )
-        False -> Ok(State(..state, stack:, pc: state.pc + 1))
-      }
+    _ -> {
+      use #(pk, state) <- result.try(guarded2(state, rt_val.to_property_key, k))
+      put_field_step(
+        State(
+          ..state,
+          agent: rt_obj.devolve_dictionary(state.agent, receiver, pk),
+        ),
+        pk,
+        val,
+        receiver,
+        stack,
+      )
+    }
   }
 }
 
@@ -2475,7 +2540,7 @@ fn binop_value(
 fn create_data_property_or_throw(
   state: State,
   h: Handle,
-  k: ObjectKey,
+  k: PropertyKey,
   val: JsVal,
 ) -> Result(State, StepExit) {
   use #(ok, state) <- result.try(guarded7(
@@ -2491,25 +2556,15 @@ fn create_data_property_or_throw(
   case ok {
     True -> Ok(state)
     False ->
-      state.throw_type_error(
-        state,
-        "Cannot define property " <> object_key_display(k),
-      )
-  }
-}
-
-fn object_key_display(k: ObjectKey) -> String {
-  case k {
-    StringKey(pk) -> key.display_text(pk)
-    SymbolKey(sym) -> types.symbol_descriptive_string(sym)
+      state.throw_type_error(state, "Cannot define property " <> key.to_text(k))
   }
 }
 
 fn to_property_keys(
   state: State,
   raw: List(JsVal),
-  acc: List(ObjectKey),
-) -> Result(#(List(ObjectKey), State), StepExit) {
+  acc: List(PropertyKey),
+) -> Result(#(List(PropertyKey), State), StepExit) {
   case raw {
     [] -> Ok(#(list.reverse(acc), state))
     [k, ..rest] -> {
@@ -2538,7 +2593,7 @@ fn class_proto_parent(
             state,
             rt_obj.get_prop,
             parent,
-            StringKey(names.prototype),
+            names.prototype,
           ))
           case classify(pp) {
             KHandle(p) -> Ok(#(Some(p), state))
@@ -2561,7 +2616,7 @@ fn class_proto_parent(
 }
 
 fn own_prototype_handle(agent: Agent, h: Handle) -> Option(Handle) {
-  case rt_obj.ordinary_own_property(agent, h, StringKey(names.prototype)) {
+  case rt_obj.ordinary_own_property(agent, h, names.prototype) {
     Some(DataProperty(value:, ..)) -> handle_of(value)
     _ -> None
   }
@@ -2585,39 +2640,12 @@ fn set_cell_prototype(agent: Agent, h: Handle, proto: Option(Handle)) -> Agent {
   })
 }
 
-fn fill_holes(
-  values: List(JsVal),
-  holes: List(Int),
-  index: Int,
-  count: Int,
-  acc: List(JsVal),
-) -> List(JsVal) {
-  case index >= count {
-    True -> list.reverse(acc)
-    False ->
-      case holes {
-        [hole, ..rest_holes] if hole == index ->
-          fill_holes(values, rest_holes, index + 1, count, [
-            types.mk_hole(),
-            ..acc
-          ])
-        _ ->
-          case values {
-            [v, ..rest_values] ->
-              fill_holes(rest_values, holes, index + 1, count, [v, ..acc])
-            [] ->
-              fill_holes([], holes, index + 1, count, [types.mk_hole(), ..acc])
-          }
-      }
-  }
-}
-
 // called by name from threaded code
 pub fn iterator_next_general(
   state: State,
   rec: JsVal,
   rest: List(JsVal),
-  plan: kernel.IterPlan,
+  plan: iteration.IterPlan,
 ) -> Result(State, StepExit) {
   case next_by_plan(state, rec, plan) {
     Ok(#(#(done, val), state)) -> {
@@ -2633,218 +2661,73 @@ pub fn iterator_next_general(
         ),
       )
     }
-    Error(exit) ->
-      Error(
-        state.map_exit(exit, fn(state) {
-          State(..state, stack: [mk_undefined(), ..rest])
-        }),
-      )
+    Error(exit) -> Error(finished(exit, rest))
   }
+}
+
+// these are called by name from threaded code, for what reading what a method of an
+// iterator returned can run
+pub fn iterator_general(
+  state: State,
+  iterator: JsVal,
+) -> Result(#(JsVal, State), StepExit) {
+  guarded2(state, rt_lang.iterator_made, iterator)
+}
+
+/// what to await for the next step of a `for await`, and the iterator then
+pub fn async_loop_next_general(
+  state: State,
+  iterator: async_loop.LoopIterator,
+) -> Result(#(#(JsVal, async_loop.LoopIterator), State), StepExit) {
+  guarded2(state, async_loop.step, iterator)
+}
+
+pub fn async_loop_take_general(
+  state: State,
+  got: JsVal,
+) -> Result(#(#(Bool, JsVal), State), StepExit) {
+  guarded2(state, async_loop.take, got)
+}
+
+pub fn step_result_general(
+  state: State,
+  result: JsVal,
+) -> Result(#(#(Bool, JsVal), State), StepExit) {
+  guarded2(state, iter_protocol.read_step, result)
+}
+
+pub fn delegate_result_general(
+  state: State,
+  result: JsVal,
+) -> Result(#(Option(JsVal), State), StepExit) {
+  guarded2(state, iter_protocol.read_delegated, result)
 }
 
 fn next_by_plan(
   state: State,
   rec: JsVal,
-  plan: kernel.IterPlan,
+  plan: iteration.IterPlan,
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
   case plan {
-    kernel.ResumeGenerator(gen_h) -> gen_step(state, gen_h, mk_undefined())
-    kernel.Advanced(..) | kernel.PairAdvanced(..) | kernel.IterMiss ->
+    // what it returned is for yield* and whoever calls next
+    iteration.ResumeGenerator(generator) ->
+      next_by_step(state, iter_protocol.generator_step_value, generator)
+    iteration.StepHelper(helper_h) ->
+      next_by_step(state, iter_protocol.helper_step, helper_h)
+    iteration.Advanced(..) | iteration.PairAdvanced(..) | iteration.IterMiss ->
       guarded2(state, rt_lang.iter_next, rec)
   }
 }
 
-// §27.5.3.3; same-realm parked body resumes on this stack
-fn gen_step(
+fn next_by_step(
   state: State,
-  gen_h: Handle,
-  sent: JsVal,
+  step: fn(Agent, Handle) -> #(Option(JsVal), Agent),
+  iter_h: Handle,
 ) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  let agent = state.agent
-  case rt_store.cell_get(agent, gen_h) {
-    types.SGenerator(
-      state: types.GenSuspendedYield,
-      resume: types.ResumeFrame(frame:) as resume,
-    )
-      | types.SGenerator(
-        state: types.GenSuspendedStart,
-        resume: types.ResumeFrame(frame:) as resume,
-      )
-      if frame.realm == agent.realm.id
-      && agent.call_depth < limits.max_call_depth
-    ->
-      case frame.parked {
-        ParkedOp ->
-          resume_inline(state, gen_h, resume, frame, [sent, ..frame.stack])
-        ParkedStart -> resume_inline(state, gen_h, resume, frame, frame.stack)
-        _ -> guarded3(state, rt_async.gen_step, gen_h, sent)
-      }
-    _ -> guarded3(state, rt_async.gen_step, gen_h, sent)
-  }
-}
-
-fn resume_inline(
-  state: State,
-  gen_h: Handle,
-  resume: types.Resume,
-  frame: SuspendedFrame,
-  stack: List(JsVal),
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  let agent = state.agent
-  let depth = agent.call_depth
-  let frames = agent.frames
-  let running =
-    Agent(
-      ..agent,
-      cells: arena.set(
-        gen_h.id,
-        types.SGenerator(state: types.GenExecuting, resume:),
-        agent.cells,
-      ),
-      call_depth: depth + 1,
-      frames: [
-        frames.frame_info_at(
-          frame.template,
-          frame.unit_id,
-          bytecode.line_at(frame.template, frame.pc),
-        ),
-        ..frames
-      ],
-    )
-  let body = park.unpark_with(running, frame, stack)
-  generator_stopped(
-    state,
-    gen_h,
-    resume,
-    depth,
-    frames,
-    guard.guard1(run_resumed, body),
-  )
-}
-
-// what a run of a generator's body came to, back in the state that resumed it;
-// also called by name from threaded code
-pub fn generator_stopped(
-  state: State,
-  gen_h: Handle,
-  resume: types.Resume,
-  depth: Int,
-  frames: List(types.FrameInfo),
-  outcome: guard.Guarded(Result(#(Outcome, State), VmError)),
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  let completed = types.SGenerator(state: types.GenCompleted, resume:)
-  let gc_at = state.agent.gc_at
-  case outcome {
-    Value(value: Ok(#(Suspended(state.Yield, v), post)), ..) -> {
-      let parked = types.ResumeFrame(park.park(post, ParkedOp))
-      let gen = types.SGenerator(state: types.GenSuspendedYield, resume: parked)
-      Ok(#(
-        #(False, v),
-        State(
-          ..state,
-          agent: settle_generator(post.agent, gen_h, depth, frames, gc_at, gen),
-        ),
-      ))
-    }
-    Value(value: Ok(#(Completed(NormalCompletion(v)), post)), ..) ->
-      Ok(#(
-        #(True, v),
-        State(
-          ..state,
-          agent: settle_generator(
-            post.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    Value(value: Ok(#(Completed(ThrowCompletion(e)), post)), ..) ->
-      Error(Threw(
-        e,
-        State(
-          ..state,
-          agent: settle_generator(
-            post.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    Value(value: Ok(#(Suspended(state.Await, _), post)), ..) ->
-      Error(VmFailed(
-        SuspensionLeak(site: "gen_step", kind: state.Await),
-        State(
-          ..state,
-          agent: settle_generator(
-            post.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    Value(value: Error(err), agent:) -> {
-      let #(e, state) =
-        state.new_error(
-          State(..state, agent:),
-          TypeError,
-          "internal error: " <> state.vm_error_message(err),
-        )
-      Error(Threw(
-        e,
-        State(
-          ..state,
-          agent: settle_generator(
-            state.agent,
-            gen_h,
-            depth,
-            frames,
-            gc_at,
-            completed,
-          ),
-        ),
-      ))
-    }
-    Thrown(agent:, thrown:) ->
-      Error(Threw(
-        thrown,
-        State(
-          ..state,
-          agent: settle_generator(agent, gen_h, depth, frames, gc_at, completed),
-        ),
-      ))
-  }
-}
-
-fn settle_generator(
-  agent: Agent,
-  gen_h: Handle,
-  depth: Int,
-  frames: List(types.FrameInfo),
-  gc_at: Int,
-  cell: types.Cell,
-) -> Agent {
-  Agent(
-    ..agent,
-    cells: arena.set(gen_h.id, cell, agent.cells),
-    call_depth: depth,
-    frames:,
-    gc_at:,
-  )
-}
-
-fn run_resumed(body: State) -> #(Result(#(Outcome, State), VmError), Agent) {
-  case execute(body) {
-    Ok(#(_, post)) as res -> #(res, post.agent)
-    Error(err) -> #(Error(err), body.agent)
+  use #(value, state) <- result.map(guarded2(state, step, iter_h))
+  case value {
+    None -> #(#(True, mk_undefined()), state)
+    Some(value) -> #(#(False, value), state)
   }
 }
 
@@ -2853,15 +2736,24 @@ fn delegate_step(
   iterator: JsVal,
   next_fn: JsVal,
   arg: JsVal,
-) -> Result(#(#(Bool, JsVal), State), StepExit) {
-  case native_generator(state.agent, iterator, next_fn) {
-    Some(gen_h) -> gen_step(state, gen_h, arg)
-    None -> {
-      use #(res, state) <- result.try(
-        guarded4(state, rt_call.call, next_fn, iterator, [arg]),
-      )
-      guarded2(state, iter_protocol.read_iter_result, res)
+) -> Result(#(GenStep, State), StepExit) {
+  use #(step, state) <- result.try(
+    case native_generator(state.agent, iterator, next_fn) {
+      Some(generator) -> guarded3(state, rt_async.gen_step, generator, arg)
+      None -> {
+        use #(res, state) <- result.map(
+          guarded4(state, rt_call.call, next_fn, iterator, [arg]),
+        )
+        #(HandsOn(res), state)
+      }
+    },
+  )
+  case step {
+    HandsOn(res) -> {
+      use #(ended, state) <- result.map(delegate_result_general(state, res))
+      #(option.map(ended, Ends) |> option.unwrap(step), state)
     }
+    Yields(_) | Ends(_) -> Ok(#(step, state))
   }
 }
 
@@ -2877,18 +2769,18 @@ fn native_generator(
       kind: types.NativeFn(token: types.GeneratorN(types.GeneratorNext), ..),
       ..,
     ),
-      SObject(kind: types.GeneratorObj(data: gen_h), ..)
-    -> Some(gen_h)
+      SObject(kind: types.GeneratorObj(..), ..)
+    -> Some(iter_h)
     _, _ -> None
   }
 }
 
 // §13.15.2 re-conversion must be side-effect free
-fn prop_key_value(pk: ObjectKey) -> JsVal {
+fn prop_key_value(pk: PropertyKey) -> JsVal {
   case pk {
-    SymbolKey(sym) -> types.mk_symbol(sym)
-    StringKey(Index(n)) -> mk_int(n)
-    StringKey(other) -> mk_string(key.to_text(other))
+    Symbol(symbol:, ..) -> types.mk_symbol(symbol)
+    Index(n) -> mk_int(n)
+    _ -> mk_string(key.to_text(pk))
   }
 }
 
@@ -2932,11 +2824,11 @@ fn get_super_value(
 
 fn async_iterator_object(agent: Agent, iterable: JsVal) -> #(JsVal, Agent) {
   let #(method, agent) =
-    rt_obj.get_prop(agent, iterable, SymbolKey(types.symbol_async_iterator))
+    rt_obj.get_prop(agent, iterable, names.symbol_async_iterator)
   case classify(method) {
     KUndef | KNull -> {
       let #(sync_method, agent) =
-        rt_obj.get_prop(agent, iterable, SymbolKey(types.symbol_iterator))
+        rt_obj.get_prop(agent, iterable, names.symbol_iterator)
       case rt_val.is_callable(agent, sync_method) {
         False -> {
           let ty = rt_val.type_of(agent, iterable)
@@ -2982,7 +2874,7 @@ fn delegate_target(
         state,
         rt_obj.get_prop,
         record,
-        StringKey(names.next),
+        names.next,
       ))
       #(types.IteratorRecord(iterator: record, next_method:), state)
     }
@@ -3015,8 +2907,8 @@ fn pop_n_loop(
 }
 
 fn run_eval_body(activation: State) -> #(Result(JsVal, JsVal), Agent) {
-  let state.Frame(func:, unit_id:, ..) = activation.frame
-  let agent = frames.push_frame_info(activation.agent, func, unit_id)
+  let state.Frame(func:, unit:, ..) = activation.frame
+  let agent = frames.push_frame_info(activation.agent, func, unit.id)
   let #(res, state) = execute_to_completion(State(..activation, agent:))
   #(res, frames.pop_frame_info(state.agent))
 }
@@ -3095,19 +2987,8 @@ fn call_as_frame(
   otherwise: fn() -> Result(State, StepExit),
 ) -> Result(State, StepExit) {
   case kernel.cell_of(state.agent, f) {
-    SObject(
-      kind: BytecodeFn(
-        template:,
-        env:,
-        home_object:,
-        flags:,
-        realm:,
-        unit_id:,
-        ..,
-      ),
-      ..,
-    )
-      if realm == state.agent.realm.id
+    SObject(kind: BytecodeFn(template:, env:, home_object:, unit:, ..), ..)
+      if unit.realm == state.agent.realm.id
       && !template.is_generator
       && !template.is_async
     -> {
@@ -3116,14 +2997,13 @@ fn call_as_frame(
         state,
         fn_h,
         template,
-        unit_id,
+        unit,
         env,
         home_object,
-        flags,
         args,
         rest,
         this,
-        None,
+        AnyValue,
         mk_undefined(),
         then,
       )

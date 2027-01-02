@@ -772,10 +772,12 @@ fn js_trunc(n: Float) -> Float {
   case rt_val.is_neg_zero(n) {
     True -> n
     False -> {
-      let truncated = int.to_float(rt_val.float_to_int(n))
-      case truncated == 0.0 && n <. 0.0 {
-        True -> -0.0
-        False -> truncated
+      let whole = rt_val.float_to_int(n)
+      case whole {
+        0 if n <. 0.0 -> -0.0
+        _ if whole > limits.max_safe_integer -> n
+        _ if whole < 0 - limits.max_safe_integer -> n
+        _ -> int.to_float(whole)
       }
     }
   }

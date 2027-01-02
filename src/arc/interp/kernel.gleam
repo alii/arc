@@ -18,7 +18,7 @@ pub type Sentinel {
 @external(erlang, "erlang", "=:=")
 pub fn is(v: a, s: Sentinel) -> Bool
 
-@external(erlang, "arc_interp_ffi", "cell_of")
+@external(erlang, "arc_interp_ffi", "opened_cell_of")
 pub fn cell_of(st: Agent, v: JsVal) -> Cell
 
 // builds what a closure captures out of `locals`. `nested` is its own
@@ -31,11 +31,19 @@ pub fn capture_env(
   from: Int,
 ) -> EnvTuple
 
-// the captures of a frame that keeps them nested; position is always 1
+// what a frame keeps in a tuple of its own: its captures, if it nests them, at
+// position 1, and groups of locals at the last ones
 @external(erlang, "erlang", "element")
 pub fn nested_captures(
   position: Int,
   locals: TupleArray(JsVal),
+) -> TupleArray(JsVal)
+
+@external(erlang, "erlang", "setelement")
+pub fn set_nested(
+  position: Int,
+  locals: TupleArray(JsVal),
+  nested: TupleArray(JsVal),
 ) -> TupleArray(JsVal)
 
 @external(erlang, "arc_interp_ffi", "list_from_array_like")
@@ -97,21 +105,9 @@ pub type Accessor {
 }
 
 // accessor found by a plain chain lookup of key, if any
-@external(erlang, "arc_interp_prop_ffi", "find_accessor")
+@external(erlang, "arc_rt_accessors_ffi", "find")
 pub fn find_accessor(st: Agent, obj: JsVal, key: PropertyKey) -> Accessor
 
 // for-in keeps its pending keys on the operand stack, never in the heap
-@external(erlang, "arc_interp_ffi", "for_in_list")
-pub fn for_in_list(keys: List(JsVal)) -> JsVal
-
-pub type IterPlan {
-  Advanced(done: Bool, value: JsVal, st: Agent)
-  // an entry that still needs its pair array
-  PairAdvanced(key: JsVal, value: JsVal, st: Agent)
-  ResumeGenerator(gen_h: Handle)
-  IterMiss
-}
-
-// steps in the kernel only when the step observes nothing
-@external(erlang, "arc_rt_lang_ffi", "iter_step")
-pub fn iter_step(st: Agent, rec: JsVal) -> IterPlan
+@external(erlang, "arc_rt_copying_ffi", "listed")
+pub fn for_in_list(st: Agent, obj: JsVal, keys: List(JsVal)) -> JsVal

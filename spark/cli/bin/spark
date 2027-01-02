@@ -10,7 +10,31 @@ done
 # the vm keeps freed memory for later, and by default up to ten pieces of any
 # size, which can come to more than a program uses. It also sets aside 16 bytes
 # for each process and each port there may ever be: a million and, where files
-# may be many, as many as those. +L leaves out the line numbers of erlang code,
-# which only the trace of a crash in spark itself would show
+# may be many, as many as those. A socket or a file takes a process, and so does
+# a call that waits. Each scheduler has pools of memory of its own, and no program
+# keeps more than a few busy, as its javascript runs in one process. +L leaves out
+# the line numbers of erlang code, which only the trace of a crash in spark itself
+# would show. Spark adds the folders of its other packages once it runs, as erlang
+# looks for each module of its own in every folder given here
+#
+# What the vm needs to load its code comes from the system's own malloc. Each thread
+# has a pool there that seldom gives anything back, which comes to 5 MB, more than
+# a program needs there later. With one pool, and with every piece of 16 KB or more
+# handed back once it is free, most of that goes. Spark leaves this setting out of
+# process.env
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
-exec erl +fnu +Bd +MMmcs 1 +P 262144 +Q 16384 +L -noinput -pa "$build"/*/ebin -s spark_cli main -extra "$@"
+files="$(ulimit -n)"
+processes=262144
+[ "$files" != unlimited ] && [ "$files" -le 20000 ] && processes=65536
+schedulers=
+[ "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" -gt 4 ] && schedulers="+S 4"
+hidden=
+if [ -z "${GLIBC_TUNABLES+set}" ]; then
+    export GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.malloc.mmap_threshold=16384:glibc.malloc.trim_threshold=65536
+    hidden="-hidden_from_programs GLIBC_TUNABLES"
+fi
+# no_dot_erlang: a program isn't to run what the user has in ~/.erlang. -nouser: nor
+# does it need erlang's own shell and terminal, and -noinput takes -nouser back when
+# it comes after
+exec erl +fnu +Bd +MMmcs 1 +P "$processes" +Q 16384 $schedulers +L -boot no_dot_erlang \
+    -noinput -nouser $hidden -pa "$build"/spark_cli/ebin -s spark_cli main -extra "$@"

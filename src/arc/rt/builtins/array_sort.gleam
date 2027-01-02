@@ -244,7 +244,8 @@ fn stringify_elements(
   }
 }
 
-fn write_sort_result(
+/// called by name from arc_interp_each_ffi too
+pub fn write_sort_result(
   st: Agent,
   h: Handle,
   values: List(JsVal),
