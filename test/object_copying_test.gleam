@@ -130,9 +130,10 @@ pub fn for_in_leaves_out_what_was_deleted_on_the_way_test() {
       "const t = (o, f) => { const seen = []; for (const k in o) { seen.push(k); f(o, k); } log(seen); };
   t({ a: 1, b: 2, c: 3 }, (o) => { delete o.b; }); t({ a: 1, b: 2 }, (o) => { delete o.a; o.a = 1; }); t([1, 2, 3, 4], (o) => { delete o[2]; }); t([1, 2, 3, 4], (o) => { o.pop(); });
   const p = { x: 1, y: 2 }; t({ b: 1, y: 5, __proto__: p }, (o) => { delete o.y; }); t({ b: 1, __proto__: p }, () => { delete p.x; }); t({ 1: 1, 2: 2, a: 3 }, (o) => { delete o[2]; delete o.a; });
-  t({ a: 1, b: 2, c: 3 }, (o, k) => { o[k] = 5; o['n' + k] = 1; delete o.c; }); t({ get a() { return 1; }, b: 2 }, (o) => { delete o.b; }); t('abc', () => {});",
+  t({ a: 1, b: 2, c: 3 }, (o, k) => { o[k] = 5; o['n' + k] = 1; delete o.c; }); t({ get a() { return 1; }, b: 2 }, (o) => { delete o.b; }); t('abc', () => {});
+  function F() { this.b = 1; } F.prototype.x = 1; F.prototype.y = 2; t(new F, () => { delete F.prototype.x; }); t(new F, () => {});",
     )
-    == "'a,c, a,b, 0,1,3, 0,1, b,y,x, b,y, 1, a,b, a, 0,1,2'"
+    == "'a,c, a,b, 0,1,3, 0,1, b,y,x, b,y, 1, a,b, a, 0,1,2, b,y, b,y'"
 }
 
 pub fn for_in_makes_the_keys_of_an_array_on_the_way_test() {

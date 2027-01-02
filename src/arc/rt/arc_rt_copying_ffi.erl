@@ -796,7 +796,7 @@ loop(St0, Obj) ->
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, Proto, Props, {?ELEMS_SHIFTED, Off, Items}, _}
           when Props =:= #{} ->
-            case lists_nothing(Cells, Proto, ?MAX_PROTO_HOPS)
+            case lists_nothing(St, Cells, Proto)
                  andalso arc_tree_array_ffi:range_list(Items, Off, Len) =/= ?NONE of
                 true -> {[{for_in, Obj, Len} | 0], St};
                 false -> loop_over(Obj, for_in(St, Obj))
@@ -858,11 +858,16 @@ places([], Most, Found) -> in_order(Found, Most).
 loop_over(Obj, {plain_keys, Keys, St}) -> {listed(St, Obj, Keys), St};
 loop_over(_, miss) -> miss.
 
-%% an object that still has the shape it had at the start has all the keys
+%% an object that still has the shape it had at the start has all the keys, when none of
+%% them is a prototype's
 listed(St, Obj, Keys) ->
-    Shape = case ?IS_HANDLE(Obj)
-                 andalso arc_rt_arena_ffi:get(Obj, element(?AGENT_CELLS, St)) of
-        Cell when ?IS_SHAPED(Cell) -> ?SHAPE_ID(Cell);
+    Cells = element(?AGENT_CELLS, St),
+    Shape = case ?IS_HANDLE(Obj) andalso arc_rt_arena_ffi:get(Obj, Cells) of
+        Cell when ?IS_SHAPED(Cell) ->
+            case lists_nothing(St, Cells, ?SHAPED_PROTO(Cell)) of
+                true -> ?SHAPE_ID(Cell);
+                false -> none
+            end;
         _ -> none
     end,
     [{for_in, Obj, Shape} | Keys].
