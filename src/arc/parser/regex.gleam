@@ -91,9 +91,14 @@ pub fn ordered_flags(flags: String) -> String {
   case are_in_order(<<flags:utf8>>) {
     True -> flags
     False ->
-      string.to_graphemes(flags)
-      |> list.sort(string.compare)
-      |> string.concat
+      string.to_utf_codepoints(flags)
+      |> list.sort(fn(a, b) {
+        int.compare(
+          string.utf_codepoint_to_int(a),
+          string.utf_codepoint_to_int(b),
+        )
+      })
+      |> string.from_utf_codepoints
   }
 }
 
