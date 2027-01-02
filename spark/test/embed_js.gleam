@@ -41,6 +41,8 @@ const names = [
   "tls",
   "web_streams",
   "webassembly",
+  "stream_iter",
+  "zlib_iter",
   "blob",
   "fetch",
   "crypto",
