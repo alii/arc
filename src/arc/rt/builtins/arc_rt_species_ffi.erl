@@ -35,6 +35,8 @@ own_class(Cells, Id, {?BUILTINPAIR_TAG, Proto, _}) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, _, {?SOME, Proto}, Props, _, _} ->
             not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props);
+        {?STYPEDARRAY_TAG, _, _, _, _, Proto} -> true;
+        {?SBUFFER_TAG, _, Proto} -> true;
         _ -> false
     end.
 

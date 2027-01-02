@@ -52,6 +52,10 @@ pub fn collected() -> Nil
 @external(erlang, "arc_rt_store_ffi", "room_for_binaries")
 pub fn room_for_binaries() -> Nil
 
+/// what literals make is filed after this shape, apart from what follows a shape key
+/// by key, of which there may only be so many
+pub const before_literals = 3
+
 fn empty_shape(id: Int) -> types.ShapeDesc {
   types.ShapeDesc(
     slot_count: 0,
@@ -66,8 +70,8 @@ fn empty_shape(id: Int) -> types.ShapeDesc {
 pub fn new(hooks: HostHooks) -> Store {
   Store(
     callees: no_callees(),
-    // 0 is where `new` receivers start, 1 where `{}` starts, and 2 is an
-    // iterator result's
+    // 0 is where `new` receivers start, 1 where `{}` starts, 2 is an iterator
+    // result's, and no object has the last
     shapes: dict.from_list([
       #(0, empty_shape(0)),
       #(1, empty_shape(1)),
@@ -82,8 +86,9 @@ pub fn new(hooks: HostHooks) -> Store {
           names: None,
         ),
       ),
+      #(before_literals, empty_shape(before_literals)),
     ]),
-    next_shape: 3,
+    next_shape: 4,
     ics: dict.new(),
     plain_write_protos: dict.new(),
     global_epoch: 0,

@@ -3,6 +3,9 @@
 
 import arc/engine.{Returned}
 import arc/rt/limits
+import arc/rt/store as rt_store
+import arc/rt/types
+import gleam/int
 
 const start =
   "
@@ -280,4 +283,26 @@ pub fn a_locked_number_does_not_hide_the_first_name_test() {
   log(...[seen, Object.keys(o), Object.entries(o).map((e) => e[0]), Object.keys(JSON.parse(JSON.stringify(o))), Object.keys({ ...o })].map((l) => l.join() === names.join()));",
     )
     == "'true true true true true'"
+}
+
+// a big program has many literals, and the objects of its classes are to have
+// shapes all the same
+pub fn literals_do_not_use_up_the_shapes_of_other_objects_test() {
+  let literals =
+    int.range(
+      from: 0,
+      to: limits.max_keys_after_shape + 10,
+      with: "",
+      run: fn(source, i) {
+        let n = int.to_string(i)
+        source <> "({ a" <> n <> ": 1, b" <> n <> ": 2 });"
+      },
+    )
+  let source =
+    literals <> "class P { constructor() { this.x = 1; this.y = 2 } } new P"
+  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
+  let agent = engine.agent(eng)
+  let assert types.KHandle(handle) = types.classify(value)
+  let assert types.SShapedObject(..) = rt_store.cell_get(agent, handle)
+  Nil
 }

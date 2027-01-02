@@ -603,6 +603,8 @@ of_type(<<"object">> = Name, Yes, No, Pc) when ?IS_OP(Yes), ?IS_OP(No) ->
                     Cell when ?IS_SHAPED(Cell) -> ?GO(Yes, T, St);
                     {?SARRAY_TAG, _, _} -> ?GO(Yes, T, St);
                     {?SPROMISE_TAG, _, _, _} -> ?GO(Yes, T, St);
+                    {?STYPEDARRAY_TAG, _, _, _, _, _} -> ?GO(Yes, T, St);
+                    {?SBUFFER_TAG, _, _} -> ?GO(Yes, T, St);
                     _ -> named_type(T, St, ?ENV, Yes, No, Pc, Name)
                 end;
             null -> ?GO(Yes, T, St);

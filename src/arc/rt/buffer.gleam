@@ -9,10 +9,10 @@ import arc/rt/typed_array_bytes.{
 import arc/rt/types.{
   type Agent, type BigIntKind, type BufferBlock, type BufferStorage, type Handle,
   type JsElements, type JsNum, type JsVal, type NumberKind, type Property,
-  type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj,
-  ArrayBufferObj, ArrayObj, BigKind, Bytes, Chunked, DataProperty, Detached,
-  Immutable, KHandle, LocalBlock, NumKind, Ordinary, OwnerBlock, SObject,
-  SShapedObject, Shared, TypedArrayObj, classify, mk_bigint, mk_int, mk_number,
+  type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj, ArrayObj,
+  BigKind, Bytes, Chunked, DataProperty, Detached, Immutable, KHandle,
+  LocalBlock, NumKind, Ordinary, OwnerBlock, SObject, SShapedObject, Shared,
+  TypedArrayObj, classify, mk_bigint, mk_int, mk_number,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -196,14 +196,10 @@ pub fn write_region(
   byte_offset: Int,
   region: BitArray,
 ) -> Agent {
-  use cell <- rt_store.cell_update(st, buffer)
-  let assert SObject(kind: ArrayBufferObj(storage:), ..) = cell
-    as "buffer.write_region: handle does not hold an ArrayBuffer"
-  let written = region_written(storage, byte_offset, region)
-  SObject(
-    ..cell,
-    kind: ArrayBufferObj(storage: option.unwrap(written, storage)),
-  )
+  storage(st, buffer)
+  |> option.then(region_written(_, byte_offset, region))
+  |> option.map(set_storage(st, buffer, _))
+  |> option.unwrap(st)
 }
 
 // none when detached; called by name from arc_rt_typed_calls_ffi
@@ -323,12 +319,13 @@ pub fn storage_store_region(
   }
 }
 
-pub fn storage(st: Agent, buffer: Handle) -> Option(BufferStorage) {
-  case rt_store.cell_get(st, buffer) {
-    SObject(kind: ArrayBufferObj(storage:), ..) -> Some(storage)
-    _ -> None
-  }
-}
+/// what an ArrayBuffer has its bytes in, none for any other object
+@external(erlang, "arc_rt_buffer_ffi", "storage")
+pub fn storage(st: Agent, buffer: Handle) -> Option(BufferStorage)
+
+/// `buffer` has to be an ArrayBuffer
+@external(erlang, "arc_rt_buffer_ffi", "stored")
+pub fn set_storage(st: Agent, buffer: Handle, storage: BufferStorage) -> Agent
 
 pub fn bytes(st: Agent, buffer: Handle) -> Option(BitArray) {
   storage(st, buffer) |> option.then(storage_bits)
@@ -351,13 +348,6 @@ pub fn live_byte_size(st: Agent, buffer: Handle) -> Int {
   storage(st, buffer)
   |> option.map(storage_byte_size)
   |> option.unwrap(0)
-}
-
-pub fn set_storage(st: Agent, buffer: Handle, storage: BufferStorage) -> Agent {
-  use cell <- rt_store.cell_update(st, buffer)
-  let assert SObject(kind: ArrayBufferObj(..), ..) = cell
-    as "buffer.set_storage: handle does not hold an ArrayBuffer"
-  SObject(..cell, kind: ArrayBufferObj(storage:))
 }
 
 pub type View {
@@ -690,8 +680,8 @@ fn write_typed_element(
 ) -> #(Bool, Agent) {
   case idx {
     Some(i) ->
-      case rt_store.cell_get(st, view.buffer) {
-        SObject(kind: ArrayBufferObj(storage:), ..) as cell -> {
+      case storage(st, view.buffer) {
+        Some(storage) -> {
           let size = typed_array_bytes.elem_size(view.elem_kind)
           // bounds taken here: coercion may have resized the buffer
           let bounds =
@@ -706,18 +696,13 @@ fn write_typed_element(
           use <- bool.guard(storage_is_immutable(storage), #(False, st))
           case element_written(storage, off, size, write) {
             None -> #(True, st)
-            Some(new_storage) -> {
-              let st =
-                rt_store.cell_set(
-                  st,
-                  view.buffer,
-                  SObject(..cell, kind: ArrayBufferObj(storage: new_storage)),
-                )
-              #(True, st)
-            }
+            Some(new_storage) -> #(
+              True,
+              set_storage(st, view.buffer, new_storage),
+            )
           }
         }
-        _ -> #(True, st)
+        None -> #(True, st)
       }
     None -> #(True, st)
   }

@@ -50,6 +50,8 @@ type_of(St, V) when ?IS_HANDLE(V) ->
         {?SGENERATOR_TAG, _, _} -> <<"object">>;
         {?SCLOSURE_TAG, _, _, _, _} -> <<"function">>;
         {?SPROMISE_TAG, _, _, _} -> <<"object">>;
+        {?STYPEDARRAY_TAG, _, _, _, _, _} -> <<"object">>;
+        {?SBUFFER_TAG, _, _} -> <<"object">>;
         {?SOBJECT_TAG, Kind, _, _, _, _} when is_atom(Kind) -> <<"object">>;
         {?SOBJECT_TAG, Kind, _, _, _, _} ->
             case element(1, Kind) of
@@ -133,6 +135,10 @@ property_key_of(N) when ?IS_INT(N) ->
     arc_bytecode_key_ffi:named(integer_to_binary(N));
 property_key_of(F) when is_float(F) ->
     arc_bytecode_key_ffi:of_text(arc_rt_ops_ffi:str_of(F));
+property_key_of(undefined) -> ?UNDEFINED_KEY;
+property_key_of(null) -> ?NULL_KEY;
+property_key_of(true) -> ?TRUE_KEY;
+property_key_of(false) -> ?FALSE_KEY;
 property_key_of(_) -> miss.
 
 %% not a jsval, classify has no clause for it

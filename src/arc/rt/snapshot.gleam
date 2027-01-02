@@ -293,6 +293,8 @@ fn holds_compiled_code(cell: Cell) -> Bool {
     | SClosure(..)
     | SArguments(..)
     | types.SPromise(..)
+    | types.STypedArray(..)
+    | types.SBuffer(..)
     | SBox(..)
     | SGenerator(..)
     | SShapedObject(..)

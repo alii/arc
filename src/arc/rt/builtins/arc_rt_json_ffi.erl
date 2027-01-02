@@ -609,7 +609,7 @@ object_cell(Env, Members) when length(Members) =< 2 * ?MAX_SHAPE_SLOTS ->
     {Keys, Values} = apart(Members, [], []),
     %% as rt/obj.literal_shape files a list of keys
     Step = iolist_to_binary(Keys),
-    case arc_rt_shapes_ffi:taken(?STORED(?STORE_SHAPES, St), 0, Step) of
+    case arc_rt_shapes_ffi:taken(?STORED(?STORE_SHAPES, St), ?BEFORE_LITERALS_SHAPE, Step) of
         {taken, Shape} -> {shaped_cell(St, Shape, Values), Env};
         {woken, Shape, Shapes} ->
             St1 = ?SET_STORED(?STORE_SHAPES, St, Shapes),

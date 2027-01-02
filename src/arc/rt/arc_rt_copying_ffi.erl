@@ -428,7 +428,7 @@ items(What, {?SOBJECT_TAG, Kind, _, Props, Elems, _}) ->
         false -> miss
     end;
 items(_, Cell) when element(1, Cell) =:= ?SCLOSURE_TAG; element(1, Cell) =:= ?SPROMISE_TAG;
-                    element(1, Cell) =:= ?SGENERATOR_TAG -> [];
+                    element(1, Cell) =:= ?SGENERATOR_TAG; element(1, Cell) =:= ?SBUFFER_TAG -> [];
 items(_, _) -> miss.
 
 sorted_items(What, Props, Elems) ->

@@ -446,6 +446,8 @@ pub fn realm_test() {
   assert at(realm, "REALM_STRING") == dyn(realm.string)
   assert at(realm, "REALM_NUMBER") == dyn(realm.number)
   assert at(realm, "REALM_ARRAY_BUFFER") == dyn(realm.array_buffer)
+  assert at(realm, "REALM_BOOLEAN") == dyn(realm.boolean)
+  assert at(realm, "REALM_SYMBOL") == dyn(realm.symbol)
   assert at(realm, "REALM_TYPED_ARRAYS") == dyn(realm.typed_arrays)
   assert at(realm, "REALM_ITERATOR_PROTO") == dyn(realm.iterator_proto)
   assert at(realm, "REALM_ARRAY_ITER_PROTO") == dyn(realm.array_iter_proto)
@@ -671,6 +673,10 @@ pub fn keys_and_elements_test() {
     [
       #("LENGTH_KEY", "length"),
       #("NAME_KEY", "name"),
+      #("UNDEFINED_KEY", "undefined"),
+      #("NULL_KEY", "null"),
+      #("TRUE_KEY", "true"),
+      #("FALSE_KEY", "false"),
       #("PROTOTYPE_KEY", "prototype"),
       #("CALLEE_KEY", "callee"),
       #("PROTO_KEY", "__proto__"),
@@ -851,6 +857,17 @@ pub fn sarray_test() {
   assert at(array, "SARRAY_PROTO") == dyn(Some(object_at(2)))
   // what PROTO_OF reads for either
   assert idx("SOBJECT_PROTO") == idx("SARRAY_PROTO")
+}
+
+pub fn typed_array_cells_test() {
+  let kind = types.NumKind(types.Uint8Kind)
+  let view = types.STypedArray(object_at(2), kind, 8, 4, object_at(3))
+  assert dyn(view)
+    == dyn(#(tag("STYPEDARRAY_TAG"), object_at(2), kind, 8, 4, object_at(3)))
+  assert at(view, "STYPEDARRAY_PROTO") == dyn(object_at(3))
+  let buffer = types.SBuffer(<<1, 2>>, object_at(3))
+  assert dyn(buffer) == dyn(#(tag("SBUFFER_TAG"), <<1, 2>>, object_at(3)))
+  assert at(buffer, "SBUFFER_PROTO") == dyn(object_at(3))
 }
 
 pub fn generator_kind_test() {
