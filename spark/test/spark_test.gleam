@@ -2591,6 +2591,80 @@ pub fn buffer_generated_cases_match_node_test() {
     ]
 }
 
+const buffer_memory_script =
+  "
+const t = (name, f) => {
+  let r;
+  try { r = f(); } catch (e) { r = e.name + \" \" + e.code; }
+  out.push(name + \" \" + (r instanceof Uint8Array ? Array.from(r).join(\" \") : String(r)));
+};
+const b = Buffer.from(\"abcdefgh\");
+t(\"copy onto itself\", () => { b.copy(b, 2, 0, 6); return b; });
+t(\"copy onto itself, back\", () => { b.copy(b, 0, 3); return b; });
+t(\"parts share memory\", () => { const p = b.subarray(2, 5), q = p.slice(1); q.fill(\"xy\"); p.write(\"-\"); return b; });
+t(\"parts of parts\", () => b.subarray(-6, -1).subarray(-3).byteOffset - b.byteOffset);
+t(\"a copy has its own memory\", () => { const c = Buffer.from(b); c[0] = 1; return b[0] + \" \" + c[0]; });
+t(\"valueOf on a typed array\", () => Buffer.from(Object.assign(new Uint8Array([1]), { valueOf: () => \"text\" })).toString());
+t(\"valueOf on an array\", () => Buffer.from(Object.assign([1], { valueOf: () => \"text\" })).toString());
+t(\"valueOf of a class\", () => Buffer.from(new (class extends Uint8Array { valueOf() { return \"text\"; } })(2)).toString());
+t(\"array with holes\", () => Buffer.from([1, , 3]));
+t(\"array of other things\", () => Buffer.from([1.9, \"7\", -1, null, true, 256]));
+t(\"iterator left alone\", () => { const a = [1, 2]; a[Symbol.iterator] = () => { throw new Error(\"no\"); }; return Buffer.from(a); });
+t(\"no memory left\", () => { const g = Buffer.from(new ArrayBuffer(4)); structuredClone(g.buffer, { transfer: [g.buffer] }); return [g.length, JSON.stringify(g.toString()), JSON.stringify(g.toString(\"hex\", 0, 2)), g.equals(Buffer.alloc(0)), g.indexOf(\"a\"), g.subarray(1).length].join(); });
+t(\"16 bit target\", () => { const g = new Uint16Array(4); const n = Buffer.from([1, 2, 3, 4]).copy(g, 1); return n + \" \" + new Uint8Array(g.buffer).join(); });
+t(\"fill with a cut pattern\", () => Buffer.alloc(7, \"é€\"));
+t(\"fill with hex\", () => Buffer.alloc(5).fill(\"abcd\", 1, 4, \"hex\"));
+t(\"fill with nothing\", () => Buffer.alloc(3, 1).fill(\"zz\", \"hex\"));
+t(\"fill with no end\", () => Buffer.alloc(6).fill(\"ab\", 3, \"latin1\"));
+t(\"fill with a buffer\", () => Buffer.alloc(5).fill(Buffer.from([1, 2])));
+t(\"fill past the end\", () => Buffer.alloc(5).fill(1, 2, 9));
+t(\"write, encoding second\", () => { const g = Buffer.alloc(4); return g.write(\"abcdef\", \"hex\") + \" \" + g.join(); });
+t(\"write, encoding third\", () => { const g = Buffer.alloc(4); return g.write(\"abcdef\", 2, \"hex\") + \" \" + g.join(); });
+t(\"write no offset\", () => { const g = Buffer.alloc(4); return g.write(\"ab\", undefined, 1, \"hex\") + \" \" + g.join(); });
+t(\"write a cut character\", () => { const g = Buffer.alloc(4); return g.write(\"aé€\") + \" \" + g.join(); });
+t(\"write past the end\", () => Buffer.alloc(4).write(\"a\", 5));
+t(\"toString out of order\", () => JSON.stringify([b.toString(\"utf8\", 5, 2), b.toString(\"utf8\", -3, 2), b.toString(\"utf8\", 6, 99), b.toString(undefined, 1, 2)]));
+t(\"concat cut\", () => Buffer.concat([Buffer.from(\"abc\"), new Uint8Array([1, 2])], 4));
+t(\"concat own memory\", () => { const g = Buffer.from(\"ab\"), h = Buffer.concat([g]); h[0] = 0; return g; });
+t(\"big and zero\", () => { const g = Buffer.alloc(70000); g[69999] = 1; return [g.length, g[0], g.indexOf(1)].join(); });
+"
+
+// every expected line is what node prints for the same script
+pub fn buffer_memory_and_odd_arguments_match_node_test() {
+  let rt = run_commonjs(node_runtime(), buffer_memory_script)
+  assert out_lines(rt)
+    == [
+      "copy onto itself 97 98 97 98 99 100 101 102",
+      "copy onto itself, back 98 99 100 101 102 100 101 102",
+      "parts share memory 98 99 45 120 121 100 101 102",
+      "parts of parts 4",
+      "a copy has its own memory 98 1",
+      "valueOf on a typed array text",
+      "valueOf on an array text",
+      "valueOf of a class text",
+      "array with holes 1 0 3",
+      "array of other things 1 7 255 0 1 0",
+      "iterator left alone 1 2",
+      "no memory left TypeError undefined",
+      "16 bit target 4 0,1,2,3,4,0,0,0",
+      "fill with a cut pattern 195 169 226 130 172 195 169",
+      "fill with hex 0 171 205 171 0",
+      "fill with nothing TypeError ERR_INVALID_ARG_VALUE",
+      "fill with no end 0 0 0 97 98 97",
+      "fill with a buffer 1 2 1 2 1",
+      "fill past the end RangeError ERR_OUT_OF_RANGE",
+      "write, encoding second 3 171,205,239,0",
+      "write, encoding third 2 0,0,171,205",
+      "write no offset 2 97,98,0,0",
+      "write a cut character 3 97,195,169,0",
+      "write past the end RangeError ERR_OUT_OF_RANGE",
+      "toString out of order [\"\",\"bc\",\"ef\",\"c\"]",
+      "concat cut 97 98 99 1",
+      "concat own memory 97 98",
+      "big and zero 70000,0,69999",
+    ]
+}
+
 const buffer_numbers_script =
   "
 let seed = 777;
