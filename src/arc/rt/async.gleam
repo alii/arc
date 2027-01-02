@@ -1171,12 +1171,8 @@ fn perform_then_handlers(
           snapshot:,
         ),
       )
-    PromiseRecord(cell:, state: PromiseRejected(reason) as state, is_handled:) -> {
-      let st = set_promise(st, promise_h, cell, state, is_handled: True)
-      let st = case is_handled {
-        False -> untrack_rejection(st, promise_h)
-        True -> st
-      }
+    PromiseRecord(state: PromiseRejected(reason), ..) as promise -> {
+      let st = mark_handled(st, promise_h, promise)
       enqueue_job(
         st,
         ReactionJob(
@@ -1187,6 +1183,24 @@ fn perform_then_handlers(
           snapshot:,
         ),
       )
+    }
+  }
+}
+
+/// keeps a promise from being reported if it's rejected and nobody listens
+pub fn promise_mark_handled(st: Agent, promise_h: Handle) -> Agent {
+  mark_handled(st, promise_h, promise_data(st, promise_h))
+}
+
+fn mark_handled(st: Agent, promise_h: Handle, promise: PromiseRecord) -> Agent {
+  case promise {
+    PromiseRecord(is_handled: True, ..) -> st
+    PromiseRecord(cell:, state:, is_handled: False) -> {
+      let st = set_promise(st, promise_h, cell, state, is_handled: True)
+      case state {
+        PromiseRejected(_) -> untrack_rejection(st, promise_h)
+        PromisePending(..) | PromiseFulfilled(_) -> st
+      }
     }
   }
 }
