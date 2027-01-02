@@ -6,6 +6,7 @@
 -module(arc_rt_buffer_ffi).
 -export([chunked/2, zeros/2, blocks/1, of_blocks/3, zero_blocks/1, join/1, locate/3, read_region/3, write_region/3, update/4,
          storage/2, stored/3, element_at/5, next_element/3, number_at/3, numbers_at/3,
+         numbers_from/4,
          elements_from/3, is_in_bounds/2, has_index/3, size_of/1, with_element/6, with_number/5]).
 
 -include("arc_rt_layout.hrl").
@@ -347,12 +348,7 @@ numbers_at(Cells, {?STYPEDARRAY_TAG, Buf, {num_kind, Kind} = NumKind, Offset, Le
             Count = min(?IN_A_RUN, Len - From),
             Size = ?SIZE_BITS(Kind),
             Off = Offset + (From bsl Size),
-            Bytes = case Storage of
-                {bytes, Bin, _} -> binary:part(Bin, Off, Count bsl Size);
-                _ when is_binary(Storage) -> binary:part(Storage, Off, Count bsl Size);
-                _ -> read_region(Storage, Off, Count bsl Size)
-            end,
-            Numbers = case numbers_of(Kind, Bytes) of
+            Numbers = case numbers_of(Kind, bytes_at(Storage, Off, Count bsl Size)) of
                 All when length(All) =:= Count -> All;
                 _ -> elements(Storage, NumKind, Offset, Len, From, From + Count - 1, [])
             end,
@@ -365,6 +361,27 @@ numbers_at(Cells, {?STYPEDARRAY_TAG, Buf, {num_kind, Kind} = NumKind, Offset, Le
 numbers_at(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, Idx) ->
     numbers_at(Cells, ?WITHOUT_PROPERTIES(Buf, Kind, Offset, Len), Idx);
 numbers_at(_, _, _) -> miss.
+
+%% its elements from Idx on up to End, or miss
+numbers_from(Cells, {?STYPEDARRAY_TAG, Buf, {num_kind, Kind} = NumKind, Offset, Len, _}, Idx, End)
+  when 0 =< Idx, Idx < Len ->
+    Storage = ?STORAGE_AT(Cells, Buf),
+    case in_bounds(Storage, NumKind, Offset, Len) of
+        true ->
+            Count = min(End, Len) - Idx,
+            Size = ?SIZE_BITS(Kind),
+            Off = Offset + (Idx bsl Size),
+            case numbers_of(Kind, bytes_at(Storage, Off, Count bsl Size)) of
+                All when length(All) =:= Count -> All;
+                _ -> elements(Storage, NumKind, Offset, Len, Idx, Idx + Count - 1, [])
+            end;
+        false -> miss
+    end;
+numbers_from(_, _, _, _) -> miss.
+
+bytes_at({bytes, Bin, _}, Off, Count) -> binary:part(Bin, Off, Count);
+bytes_at(Storage, Off, Count) when is_binary(Storage) -> binary:part(Storage, Off, Count);
+bytes_at(Storage, Off, Count) -> read_region(Storage, Off, Count).
 
 %% without those that are no numbers for bit syntax
 numbers_of(Kind, Bytes) ->

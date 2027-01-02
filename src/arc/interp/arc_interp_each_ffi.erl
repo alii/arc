@@ -2,12 +2,12 @@
 %% plain array and a function that runs as bytecode. What the method itself would look up
 %% first, one thing after the other, can only come out one way for these
 -module(arc_interp_each_ffi).
--export([call/5, entries/4]).
+-export([call/5, entries/4, each/9, listed/5, length_alone/3, prepared/3]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
 -include("arc_interp_thread.hrl").
--compile({inline, [length_of/1, called/8, went/5, back/3, still/3, framed/2]}).
+-compile({inline, [length_of/1, called/8, through/8, went/5, back/3, still/3, framed/2]}).
 
 -define(ARRAY, 'arc@rt@builtins@array').
 -define(ARRAY_FROM, 'arc@rt@builtins@array_from').
@@ -17,6 +17,12 @@
 -define(STRETCH, 256).
 %% in a plain array and in any other
 -define(ARRAY_PROTO, 3).
+%% a value becomes the same number for each kind of typed array, before it is cut to size
+-define(ANY_NUMBERS, {num_kind, float64_kind}).
+-define(CONVERTED(A, V),
+        'arc@rt@builtins@typed_array':converted_value(A, ?ANY_NUMBERS, V)).
+%% how many elements of a typed array it takes at a time
+-define(NUMBERS_AHEAD, 16).
 %% in a typed array without other properties
 -define(VIEW_BUFFER, 2).
 -define(VIEW_LENGTH, 5).
@@ -29,7 +35,8 @@
 -record(calls, {obj, fn, this, env, home, entry, start, code, frame, depth, frames,
                 due}).
 %% a part of the array whose elements sit side by side. They are still those of the array
-%% while the heap is cells, or else while the array is cell
+%% while the heap is cells, or else while the array is cell. With any it is one element, and
+%% cell is where to stop
 -record(run, {cells, cell}).
 %% what calls give makes a list, that of a long array a part at a time
 -define(MAKES_A_LIST(How),
@@ -272,7 +279,9 @@ from_the_end(Made) -> Made.
 
 %% calls Fn on each element from Idx on, and answers with how far it got, what was made
 %% of the results and the agent. What the calls make is How, and for until and find, Acc
-%% is the truth of a result that ends it. Only find calls Fn for a hole too
+%% is the truth of a result that ends it. Only find calls Fn for a hole too. For a typed
+%% array there are numbers and numbers_like, which convert each result, and chosen, a filter
+%% whose elements are never objects
 each(_, End, End, Acc, A, _, _, _, _) -> {End, Acc, A};
 each(How, Idx, End, Acc, A, Obj, Cell, Fn, This) ->
     case calls(A, Obj, Fn, This) of
@@ -314,7 +323,9 @@ first(How, Idx, End, Acc, A, Obj, {H, _} = Fn, This) ->
     end.
 
 first_call(map, A, Obj, Idx, Next, Call, Acc) -> ?ELEMENTS:map(A, Obj, Idx, Next, Call, Acc);
-first_call(filter, A, Obj, Idx, Next, Call, Acc) ->
+first_call(numbers, A, Obj, Idx, Next, Call, Acc) ->
+    ?ELEMENTS:map_to(A, Obj, Idx, Next, ?ANY_NUMBERS, Call, Acc);
+first_call(How, A, Obj, Idx, Next, Call, Acc) when How =:= filter; How =:= chosen ->
     ?ELEMENTS:filter(A, Obj, Idx, Next, Call, Acc);
 first_call(flat, A, Obj, Idx, Next, Call, Acc) ->
     case ?ELEMENTS:flat_map(A, Obj, Idx, Next, Call, 0, Acc) of
@@ -325,6 +336,9 @@ first_call(flat, A, Obj, Idx, Next, Call, Acc) ->
     end;
 first_call(like, A, Obj, Idx, Next, Call, Acc) ->
     ?ELEMENTS:from_like(A, Obj, Idx, Next, Call, Acc);
+first_call(numbers_like, A, Obj, Idx, Next, Call, Acc) ->
+    Converting = arc_rt_typed_elements_ffi:converting(Call, ?ANY_NUMBERS),
+    ?ELEMENTS:from_like(A, Obj, Idx, Next, Converting, Acc);
 first_call(from, A, Obj, Idx, Next, Call, Acc) ->
     try ?ELEMENTS:from_like(A, Obj, Idx, Next, Call, Acc)
     catch error:?JS_THROW(A1, Thrown) -> stopped(A1, Thrown, Obj, Idx)
@@ -420,41 +434,70 @@ runs(How, Idx, End, Acc, A, #calls{obj = Obj} = Calls) ->
     Cells = ?CELLS(A),
     runs(How, Idx, End, Acc, A, Calls, Cells, arena_get(Obj, Cells)).
 
-runs(like, Idx, End, Acc, A, #calls{obj = Obj, frame = F} = Calls, Cells, Cell) ->
+runs(How, Idx, End, Acc, A, #calls{obj = Obj, frame = F} = Calls, Cells, Cell)
+  when How =:= like; How =:= numbers_like ->
     case arc_rt_array_ffi:chain_index_range_plain(A, {?SOME, Obj}, Idx, End - Idx) of
         true ->
             {?SOME, Above} = ?SHAPED_PROTO(Cell),
             Run = #run{cells = Cells, cell = [Cell, Above | arena_get(Above, Cells)]},
-            went(like, like(End, Idx, Run, F, Acc, A, Calls), Idx, End, Calls);
+            went(How, like(How, End, Idx, Run, F, Acc, A, Calls), Idx, End, Calls);
         false -> {Idx, Acc, A}
     end;
+runs(How, Idx, End, Acc, A, Calls, _, {?STYPEDARRAY_TAG, _, _, _, _, _}) ->
+    in_view(How, Idx, End, Acc, A, Calls);
 runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
     Found = case Cell of
         {?SARRAY_TAG, Items, _} -> arc_tree_array_ffi:run_at(Idx, Items);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, Els, _} when ?IS_DENSE(Els) ->
             ?ELEMENTS:run_at(Idx, Els);
-        {?STYPEDARRAY_TAG, _, _, _, _, _} when How =:= from ->
-            arc_rt_buffer_ffi:numbers_at(Cells, Cell, Idx);
         _ -> none
     end,
     case Found of
         {Base, Slots} ->
             Vs = side_by_side(Slots, Idx - Base, End - Base),
-            Run = #run{cells = Cells, cell = case Cell of
-                {?STYPEDARRAY_TAG, Buf, _, _, _, _} -> [Cell | arena_get(Buf, Cells)];
-                _ -> Cell
-            end},
-            Went = case How of
-                each -> each(Vs, Idx, Run, F, Acc, A, Calls);
-                map -> map(Vs, Idx, Run, F, Acc, A, Calls);
-                filter -> filter(Vs, Idx, Run, F, Acc, A, Calls);
-                reduce -> reduced(Vs, Idx, Run, F, Acc, A, Calls);
-                flat -> flat(Vs, Idx, Run, F, Acc, A, Calls);
-                from -> from(Vs, Idx, Run, F, Acc, A, Calls);
-                _ when How =:= until; How =:= find -> until(Vs, Idx, Run, F, Acc, A, Calls)
-            end,
-            went(How, Went, Idx, End, Calls);
+            Run = #run{cells = Cells, cell = Cell},
+            went(How, through(How, Vs, Idx, Run, F, Acc, A, Calls), Idx, End, Calls);
         _ -> {Idx, Acc, A}
+    end.
+
+%% The same for a typed array, of which it reads a few numbers ahead. A call that writes to
+%% its buffer is likely to do so each time, so it then takes the rest one by one
+in_view(How, Idx, End, Acc, A, #calls{obj = Obj, frame = F} = Calls) ->
+    Cells = ?CELLS(A),
+    View = arena_get(Obj, Cells),
+    case arc_rt_buffer_ffi:numbers_from(Cells, View, Idx, min(End, Idx + ?NUMBERS_AHEAD)) of
+        miss -> {Idx, Acc, A};
+        Vs ->
+            Buffer = arena_get(element(?VIEW_BUFFER, View), Cells),
+            Run = #run{cells = Cells, cell = [View | Buffer]},
+            case through(How, Vs, Idx, Run, F, Acc, A, Calls) of
+                {End, _, _} = Went -> Went;
+                {Idx1, Acc1, A1} when Idx1 - Idx =:= ?NUMBERS_AHEAD ->
+                    in_view(How, Idx1, End, Acc1, A1, Calls);
+                {Idx1, Acc1, A1} ->
+                    one_by_one(How, Idx1, #run{cells = any, cell = End}, F, Acc1, A1, Calls);
+                Found -> Found
+            end
+    end.
+
+one_by_one(_, Idx, #run{cell = Idx}, _, Acc, A, _) -> {Idx, Acc, A};
+one_by_one(How, Idx, Run, F, Acc, A, #calls{obj = Obj} = Calls) ->
+    Cells = ?CELLS(A),
+    case arc_rt_buffer_ffi:number_at(Cells, arena_get(Obj, Cells), Idx) of
+        miss -> {Idx, Acc, A};
+        V -> through(How, [V | one_by_one], Idx, Run, F, Acc, A, Calls)
+    end.
+
+through(How, Vs, Idx, Run, F, Acc, A, Calls) ->
+    case How of
+        each -> each(Vs, Idx, Run, F, Acc, A, Calls);
+        map -> map(Vs, Idx, Run, F, Acc, A, Calls);
+        _ when How =:= filter; How =:= chosen -> filter(Vs, Idx, Run, F, Acc, A, Calls);
+        reduce -> reduced(Vs, Idx, Run, F, Acc, A, Calls);
+        numbers -> numbers(Vs, Idx, Run, F, Acc, A, Calls);
+        flat -> flat(Vs, Idx, Run, F, Acc, A, Calls);
+        from -> from(Vs, Idx, Run, F, Acc, A, Calls);
+        _ when How =:= until; How =:= find -> until(Vs, Idx, Run, F, Acc, A, Calls)
     end.
 
 went(How, {Idx1, Acc, A}, Idx, End, Calls) when Idx1 =/= End, Idx1 =/= Idx ->
@@ -484,6 +527,8 @@ each(?HERE(V)) when V =/= ?ELEMS_HOLE ->
     ?R_OF([V, Idx, Obj]),
     _ = R,
     ?ON(each, Acc);
+each(one_by_one, Idx, Run, F, Acc, A, Calls) ->
+    one_by_one(each, Idx, Run, F, Acc, A, Calls);
 each(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
 
 map(?HERE(V)) when V =/= ?ELEMS_HOLE ->
@@ -491,9 +536,26 @@ map(?HERE(V)) when V =/= ?ELEMS_HOLE ->
     ?ON(map, [R | Acc]);
 map(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
 
+numbers(?HERE(V)) ->
+    ?R_OF([V, Idx, Obj]),
+    if
+        ?IS_NUM(R) -> ?ON(numbers, [R | Acc]);
+        true ->
+            {N, A2} = ?CONVERTED(A1, R),
+            case still(A2, Run, Obj) of
+                changed -> {Idx + 1, [N | Acc], A2};
+                Run1 -> numbers(Vs, Idx + 1, Run1, F1, [N | Acc], A2, Calls)
+            end
+    end;
+numbers(one_by_one, Idx, Run, F, Acc, A, Calls) ->
+    one_by_one(numbers, Idx, Run, F, Acc, A, Calls);
+numbers([], Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
 reduced(?HERE(V)) when V =/= ?ELEMS_HOLE ->
     ?R_OF([Acc, V, Idx, Obj]),
     ?ON(reduced, R);
+reduced(one_by_one, Idx, Run, F, Acc, A, Calls) ->
+    one_by_one(reduce, Idx, Run, F, Acc, A, Calls);
 reduced(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
 
 filter(?HERE(V)) when V =/= ?ELEMS_HOLE ->
@@ -503,6 +565,8 @@ filter(?HERE(V)) when V =/= ?ELEMS_HOLE ->
         false -> Acc
     end,
     ?ON(filter, Kept);
+filter(one_by_one, Idx, Run, F, Acc, A, Calls) ->
+    one_by_one(filter, Idx, Run, F, Acc, A, Calls);
 filter(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
 
 flat(?HERE(V)) when V =/= ?ELEMS_HOLE ->
@@ -537,6 +601,8 @@ from(?HERE(V)) when V =/= ?ELEMS_HOLE ->
     catch
         error:?JS_THROW(A1, Thrown) -> stopped(A1, Thrown, Obj, Idx)
     end;
+from(one_by_one, Idx, Run, F, Acc, A, Calls) ->
+    one_by_one(from, Idx, Run, F, Acc, A, Calls);
 from(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
 
 stopped(A, Thrown, Obj, Idx) ->
@@ -545,17 +611,21 @@ stopped(A, Thrown, Obj, Idx) ->
 
 %% for an object that has no elements, as long as neither it nor what it inherits from
 %% changes
-like(End, End, _, _, Acc, A, _) -> {End, Acc, A};
-like(End, Idx, Run, F, Acc, A, Calls) ->
+like(_, End, End, _, _, Acc, A, _) -> {End, Acc, A};
+like(How, End, Idx, Run, F, Acc, A, Calls) ->
     ?R_OF([undefined, Idx]),
-    case A1 of
+    {V, A2} = if
+        How =:= numbers_like, not ?IS_NUM(R) -> ?CONVERTED(A1, R);
+        true -> {R, A1}
+    end,
+    case A2 of
         #agent{cells = Cells} when Cells =:= Run#run.cells ->
-            like(End, Idx + 1, Run, F1, [R | Acc], A1, Calls);
+            like(How, End, Idx + 1, Run, F1, [V | Acc], A2, Calls);
         #agent{cells = Cells} ->
             #run{cell = [Cell, Above | AboveCell]} = Run,
             case arena_get(Obj, Cells) =:= Cell andalso arena_get(Above, Cells) =:= AboveCell of
-                true -> like(End, Idx + 1, Run, F1, [R | Acc], A1, Calls);
-                false -> {Idx + 1, [R | Acc], A1}
+                true -> like(How, End, Idx + 1, Run, F1, [V | Acc], A2, Calls);
+                false -> {Idx + 1, [V | Acc], A2}
             end
     end.
 
@@ -565,7 +635,38 @@ until(?HERE(V)) when V =/= ?ELEMS_HOLE ->
         Acc -> {found, V, Idx, A1};
         _ -> ?ON(until, Acc)
     end;
+until(one_by_one, Idx, Run, F, Acc, A, Calls) ->
+    one_by_one(until, Idx, Run, F, Acc, A, Calls);
 until(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+%% What Fn makes of each value of a list, as the bytes of a typed array of Kind. For a single
+%% one it isn't worth getting the function ready, and that is a miss as well
+listed([_, _ | _] = Values, A, Kind, {H, _}, This) ->
+    {Fn, A1} = settled(A, H),
+    case calls(A1, undefined, Fn, This) of
+        #calls{frame = F} = Calls ->
+            Watch = 'arc@rt@gc':watch(A1),
+            listed(Values, 0, ?STRETCH, F, [], <<>>, A1, Calls, Kind, Watch);
+        _ -> {miss, A1}
+    end;
+listed(_, A, _, _, _) -> {miss, A}.
+
+listed([V | Vs], Idx, Stop, F, Acc, Bytes, A, Calls, Kind, Watch) when Idx < Stop ->
+    ?R_OF([V, Idx]),
+    {N, A2} = if
+        ?IS_NUM(R) -> {R, A1};
+        true -> ?CONVERTED(A1, R)
+    end,
+    listed(Vs, Idx + 1, Stop, F1, [N | Acc], Bytes, A2, Calls, Kind, Watch);
+listed(Vs, Idx, _, _, Acc, Bytes, A, Calls, Kind, Watch) ->
+    Bytes1 = arc_rt_typed_elements_ffi:append_all(Kind, Bytes, lists:reverse(Acc)),
+    case Vs of
+        [] -> {Bytes1, A};
+        _ ->
+            {Watch1, A1} = arc_rt_gc_ffi:between_calls(A, Watch, [], 0),
+            #calls{frame = F} = Calls1 = looked_up(A1, Calls),
+            listed(Vs, Idx, Idx + ?STRETCH, F, [], Bytes1, A1, Calls1, Kind, Watch1)
+    end.
 
 %% Sorts by what Fn says of each two. Merging turns the order around, so both halves come
 %% the other way around
@@ -718,6 +819,7 @@ put_back(Outcome, A0, #calls{depth = Depth, frames = Frames}) ->
     erlang:error(?JS_THROW(A#agent{call_depth = Depth, frames = Frames}, Thrown)).
 
 still(#agent{cells = Cells}, #run{cells = Cells} = Run, _) -> Run;
+still(_, #run{cells = any} = Run, _) -> Run;
 still(A, #run{cell = [View | Buffer]} = Run, Obj) ->
     case arena_get(Obj, ?CELLS(A)) =:= View
          andalso arena_get(element(?VIEW_BUFFER, View), ?CELLS(A)) =:= Buffer of

@@ -3,7 +3,8 @@
 %% times what their bytes do
 -module(arc_rt_typed_elements_ffi).
 -export([values/2, encode/2, append/3, encode_elements/3, converted/3, reversed/2, join/5,
-         decode/3, encode_numbers/3, size_of/1, append_all/3, all/3, as_items/3]).
+         decode/3, encode_numbers/3, size_of/1, append_all/3, all/3, as_items/3,
+         converting/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -129,6 +130,15 @@ found(Bin) -> {?SOME, arc_bytes_ffi:kept(Bin)}.
 append(Kind, Bin, V) -> encode(Kind, [V], Bin).
 
 append_all(Kind, Bin, Values) -> encode(Kind, Values, Bin).
+
+%% Call, and the conversion of what it gives
+converting(Call, Kind) ->
+    fun(St, Args) ->
+        case Call(St, Args) of
+            {V, _} = Given when ?IS_NUM(V), element(1, Kind) =:= num_kind -> Given;
+            {V, St1} -> 'arc@rt@builtins@typed_array':converted_value(St1, Kind, V)
+        end
+    end.
 
 %% likewise for the first Len elements of an array, none if one is missing too
 encode_elements(Kind, Els, Len) -> encode_runs(Kind, Els, 0, Len, <<>>).

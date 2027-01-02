@@ -961,6 +961,14 @@ of_function(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
     end.
 
 %% typed arrays and ArrayBuffer
+of_bytes(Fn, St, ?ENV, Site, Args, This, {typed_array_n, Which} = Token)
+  when Which =:= typed_array_prototype_map; Which =:= typed_array_prototype_filter;
+       Which =:= typed_array_prototype_for_each; Which =:= typed_array_prototype_reduce;
+       Which =:= typed_array_prototype_some; Which =:= typed_array_prototype_every;
+       Which =:= typed_array_prototype_find; Which =:= typed_array_prototype_find_index;
+       Which =:= typed_array_from, tl(Args) =/= [] ->
+    ?NATIVELY(A1, arc_interp_typed_each_ffi:call(Which, A1, Token, This, Args),
+              call_general(Fn, St, ?ENV, Site, Args, This));
 of_bytes(Fn, St, ?ENV, Site, Args, This, Token) ->
     ?PLAINLY(arc_rt_typed_calls_ffi:method(A, Token, This, Args)).
 
