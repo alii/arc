@@ -483,13 +483,19 @@ fn template_of(
     })
   }
   let position = fn(slot) { index(slot) + 1 }
-  let assemble.Assembled(ops:, lines:) = assemble.assemble(code)
-  let ops = list.map(ops, opcode.to_positions(_, nested_captures, position))
+  let slots =
+    assemble.Slots(
+      nested: nested_captures,
+      position: case grouped {
+        None -> positions(lexical, nested_captures)
+        Some(_) -> position
+      },
+      size: local_count,
+    )
+  let assemble.Assembled(ops:, lines:, uses:) = assemble.assemble(code, slots)
   let regs = case use_registers {
-    True -> {
-      let captured = list.map(captured, position) |> set.from_list
-      registers.assign_regs(ops, captured, local_count)
-    }
+    True ->
+      registers.assign_regs(uses, local_count, list.map(captured, position))
     False -> bytecode.NoRegs
   }
   FuncTemplate(
@@ -516,6 +522,33 @@ fn template_of(
     code: tuple_array.from_list([]),
     id: 0,
   )
+}
+
+// where the frame has the slots behind the nested captures, counted from 1
+fn positions(lexical: lexical.LexicalSlots, nested: Int) -> fn(Int) -> Int {
+  let skipped = int.max(nested - 1, 0)
+  let moved = fn(slot) {
+    case slot < nested {
+      True -> panic as "nested capture taken for a slot"
+      False -> slot - skipped + 1
+    }
+  }
+  case lexical {
+    lexical.TrimmedLexicalSlots(base:, keeps_this:) -> {
+      let last = base + 1
+      let gone = case keeps_this {
+        True -> lexical.owned_lexical_slot_count - 1
+        False -> lexical.owned_lexical_slot_count
+      }
+      fn(slot) {
+        case moved(slot) {
+          at if at > last -> at - gone
+          at -> at
+        }
+      }
+    }
+    _ -> moved
+  }
 }
 
 // every call fills the lexical slots in, and most code never reads them

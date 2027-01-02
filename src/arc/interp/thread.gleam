@@ -148,7 +148,7 @@ pub fn call_view(threaded: FuncTemplate) -> bytecode.CallView {
 fn reads_arguments(threaded: FuncTemplate) -> Bool
 
 fn keep(agent: Agent, fn_h: Handle, threaded: FuncTemplate) -> Agent {
-  use cell <- rt_store.cell_update(agent, fn_h)
+  use cell <- rt_store.code_update(agent, fn_h)
   case cell {
     SObject(kind: BytecodeFn(..) as kind, ..) ->
       SObject(..cell, kind: BytecodeFn(..kind, template: threaded))

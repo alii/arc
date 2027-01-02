@@ -159,7 +159,12 @@ operands(K, Op, Ops, I, Size, Bytes, Places, Literals) when K < tuple_size(Op) -
             Bytes1 = [N band 255, N bsr 8, ?NUMBER | Bytes],
             operands(K + 1, Op, Ops, I, Size + 3, Bytes1, Places, Literals);
         X ->
-            {Place, Literals1} = known(X, Literals),
+            {Place, Literals1} =
+                case is_binary(X) andalso element(1, Op) =:= make_lazy_closure of
+                    %% no two functions have the same record
+                    true -> added(X, Literals);
+                    false -> known(X, Literals)
+                end,
             literal(Place, K + 1, Op, Ops, I, Size, Bytes, Places, Literals1)
     end;
 operands(_, _, Ops, I, Size, Bytes, Places, Literals) ->
@@ -179,10 +184,43 @@ literal(Place, K, Op, Ops, I, Size, Bytes, Places, Literals) ->
 
 %% not every vm tells 0.0 from -0.0 as a key
 known(X, Literals) when is_float(X) -> added(X, Literals);
-%% a name whose id tells it apart is quicker to find by that than by its text
-known({?KEY_NAMED, Id, _} = K, Literals) when ?ID_IS_EXACT(Id) -> known(Id, K, Literals);
+%% a name or a string is quicker to find by the number that a name has than by its text
+known({?KEY_NAMED, Id, _} = K, Literals) -> numbered(Id, K, Literals);
+known(X, Literals) when is_binary(X), byte_size(X) =< 64 ->
+    numbered(arc_bytecode_key_ffi:hash(X) * 2 + 1, X, Literals);
 known(N, Literals) when is_integer(N) -> known([N], N, Literals);
+known(X, Literals) when is_atom(X) -> known(common(X), X, Literals);
 known(X, Literals) -> known(X, X, Literals).
+
+%% a number for the atoms that come up most, since a map whose keys are all numbers is
+%% also the quickest to add to. The others stand for themselves
+common(undefined) -> -1;
+common(true) -> -2;
+common(false) -> -3;
+common(null) -> -4;
+common(js_tdz) -> -5;
+common(strict_eq) -> -6;
+common(strict_not_eq) -> -7;
+common(loose_eq) -> -8;
+common(loose_not_eq) -> -9;
+common(less) -> -10;
+common(greater) -> -11;
+common(add) -> -12;
+common(sub) -> -13;
+common(mul) -> -14;
+common(bit_and) -> -15;
+common(bit_or) -> -16;
+common(logical_not) -> -17;
+common(Atom) -> Atom.
+
+numbered(Id, X, Literals) when ?ID_IS_EXACT(Id) -> known(Id, X, Literals);
+%% others may have the same number
+numbered(Id, X, {Places, Count, Xs} = Literals) ->
+    case Places of
+        #{Id := {Place, X}} -> {Place, Literals};
+        #{Id := _} -> added(X, Literals);
+        _ -> {Count, {Places#{Id => {Count, X}}, Count + 1, [X | Xs]}}
+    end.
 
 known(Key, X, {Places, Count, Xs} = Literals) ->
     case Places of

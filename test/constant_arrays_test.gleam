@@ -1,71 +1,96 @@
-//// An array literal of nothing but constants is one instruction, and the arrays that it
-//// makes share their elements until one is written to.
+//// The parser keeps the values of an array of constants in place of its elements
 
 import arc/engine.{Returned}
+import arc/parser
+import arc/parser/ast
+import arc/rt/types.{KStr}
 import gleam/list
+import gleam/set
 import gleam/string
+import rt_helpers
 
-fn result(source: String) -> String {
-  let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
-  engine.inspect(eng, value)
+const elements =
+  "0, -0, 1, -1, 2147483647, 2147483648, -2147483649, 1.5, -1.5, 1e400, -1e400, ~5, +7, 12n, -12n, 'a', 'grüße', '', true, !0, null, void 0"
+
+const text =
+  "function text(list) { return list.length + ':' + list.map(x => Object.is(x, -0) ? '-0' : typeof x + ' ' + x).join() }"
+
+const expected =
+  "22:number 0,-0,number 1,number -1,number 2147483647,number 2147483648,number -2147483649,number 1.5,number -1.5,number Infinity,number -Infinity,number -6,number 7,bigint 12,bigint -12,string a,string grüße,string ,boolean true,boolean true,object null,undefined undefined"
+
+fn text_of(source: String) -> String {
+  let assert Ok(#(Returned(value:), _)) = engine.eval(engine.new(), source)
+  let assert KStr(text) = rt_helpers.classify(value)
+  text
 }
 
-pub fn each_run_makes_an_array_of_its_own_test() {
-  assert result(
-      "
-  const make = () => [1, 2, 3], all = Array.from({ length: 9 }, make);
-  all[0].push(4); all[1][0] = 'x'; all[2].length = 1; all[3].reverse(); all[4].shift();
-  delete all[5][1]; all[6].name = 'n'; all[7].fill(0); Object.freeze(all[8]);
-  const other = make(); other[2]++;
-  [...all, other, make()].map(a => a.join('-') + (a.name ?? '') + Object.isFrozen(a)).join(' ')
-  ",
+pub fn array_of_constants_where_it_is_written_test() {
+  assert text_of(text <> "; text([" <> elements <> "])") == expected
+}
+
+// long enough that functions wait, packed, for their first call
+pub fn array_of_constants_in_a_waiting_function_test() {
+  let source =
+    "/*"
+    <> string.repeat(" ", 70_000)
+    <> "*/"
+    <> text
+    <> "; function make() { return ["
+    <> elements
+    <> "] } text(make())"
+  assert text_of(source) == expected
+}
+
+pub fn array_of_constants_is_new_each_time_test() {
+  assert text_of(
+      "function make() { return [[1, 2], [3, 'b']] }
+       var one = make(); one[0].push(9); one[1][0] = 8; one.length = 1;
+       JSON.stringify([one, make()])",
     )
-    == "'1-2-3-4false x-2-3false 1false 3-2-1false 2-3false 1--3false 1-2-3nfalse 0-0-0false 1-2-3true 1-2-4false 1-2-3false'"
+    == "[[[1,2,9]],[[1,2],[3,\"b\"]]]"
 }
 
-pub fn a_long_one_in_a_loop_test() {
-  let numbers = list.repeat("7", 100) |> string.join(",")
-  assert result("
-  let sum = 0;
-  for (let i = 0; i < 5000; i++) { const a = [" <> numbers <> "]; a[i % 100] = i; a.push(i); sum += a[99] + a[0] + a.length; }
-  sum
-  ") == "824250"
+pub fn array_of_constants_is_no_pattern_test() {
+  use source <- list.each([
+    "[1] = [2]", "({ a: [1] } = {})", "for ([1] of []);", "for ([1] in {});",
+    "[[1]] = [[2]]", "[...[1]] = []", "([1]) => 1", "([1] = []) => 1", "[1]++",
+    "[1] += 2",
+  ])
+  assert text_of("
+    var name = 'none';
+    try { Function(" <> string.inspect(source) <> ") } catch (e) { name = e.name }
+    name") == "SyntaxError"
 }
 
-pub fn every_kind_of_constant_test() {
-  assert result(
-      "
-  const a = [1, -1, 1.5, -0, +3, ~5, 2 ** 31, 12n, -4n, 'text', '', \"caf\\u00e9\", true, !0, null, 1e400, -1e400];
-  a.map(x => typeof x === 'bigint' ? x + 'n' : Object.is(x, -0) ? '-0' : String(x)).join()
-  ",
+pub fn only_an_array_of_constants_is_kept_as_values_test() {
+  let kept = fn(source) {
+    let assert Ok(#(body, _)) =
+      parser.parse_script_lazily(source, compile_now: set.new())
+    case body {
+      [
+        ast.StmtWithLine(
+          statement: ast.ExpressionStatement(
+            expression: ast.ConstantArray(..),
+            ..,
+          ),
+          ..,
+        ),
+      ] -> True
+      _ -> False
+    }
+  }
+  assert kept("[1, 'a', -2, null]")
+  assert !kept("[]")
+  assert !kept("[1, , 2]")
+  assert !kept("[1, x]")
+  assert !kept("[1, undefined]")
+  assert !kept("[...'ab']")
+}
+
+pub fn array_of_constants_as_a_class_field_test() {
+  assert text_of(
+      "class A { list = [1, 2]; flags = [!0, void 0] }
+       var a = new A, b = new A; a.list.push(3); JSON.stringify([a, b])",
     )
-    == "'1,-1,1.5,-0,3,-6,2147483648,12n,-4n,text,,café,true,true,null,Infinity,-Infinity'"
-}
-
-pub fn elements_that_are_not_constants_test() {
-  assert result(
-      "
-  const x = 5; let calls = 0; const f = () => ++calls;
-  [[1, , 2], [, 1], [1, ,], [x, 1], [1, x], [...[1, 2], 3], [1, [2, [3]]], [f(), 1, f()], [undefined, 1], [], [-x, 1]]
-    .map(a => a.length + ':' + JSON.stringify(a)).join(' ')
-  ",
-    )
-    == "'3:[1,null,2] 2:[null,1] 2:[1,null] 2:[5,1] 2:[1,5] 3:[1,2,3] 2:[1,[2,[3]]] 3:[1,1,2] 2:[null,1] 0:[] 2:[-5,1]'"
-}
-
-pub fn where_literals_are_used_at_once_test() {
-  assert result(
-      "
-  const f = (...rest) => rest.length + rest.join('');
-  let [a, b = 9] = [1]; [a, b] = [b, a];
-  function d(list = [1, 2]) { list.push(3); return list.length; }
-  class C { own = [1]; static all = [2, 3]; }
-  const c = new C(); c.own.push(5);
-  let keys = ''; for (const k in ['x', 'y']) keys += k;
-  let values = ''; for (const v of [7, 8]) values += v;
-  [a, b, f(...[1, 2]), d(), d(), c.own, new C().own, C.all, keys, values, [3, 1, 2].sort(), [1, 2].includes(2), 'a-b'.split(['-']),
-   ((x) => x`1${[1, 2]}`)((s, v) => v), [1, 2] + '', `${[1, 2]}`, [5] * 2].join(' ')
-  ",
-    )
-    == "'9 1 212 3 3 1,5 1 2,3 01 78 1,2,3 true a,b 1,2 1,2 1,2 10'"
+    == "[{\"list\":[1,2,3],\"flags\":[true,null]},{\"list\":[1,2],\"flags\":[true,null]}]"
 }

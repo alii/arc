@@ -28,7 +28,7 @@ private_define(St, Id, K, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE
     Cells = element(?AGENT_CELLS, St),
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, Kind, Proto, Props, Elems, true}
-          when not is_map_key(?KEY_ID(K), Props) ->
+          when not ?IN_MAP(?KEY_ID(K), Props) ->
             Seq = element(?AGENT_PROP_SEQ, St),
             Cell = {?SOBJECT_TAG, Kind, Proto, Props#{?KEY_ID(K) => ?HIDDEN_ENTRY(K, V, Seq)},
                     Elems, true},
@@ -52,7 +52,7 @@ get_global(St, Lex, K) ->
 
 %% §9.1.1.4.5 setmutablebinding on the global object
 put_global(St, Lex, Global, K, V, Strict) ->
-    case is_map_key(?KEY_ID(K), Lex) of
+    case ?IN_MAP(?KEY_ID(K), Lex) of
         true -> miss;
         false -> put_field(St, Global, K, V, not Strict)
     end.
@@ -469,7 +469,7 @@ define_field(_, _, _, _) -> miss.
 define_numbered(St, Cells, Id, Cell, Idx, V) when ?IS_SHAPED(Cell) ->
     define_numbered(St, Cells, Id, 'arc@rt@obj':as_sobject(arc_rt_store_ffi:opened(Cell)), Idx, V);
 define_numbered(St, Cells, Id, {?SOBJECT_TAG, ?ORDINARY, _, Props, Elems, true} = Cell, Idx, V)
-  when not is_map_key(?INDEX_SLOT(Idx), Props), tuple_size(St) =:= ?AGENT_SIZE ->
+  when not ?IN_MAP(?INDEX_SLOT(Idx), Props), tuple_size(St) =:= ?AGENT_SIZE ->
     Elems1 = arc_rt_elements_ffi:set_numbered(Elems, Idx, V),
     NewCell = setelement(?SOBJECT_ELEMENTS, Cell, Elems1),
     St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
@@ -513,7 +513,7 @@ put_elem(St, Id, Idx, V)
     case arena_get(Id, Cells) of
         {?SARRAY_TAG, Items, Proto} -> put_item(St, Cells, Id, Items, Proto, Idx, V);
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length} = Kind, Proto, Props, Elems, true} = Cell
-          when Props =:= #{}; not is_map_key(?INDEX_SLOT(Idx), Props) ->
+          when Props =:= #{}; not ?IN_MAP(?INDEX_SLOT(Idx), Props) ->
             if
                 Idx < Length ->
                     case elem_overwrite(Elems, Idx, V) of
@@ -569,7 +569,7 @@ put_elem(_, _, _, _) -> miss.
 
 %% to a plain object
 put_numbered(St, Cells, Id, {_, Kind, Proto, Props, Elems, true} = Cell, Idx, V) ->
-    case is_map_key(?INDEX_SLOT(Idx), Props) of
+    case ?IN_MAP(?INDEX_SLOT(Idx), Props) of
         true ->
             put_prop(St, Cells, Id, Cell, {?KEY_INDEX, Idx}, ?INDEX_SLOT(Idx), <<>>, V, true);
         false ->

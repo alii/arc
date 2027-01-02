@@ -1,5 +1,5 @@
 import arc/bytecode/opcode
-import arc/bytecode/packed_ops
+import arc/bytecode/packed_ops.{type PackedOps}
 import arc/compiler
 import arc/internal/tuple_array
 import arc/parser
@@ -11,6 +11,7 @@ import arc/rt/types.{
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
+import gleam/string
 
 fn compile(source: String) -> FuncTemplate {
   let assert Ok(#(body, scopes)) = parser.parse_script(source)
@@ -102,6 +103,20 @@ pub fn sharing_keeps_numbers_as_they_are_test() {
     compile("var xs = [0.5, -0, 0.5, 0, 1e21, -0, -0.5]; f(-0, 0, x * 0.5)")
   assert bytecode.shared(template) == template
 }
+
+// a slice of more than 64 bytes would keep all of the text it was cut from, and
+// count as that much whenever the vm decides if it should collect
+pub fn sharing_cuts_long_names_from_the_source_test() {
+  let name = string.repeat("long", 40)
+  let template =
+    compile("x." <> name <> " = '" <> name <> "'; // and a good deal more")
+  use share <- list.each([bytecode.shared, bytecode.shared_alone])
+  assert longest_text_behind(share(template).bytecode) == 160
+}
+
+/// the most bytes that one text in `literals` keeps
+@external(erlang, "arc_test_ffi", "longest_text_behind")
+fn longest_text_behind(literals: PackedOps) -> Int
 
 fn all_template_sites(t: FuncTemplate) -> List(Int) {
   let own =

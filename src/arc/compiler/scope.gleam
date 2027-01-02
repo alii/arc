@@ -2,6 +2,7 @@ import arc/bytecode/lexical.{
   type LexicalRef, type LexicalRefs, type LexicalSlots,
 }
 import arc/compiler/name_id.{type NameId}
+import arc/internal/quick_dict
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -280,20 +281,24 @@ pub fn eval_vars_name(id: ScopeId) -> String {
 
 /// what a name means to code in the scope `from`
 pub fn lookup(from: Scope, name: String) -> Resolution {
-  let #(target, within) = case dict.get(from.visible, name_id.of(name)) {
+  let #(target, within) = case quick_dict.get(from.visible, name_id.of(name)) {
     Ok(Binding(slot:, kind:, boxed:, once:, declared_kind:, within:)) -> #(
       Local(slot:, boxed:, once:, kind:, declared_kind:),
       within,
     )
     Error(Nil) -> #(Global(name), 0)
   }
-  case list.take(from.holders, list.length(from.holders) - within) {
+  case from.holders {
     [] -> Plain(target)
-    crossed ->
-      WithChain(
-        crossed: list.map(crossed, crossed_in(from, _)),
-        fallback: target,
-      )
+    holders ->
+      case list.take(holders, list.length(holders) - within) {
+        [] -> Plain(target)
+        crossed ->
+          WithChain(
+            crossed: list.map(crossed, crossed_in(from, _)),
+            fallback: target,
+          )
+      }
   }
 }
 
@@ -303,7 +308,7 @@ fn crossed_in(scope: Scope, holder: Holder) -> Crossed {
 
 /// where code in the scope has one of its holders
 pub fn holder_ref(scope: Scope, holder: Holder) -> SlotRef {
-  let assert Ok(binding) = dict.get(scope.visible, holder.variable)
+  let assert Ok(binding) = quick_dict.get(scope.visible, holder.variable)
     as "scope: a holder that the code around it doesn't see"
   binding_ref(binding)
 }
@@ -313,7 +318,7 @@ pub fn holder_ref(scope: Scope, holder: Holder) -> SlotRef {
 pub fn find(scope: Scope, name: String) -> Option(Binding) {
   let id = name_id.of(name)
   case is_function_kind(scope.kind) {
-    True -> dict.get(scope.visible, id) |> option.from_result
+    True -> quick_dict.get(scope.visible, id) |> option.from_result
     False ->
       list.find(scope.declares, fn(declaration) { declaration.name == id })
       |> option.from_result
@@ -360,7 +365,7 @@ pub fn binding_ref(b: Binding) -> SlotRef {
 pub fn lexical_slot_in(info: FunctionInfo, ref: LexicalRef) -> Option(Int) {
   case lexical.slot_of(info.lexical, ref) {
     Some(slot) -> Some(slot)
-    None -> dict.get(info.lexical_captures, ref) |> option.from_result
+    None -> quick_dict.get(info.lexical_captures, ref) |> option.from_result
   }
 }
 
@@ -370,7 +375,10 @@ pub fn lexical_capture_parent_slots(
   parent: FunctionInfo,
 ) -> List(Int) {
   use ref <- list.filter_map(lexical.all_lexical_refs)
-  use <- bool.guard(!dict.has_key(child.lexical_captures, ref), Error(Nil))
+  use <- bool.guard(
+    !quick_dict.has_key(child.lexical_captures, ref),
+    Error(Nil),
+  )
   case lexical.slot_of(parent.lexical, ref) {
     Some(parent_slot) -> Ok(parent_slot)
     None ->
@@ -379,13 +387,13 @@ pub fn lexical_capture_parent_slots(
 }
 
 pub fn function_info(tree: ScopeTree, scope_id: ScopeId) -> FunctionInfo {
-  let assert Ok(info) = dict.get(tree.functions, scope_id)
+  let assert Ok(info) = quick_dict.get(tree.functions, scope_id)
     as "scope.function_info: not a function scope"
   info
 }
 
 pub fn get(tree: ScopeTree, scope_id: ScopeId) -> Scope {
-  let assert Ok(scope) = dict.get(tree.scopes, scope_id)
+  let assert Ok(scope) = quick_dict.get(tree.scopes, scope_id)
     as "scope.get: unknown ScopeId"
   scope
 }

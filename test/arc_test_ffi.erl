@@ -1,5 +1,5 @@
 -module(arc_test_ffi).
--export([words/1, referenced_bytes/1, main/0]).
+-export([words/1, referenced_bytes/1, longest_text_behind/1, main/0]).
 
 main() ->
     GleamFiles = filelib:wildcard("**/*.gleam", "test"),
@@ -320,5 +320,11 @@ is_slow_test(Name) ->
     lists:any(fun(P) -> binary:match(Name, P) =/= nomatch end, Slow).
 
 words(Term) -> erts_debug:size_shared(Term).
+
+longest_text_behind(Text) when is_binary(Text) -> binary:referenced_byte_size(Text);
+longest_text_behind(Parts) when is_tuple(Parts) ->
+    lists:max([0 | [longest_text_behind(Part) || Part <- tuple_to_list(Parts)]]);
+longest_text_behind([_Bytes | Literals]) -> longest_text_behind(Literals);
+longest_text_behind(_) -> 0.
 
 referenced_bytes(S) -> binary:referenced_byte_size(arc_rt_js_string_ffi:text(S)).

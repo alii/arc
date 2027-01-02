@@ -745,7 +745,7 @@ of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_H
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
                 set_has -> ?GO(?NEXT, ?TABLE_HAS(K, Table), St);
-                set_add when is_map_key(K, element(?ORDERED_ENTRIES, Table)) ->
+                set_add when ?IN_MAP(K, element(?ORDERED_ENTRIES, Table)) ->
                     ?GO(?NEXT, This, St);
                 set_add when not is_float(Key) ->
                     case ?IS_FEW(Table) andalso ?PLACE_IN_FEW(K, Table) > 0 of
@@ -776,11 +776,11 @@ of_weak(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which)
                         #{Key := V} -> ?GO(?NEXT, V, St);
                         _ -> ?GO(?NEXT, undefined, St)
                     end;
-                weak_map_has -> ?GO(?NEXT, is_map_key(Key, Entries), St);
+                weak_map_has -> ?GO(?NEXT, ?IN_MAP(Key, Entries), St);
                 weak_map_set when More =/= [] ->
                     Kind = {?WEAKMAPOBJ_TAG, Entries#{Key => hd(More)}},
                     ?GO(?NEXT, This, St, with_kind(A, This, Cell, Kind));
-                weak_map_delete when is_map_key(Key, Entries) ->
+                weak_map_delete when ?IN_MAP(Key, Entries) ->
                     Kind = {?WEAKMAPOBJ_TAG, maps:remove(Key, Entries)},
                     ?GO(?NEXT, true, St, with_kind(A, This, Cell, Kind));
                 weak_map_delete -> ?GO(?NEXT, false, St);
@@ -788,12 +788,12 @@ of_weak(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which)
             end;
         {?SOBJECT_TAG, {?WEAKSETOBJ_TAG, Entries}, _, _, _, _} = Cell ->
             case Which of
-                weak_set_has -> ?GO(?NEXT, is_map_key(Key, Entries), St);
-                weak_set_add when is_map_key(Key, Entries) -> ?GO(?NEXT, This, St);
+                weak_set_has -> ?GO(?NEXT, ?IN_MAP(Key, Entries), St);
+                weak_set_add when ?IN_MAP(Key, Entries) -> ?GO(?NEXT, This, St);
                 weak_set_add ->
                     Kind = {?WEAKSETOBJ_TAG, Entries#{Key => nil}},
                     ?GO(?NEXT, This, St, with_kind(A, This, Cell, Kind));
-                weak_set_delete when is_map_key(Key, Entries) ->
+                weak_set_delete when ?IN_MAP(Key, Entries) ->
                     Kind = {?WEAKSETOBJ_TAG, maps:remove(Key, Entries)},
                     ?GO(?NEXT, true, St, with_kind(A, This, Cell, Kind));
                 weak_set_delete -> ?GO(?NEXT, false, St);

@@ -252,7 +252,7 @@ typed(typed_array_prototype_fill, St, View, This, [V | Args]) ->
         {From, Count} ->
             case ?ELEMENTS:encode(Kind, [V]) of
                 {?SOME, Bytes} ->
-                    Filled = binary:copy(Bytes, Count),
+                    Filled = arc_rt_utf8_ffi:repeat(Bytes, Count),
                     {This, written(St, Buffer, Storage, Offset + From * Size, Filled)};
                 ?NONE -> not_plain
             end;
