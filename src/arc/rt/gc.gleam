@@ -62,7 +62,7 @@ fn roots_with(
   full full: Bool,
 ) -> List(Int) {
   let Store(
-    regexp_statics: _,
+    callees: _,
     shapes: _,
     next_shape: _,
     // ics are validated on use, so weak
@@ -286,7 +286,13 @@ fn push_objkind_refs(kind: ObjKind, acc: List(Int)) -> List(Int) {
     MapIterator(target:, index: _, kind: _) -> [target.id, ..acc]
     SetIterator(target:, index: _, kind: _) -> [target.id, ..acc]
     StringIterator(source: _, index: _) -> acc
-    RegExpStringIterator(matcher:, subject: _, step: _) -> [matcher.id, ..acc]
+    RegExpStringIterator(subject: _, step:) ->
+      case step {
+        types.MatchByExec(matcher:, global: _) -> [matcher.id, ..acc]
+        types.MatchFrom(matcher: SObject(proto:, ..), ..) ->
+          push_optional_handle(proto, acc)
+        types.MatchFrom(..) | types.MatchesDone -> acc
+      }
     PromiseObj(state:, is_handled: _) -> push_promise_state_refs(state, acc)
     GeneratorObj(data:) -> [data.id, ..acc]
     AsyncGeneratorObj(data:) -> [data.id, ..acc]
@@ -628,9 +634,9 @@ fn collect_above_kept(
     cells:,
     next_id:,
     gc_at: next_id + meta.gc_threshold,
-    callees: keep_callees(st.callees, cells),
     store: Store(
       ..store,
+      callees: keep_callees(store.callees, cells),
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
       plain_write_protos: dict.new(),
       microtasks: list.fold(

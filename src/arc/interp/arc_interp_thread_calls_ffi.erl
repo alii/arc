@@ -306,6 +306,13 @@ call_native(_, St, ?ENV, Site, [That], This,
     Order = 'arc@rt@builtins@intl_collate':default_compare(arc_rt_js_string_ffi:text(This),
                                                            arc_rt_js_string_ffi:text(That)),
     ?GO(?NEXT, Order, St);
+call_native(Fn, St, ?ENV, Site, [{?HANDLE_TAG, _} = Regexp | More] = Args, This,
+            {string_n, Which} = Token)
+  when ?IS_STR(This),
+       Which =:= string_prototype_match orelse Which =:= string_prototype_replace
+         orelse Which =:= string_prototype_split orelse Which =:= string_prototype_match_all
+         orelse Which =:= string_prototype_search orelse Which =:= string_prototype_replace_all ->
+    ?PLAINLY(arc_rt_regexp_ffi:string_method(Which, A, This, Regexp, More));
 call_native(Fn, St, ?ENV, Site, Args, This, {string_n, Which} = Token) when is_binary(This) ->
     case arc_rt_string_ffi:ascii_method(Which, This, Args) of
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
@@ -381,6 +388,14 @@ call_native(Fn, St, ?ENV, Site, [_ | _] = Args, This, {Group, Which} = Token)
         miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
         V -> ?GO(?NEXT, V, St)
     end;
+call_native(Fn, St, ?ENV, Site, [S | _] = Args, {?HANDLE_TAG, _} = This,
+            {reg_exp_n, reg_exp_prototype_test} = Token)
+  when ?IS_STR(S) ->
+    ?PLAINLY(arc_rt_regexp_ffi:test(A, This, S));
+call_native(Fn, St, ?ENV, Site, [S | _] = Args, {?HANDLE_TAG, _} = This,
+            {reg_exp_n, reg_exp_prototype_exec} = Token)
+  when ?IS_STR(S) ->
+    ?PLAINLY(arc_rt_regexp_ffi:exec(A, This, S));
 call_native(Fn, St, ?ENV, Site, [Key] = Args, This,
             {object_n, object_prototype_has_own_property} = Token) ->
     case arc_interp_prop_ffi:has_own(A, This, Key) of

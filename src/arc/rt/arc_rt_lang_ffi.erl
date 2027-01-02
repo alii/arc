@@ -166,6 +166,8 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
             end;
         _ -> iter_miss
     end;
+iter_step_with(?TOKEN_MATCHES_NEXT, {?REGEXPSTRINGITERATOR_TAG, _, _}, St, _, IterId, IterCell) ->
+    arc_rt_regexp_ffi:next_match(St, IterId, IterCell);
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
 %% unobserved for-of state {arc_iter, Target, Index, NextFn, View}; strings index by

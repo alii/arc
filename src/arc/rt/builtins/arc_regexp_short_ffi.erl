@@ -472,7 +472,8 @@ loop(L, P, B, Caps, Fuel, Back, {Body, K, Min, _, Greed} = Loop, N) ->
            end
     end.
 
--compile({inline, [before/2, upcoming/1, is_word/1, go_back/6, past/2, dropped/2]}).
+-compile({inline, [before/2, upcoming/1, is_word/1, go_back/6, past/2, dropped/2, last/2, done/1,
+                   stopped/4]}).
 
 before(_, 0) -> none;
 before(B, P) ->
@@ -500,15 +501,12 @@ run(?SHORT, Bin, Offset, Sticky, Groups) when Anchored; Sticky ->
         _ -> within(?GLANCE, Match, Bin, Offset, Groups)
     end;
 run(Short, Bin, Offset, _, Groups) ->
-    if byte_size(Bin) - Offset =< ?WINDOW -> only(all(Short, Bin, Offset, Groups, 1, ?WINDOW));
+    if byte_size(Bin) - Offset =< ?WINDOW ->
+           from(Short, Bin, Offset, Groups, 1, ?WINDOW, only_one);
        %% a loop's, and its next match tends to be near
-       Offset > 0 -> only(all(Short, Bin, Offset, Groups, 1, ?REACH));
+       Offset > 0 -> from(Short, Bin, Offset, Groups, 1, ?REACH, only_one);
        true -> give_up
     end.
-
-only({done, [Found]}) -> Found;
-only({done, []}) -> no_match;
-only(_) -> give_up.
 
 %% most runs from a known start are over in a few bytes
 within(Bytes, Match, Bin, Offset, Groups) ->
@@ -549,9 +547,10 @@ groups(N, Groups, Caps) ->
 %% last first, or {stopped, Why, At, Left, Found} where pcre is to go on from. Why
 %% is far when nothing started within reach
 
-all(Short, Bin, Offset, Groups, Left) -> all(Short, Bin, Offset, Groups, Left, ?REACH).
+all(Short, Bin, Offset, Groups, Left) -> from(Short, Bin, Offset, Groups, Left, ?REACH, []).
 
-all(#short{match = Match, first = First, kind = Kind}, Bin, Offset, Groups, Left, Reach) ->
+%% Found is what there is already, or only_one for what run/5 gives
+from(#short{match = Match, first = First, kind = Kind}, Bin, Offset, Groups, Left, Reach, Found) ->
     {W0, W1, W2} = case First of
         any -> {-1, -1, -1};
         _ -> First
@@ -560,14 +559,23 @@ all(#short{match = Match, first = First, kind = Kind}, Bin, Offset, Groups, Left
     case Kind of
         one ->
             <<_:Offset/binary, Rest/binary>> = Bin,
-            ones(Rest, Offset, Reach, Left, [], W0, W1, W2, Passes);
+            ones(Rest, Offset, Reach, Left, Found, W0, W1, W2, Passes);
         some ->
             <<_:Offset/binary, Rest/binary>> = Bin,
-            runs(Rest, Offset, outside, Reach, Left, [], W0, W1, W2, Passes);
+            runs(Rest, Offset, outside, Reach, Left, Found, W0, W1, W2, Passes);
         other ->
-            walk(more, Offset, Reach, ?FUEL, Left, [], none, Bin, Match, Groups, First =:= any,
+            walk(more, Offset, Reach, ?FUEL, Left, Found, none, Bin, Match, Groups, First =:= any,
                  W0, W1, W2, Passes)
     end.
+
+last(Match, only_one) -> Match;
+last(Match, Found) -> {done, [Match | Found]}.
+
+done(only_one) -> no_match;
+done(Found) -> {done, Found}.
+
+stopped(_, _, _, only_one) -> give_up;
+stopped(Why, At, Left, Found) -> {stopped, Why, At, Left, Found}.
 
 %% no match can start with it
 -define(OUT(C),
@@ -580,23 +588,23 @@ all(#short{match = Match, first = First, kind = Kind}, Bin, Offset, Groups, Left
 ones(<<A, B, C, D, Rest/binary>>, P, Reach, Left, Found, W0, W1, W2, Passes)
   when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
     if Reach > 4 -> ones(Rest, P + 4, Reach - 4, Left, Found, W0, W1, W2, Passes);
-       true -> {stopped, far, P + 4, Left, Found}
+       true -> stopped(far, P + 4, Left, Found)
     end;
 ones(<<C, Rest/binary>>, P, Reach, Left, Found, W0, W1, W2, Passes) when ?OUT(C) ->
     ones(Rest, P + 1, Reach, Left, Found, W0, W1, W2, Passes);
 ones(<<C, Rest/binary>>, P, _, Left, Found, W0, W1, W2, Passes) when C < 128 ->
-    Found1 = [{match, {P, 1}, []} | Found],
-    if Left =:= 1 -> {done, Found1};
-       true -> ones(Rest, P + 1, ?REACH, Left - 1, Found1, W0, W1, W2, Passes)
+    Match = {match, {P, 1}, []},
+    if Left =:= 1 -> last(Match, Found);
+       true -> ones(Rest, P + 1, ?REACH, Left - 1, [Match | Found], W0, W1, W2, Passes)
     end;
-ones(<<>>, _, _, _, Found, _, _, _, _) -> {done, Found};
-ones(_, P, _, Left, Found, _, _, _, _) -> {stopped, give_up, P, Left, Found}.
+ones(<<>>, _, _, _, Found, _, _, _, _) -> done(Found);
+ones(_, P, _, Left, Found, _, _, _, _) -> stopped(give_up, P, Left, Found).
 
 %% Start is where the run being read began
 runs(<<A, B, C, D, Rest/binary>>, P, outside, Reach, Left, Found, W0, W1, W2, Passes)
   when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
     if Reach > 4 -> runs(Rest, P + 4, outside, Reach - 4, Left, Found, W0, W1, W2, Passes);
-       true -> {stopped, far, P + 4, Left, Found}
+       true -> stopped(far, P + 4, Left, Found)
     end;
 runs(<<A, B, C, D, Rest/binary>>, P, Start, Reach, Left, Found, W0, W1, W2, Passes)
   when is_integer(Start), ?TAKEN(A), ?TAKEN(B), ?TAKEN(C), ?TAKEN(D) ->
@@ -610,14 +618,14 @@ runs(<<C, Rest/binary>>, P, Start, Reach, Left, Found, W0, W1, W2, Passes)
     runs(Rest, P + 1, Start, Reach, Left, Found, W0, W1, W2, Passes);
 runs(<<C, Rest/binary>>, P, Start, Reach, Left, Found, W0, W1, W2, Passes)
   when is_integer(Start), ?OUT(C) ->
-    Found1 = [{match, {Start, P - Start}, []} | Found],
-    if Left =:= 1 -> {done, Found1};
-       true -> runs(Rest, P + 1, outside, Reach, Left - 1, Found1, W0, W1, W2, Passes)
+    Match = {match, {Start, P - Start}, []},
+    if Left =:= 1 -> last(Match, Found);
+       true -> runs(Rest, P + 1, outside, Reach, Left - 1, [Match | Found], W0, W1, W2, Passes)
     end;
-runs(<<>>, _, outside, _, _, Found, _, _, _, _) -> {done, Found};
-runs(<<>>, P, Start, _, _, Found, _, _, _, _) -> {done, [{match, {Start, P - Start}, []} | Found]};
-runs(_, P, outside, _, Left, Found, _, _, _, _) -> {stopped, give_up, P, Left, Found};
-runs(_, _, Start, _, Left, Found, _, _, _, _) -> {stopped, give_up, Start, Left, Found}.
+runs(<<>>, _, outside, _, _, Found, _, _, _, _) -> done(Found);
+runs(<<>>, P, Start, _, _, Found, _, _, _, _) -> last({match, {Start, P - Start}, []}, Found);
+runs(_, P, outside, _, Left, Found, _, _, _, _) -> stopped(give_up, P, Left, Found);
+runs(_, _, Start, _, Left, Found, _, _, _, _) -> stopped(give_up, Start, Left, Found).
 
 -define(RUN, Bin, Match, Groups, Ends, W0, W1, W2, Passes).
 
@@ -627,42 +635,43 @@ runs(_, _, Start, _, Left, Found, _, _, _, _) -> {stopped, give_up, Start, Left,
 walk([A, B, C, D | L], P, Reach, Fuel, Left, Found, Widened, ?RUN)
   when ?OUT(A), ?OUT(B), ?OUT(C), ?OUT(D) ->
     if Reach > 4 -> walk(L, P + 4, Reach - 4, Fuel, Left, Found, Widened, ?RUN);
-       true -> {stopped, far, P + 4, Left, Found}
+       true -> stopped(far, P + 4, Left, Found)
     end;
 walk([C | L], P, Reach, Fuel, Left, Found, Widened, ?RUN) when ?OUT(C) ->
     walk(L, P + 1, Reach, Fuel, Left, Found, Widened, ?RUN);
 walk(more, P, Reach, Fuel, Left, Found, Widened, ?RUN) ->
     <<_:P/binary, Rest/binary>> = Bin,
     case passed(Rest, P, Reach, W0, W1, W2, Passes) of
-        {far, At} -> {stopped, far, At, Left, Found};
+        {far, At} -> stopped(far, At, Left, Found);
         At ->
             walk(window(Bin, At, ?GLANCE), At, Reach - (At - P), Fuel, Left, Found, Widened, ?RUN)
     end;
-walk([], _, _, _, _, Found, _, _, _, _, false, _, _, _, _) -> {done, Found};
+walk([], _, _, _, _, Found, _, _, _, _, false, _, _, _, _) -> done(Found);
 walk(L, P, Reach, Fuel, Left, Found, Widened, ?RUN) ->
     try Match(L, P, Bin, [], Fuel, []) of
         [End | Caps] ->
-            Found1 = [matched(P, End, Groups, Caps) | Found],
-            if Left =:= 1 -> {done, Found1};
+            Hit = matched(P, End, Groups, Caps),
+            if Left =:= 1 -> last(Hit, Found);
                End > P ->
-                   walk(dropped(End - P, L), End, ?REACH, ?FUEL, Left - 1, Found1, Widened, ?RUN);
-               true -> step(L, P, ?REACH, ?FUEL, Left - 1, Found1, Widened, ?RUN)
+                   walk(dropped(End - P, L), End, ?REACH, ?FUEL, Left - 1, [Hit | Found], Widened,
+                        ?RUN);
+               true -> step(L, P, ?REACH, ?FUEL, Left - 1, [Hit | Found], Widened, ?RUN)
             end;
         Fuel1 -> step(L, P, Reach - 1, Fuel1, Left, Found, Widened, ?RUN)
     catch
         throw:more when Widened =/= P ->
             walk(window(Bin, P, ?WINDOW), P, Reach, Fuel, Left, Found, P, ?RUN);
-        throw:_ -> {stopped, give_up, P, Left, Found}
+        throw:_ -> stopped(give_up, P, Left, Found)
     end.
 
 %% past a place where nothing, or only an empty match, started
-step([], _, _, _, _, Found, _, _, _, _, _, _, _, _, _) -> {done, Found};
+step([], _, _, _, _, Found, _, _, _, _, _, _, _, _, _) -> done(Found);
 step(_, P, Reach, _, Left, Found, _, _, _, _, _, _, _, _, _) when Reach =< 0 ->
-    {stopped, far, P, Left, Found};
+    stopped(far, P, Left, Found);
 step([C | L], P, Reach, Fuel, Left, Found, Widened, ?RUN) when C < 128 ->
     walk(L, P + 1, Reach, Fuel, Left, Found, Widened, ?RUN);
 step(_, P, _, _, Left, Found, _, Bin, _, _, _, _, _, _, _) ->
-    {stopped, give_up, arc_bytes_ffi:next_char_boundary(Bin, P), Left, Found}.
+    stopped(give_up, arc_bytes_ffi:next_char_boundary(Bin, P), Left, Found).
 
 dropped(0, L) -> L;
 dropped(N, [_, _, _, _ | L]) when N >= 4 -> dropped(N - 4, L);

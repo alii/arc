@@ -260,7 +260,7 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
                                 ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED)),
                   call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))).
 -define(GET_ON_KNOWN,
-        ?ON_KNOWN(case element(Place, A#agent.callees) of
+        ?ON_KNOWN(case element(Place, ?CALLEES(A)) of
                       Left when P =:= At, element(1, Left) =:= Id1 -> ?GO1(N, Known, St);
                       _ -> ?ON_ABOVE(walk_hashed, ?PUSH_MORE, ?PUSH_FOUND, ?PUSH_MISSED)
                   end,
