@@ -3307,8 +3307,7 @@ fn emit_chain(
     ast.MemberExpression(_, obj, ast.Bracket(prop))
     | ast.OptionalMemberExpression(_, obj, ast.Bracket(prop)) -> {
       use e <- result.try(emit_chain_object(e, expr, obj, exits))
-      use e <- result.map(emit_expr(e, prop))
-      emit_op(e, opcode.GetElem)
+      emit_get_bracket(e, prop)
     }
     // non-optional call after an optional link, e.g. a?.b.m(x)
     ast.CallExpression(_, callee, args) -> {
@@ -3366,14 +3365,56 @@ fn emit_chain_callee(
     ast.MemberExpression(_, obj, ast.Bracket(key))
     | ast.OptionalMemberExpression(_, obj, ast.Bracket(key)) -> {
       use e <- result.try(emit_chain_object(e, callee, obj, exits))
-      use e <- result.map(emit_expr(e, key))
-      #(MethodCall, emit_get_elem_method(e))
+      use e <- result.map(emit_get_bracket_keep(e, key))
+      #(MethodCall, e)
     }
     ast.ParenthesizedExpression(..) -> emit_callee_in_parens(e, callee)
     other -> {
       use e <- result.map(emit_chain(e, other, exits))
       #(PlainCall, e)
     }
+  }
+}
+
+// [obj] -> [value] for obj[key]
+fn emit_get_bracket(
+  e: Emitter,
+  key: ast.Expression,
+) -> Result(Emitter, EmitError) {
+  case field_name(key) {
+    Some(name) -> Ok(emit_get_field(e, name))
+    None -> {
+      use e <- result.map(emit_expr(e, key))
+      emit_op(e, opcode.GetElem)
+    }
+  }
+}
+
+// [obj] -> [method, obj] for obj[key]()
+fn emit_get_bracket_keep(
+  e: Emitter,
+  key: ast.Expression,
+) -> Result(Emitter, EmitError) {
+  case field_name(key) {
+    Some(name) -> Ok(emit_get_field_keep(e, name))
+    None -> {
+      use e <- result.map(emit_expr(e, key))
+      emit_get_elem_method(e)
+    }
+  }
+}
+
+// a['some-name'] is read like a.name, save for an index and for what stands for
+// a private name after a dot
+fn field_name(key: ast.Expression) -> Option(String) {
+  case key {
+    ast.StringLiteral(value:, ..) ->
+      case <<value:utf8>> {
+        <<first, _:bits>> if first != 0x23 && { first < 0x30 || first > 0x39 } ->
+          Some(value)
+        _ -> None
+      }
+    _ -> None
   }
 }
 
@@ -3916,8 +3957,8 @@ fn emit_call(
 
     ast.MemberExpression(_, obj, ast.Bracket(key)) -> {
       use e <- result.try(emit_expr(e, obj))
-      use e <- result.try(emit_expr(e, key))
-      emit_call_args(emit_get_elem_method(e), args, MethodCall)
+      use e <- result.try(emit_get_bracket_keep(e, key))
+      emit_call_args(e, args, MethodCall)
     }
 
     // runtime check for direct eval
@@ -3977,8 +4018,7 @@ fn emit_member(
     }
     _, ast.Bracket(key) -> {
       use e <- result.try(emit_expr(e, object))
-      use e <- result.map(emit_expr(e, key))
-      emit_op(e, opcode.GetElem)
+      emit_get_bracket(e, key)
     }
   }
 }
