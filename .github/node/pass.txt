@@ -1,9 +1,13 @@
+es-module/test-cjs-defer-static-import-eval.mjs
 es-module/test-cjs-esm-warn.js
 es-module/test-cjs-legacyMainResolve.js
 es-module/test-cjs-prototype-pollution.js
+es-module/test-defer-import-eval-with-tla.mjs
 es-module/test-defer-import-eval.mjs
 es-module/test-defer-import-json-module.mjs
+es-module/test-defer-import-text-module.mjs
 es-module/test-defer-import-with-module-tree.mjs
+es-module/test-defer-import-with-regular-import.mjs
 es-module/test-disable-require-module-with-detection.js
 es-module/test-dynamic-import-script-lifetime.js
 es-module/test-esm-assert-strict.mjs
@@ -115,7 +119,16 @@ es-module/test-esm-wasm-reject-wasm-import-names.mjs
 es-module/test-esm-wasm-reject-wasm-js-export-names.mjs
 es-module/test-esm-wasm-reject-wasm-js-import-module.mjs
 es-module/test-esm-wasm-reject-wasm-js-import-names.mjs
+es-module/test-esm-wasm-source-phase-dynamic.mjs
+es-module/test-esm-wasm-source-phase-identity.mjs
+es-module/test-esm-wasm-source-phase-no-execute-dynamic.mjs
+es-module/test-esm-wasm-source-phase-no-execute.mjs
+es-module/test-esm-wasm-source-phase-not-defined-dynamic.mjs
+es-module/test-esm-wasm-source-phase-not-defined-static.mjs
+es-module/test-esm-wasm-source-phase-static.mjs
 es-module/test-esm-wasm-top-level-execution.mjs
+es-module/test-esm-wasm-vm-source-phase-dynamic.mjs
+es-module/test-esm-wasm-vm-source-phase-static.mjs
 es-module/test-esm-windows.js
 es-module/test-import-cjs-jitless.mjs
 es-module/test-import-module-conditional-exports-module.mjs
@@ -167,9 +180,9 @@ es-module/test-vm-compile-function-leak.js
 es-module/test-vm-compile-function-lineoffset.js
 es-module/test-vm-main-context-default-loader-eval.js
 es-module/test-vm-main-context-default-loader.js
+es-module/test-vm-synthetic-module-leak.js
 es-module/test-wasm-memory-out-of-bound.js
 es-module/test-wasm-simple.js
-es-module/test-vm-synthetic-module-leak.js
 sequential/test-child-process-emfile.js
 sequential/test-child-process-execsync.js
 sequential/test-child-process-exit.js
@@ -1513,6 +1526,7 @@ test-internal-errors.js
 test-internal-fs-syncwritestream.js
 test-internal-fs.js
 test-internal-module-require.js
+test-internal-module-wrap.js
 test-internal-modules.js
 test-internal-net-isLoopback.js
 test-internal-only-binding.js
@@ -2408,6 +2422,7 @@ test-vm-module-link.js
 test-vm-module-linkmodulerequests-circular.js
 test-vm-module-linkmodulerequests-deep.js
 test-vm-module-linkmodulerequests.js
+test-vm-module-modulerequests.js
 test-vm-module-reevaluate.js
 test-vm-module-referrer-realm.mjs
 test-vm-module-synthetic.js

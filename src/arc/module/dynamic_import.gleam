@@ -1,6 +1,6 @@
 // §13.3.10 import calls, where a failure rejects the promise
 
-import arc/bytecode/error_kind.{SyntaxError, TypeError}
+import arc/bytecode/error_kind.{TypeError}
 import arc/bytecode/key
 import arc/bytecode/names
 import arc/parser/ast.{type ImportAttribute, ImportAttribute}
@@ -25,8 +25,11 @@ const evaluation_phase_marker = "evaluation"
 
 const defer_phase_marker = "defer"
 
+const source_phase_marker = "source"
+
 pub type HookPhase {
   EagerPhase
+  SourcePhase
   DeferPhase(fulfill: JsVal, reject: JsVal)
 }
 
@@ -67,6 +70,7 @@ pub fn encode_hook_args(call: HookCall) -> List(JsVal) {
   let HookCall(specifier:, referrer:, attributes:, phase:) = call
   let #(marker, fulfill, reject) = case phase {
     EagerPhase -> #(evaluation_phase_marker, mk_undefined(), mk_undefined())
+    SourcePhase -> #(source_phase_marker, mk_undefined(), mk_undefined())
     DeferPhase(fulfill:, reject:) -> #(defer_phase_marker, fulfill, reject)
   }
   let head = [
@@ -111,6 +115,7 @@ fn parse_phase(
 ) -> Result(HookPhase, HookArgError) {
   case string_arg(marker), classify(fulfill), classify(reject) {
     Some(m), _, _ if m == evaluation_phase_marker -> Ok(EagerPhase)
+    Some(m), _, _ if m == source_phase_marker -> Ok(SourcePhase)
     Some(m), KUndef, _ if m == defer_phase_marker -> Error(MissingResolve)
     Some(m), _, KUndef if m == defer_phase_marker -> Error(MissingReject)
     Some(m), _, _ if m == defer_phase_marker -> Ok(DeferPhase(fulfill:, reject:))
@@ -140,13 +145,24 @@ pub fn import_call(
   specifier: JsVal,
   options: JsVal,
 ) -> #(JsVal, Agent) {
+  settled_import_call(st, referrer, specifier, options, EagerPhase)
+}
+
+// one that settles with what the host's hook gives
+fn settled_import_call(
+  st: Agent,
+  referrer: Option(String),
+  specifier: JsVal,
+  options: JsVal,
+  phase: HookPhase,
+) -> #(JsVal, Agent) {
   use request, promise, st <- with_import_request(st, specifier, options)
   let hook_args =
     encode_hook_args(HookCall(
       specifier: request.specifier,
       referrer:,
       attributes: request.attributes,
-      phase: EagerPhase,
+      phase:,
     ))
   use st <- enqueue_import_job(st, promise)
   call_host_hook(st, hook_args)
@@ -177,20 +193,12 @@ pub fn defer_import_call(
   }
 }
 
-pub fn source_import_call(st: Agent, specifier: JsVal) -> #(JsVal, Agent) {
-  use _request, promise, st <- with_import_request(
-    st,
-    specifier,
-    mk_undefined(),
-  )
-  use st <- enqueue_import_job(st, promise)
-  let #(err, st) =
-    rt_val.new_error(
-      st,
-      SyntaxError,
-      "Module has no source phase representation",
-    )
-  #(Error(err), st)
+pub fn source_import_call(
+  st: Agent,
+  referrer: Option(String),
+  specifier: JsVal,
+) -> #(JsVal, Agent) {
+  settled_import_call(st, referrer, specifier, mk_undefined(), SourcePhase)
 }
 
 // modulerequest record

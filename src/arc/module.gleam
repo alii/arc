@@ -491,14 +491,18 @@ pub fn link_for_evaluation(
   st: Agent,
   bundle: ModuleBundle,
 ) -> #(Result(LinkedBundle, JsVal), Agent) {
-  link_for_evaluation_reusing(st, bundle, dict.new(), dict.new())
+  link_for_evaluation_reusing(st, bundle, dict.new(), dict.new(), None)
 }
 
+/// `evaluate_deferred` is for a host that evaluates modules itself. It gets the
+/// specifier of a module that was imported with `defer` and throws into the agent
+/// if that fails
 pub fn link_for_evaluation_reusing(
   st: Agent,
   bundle: ModuleBundle,
   preexisting: Dict(String, Handle),
   preexisting_deferred: Dict(String, Handle),
+  evaluate_deferred: Option(fn(Agent, String) -> Agent),
 ) -> #(Result(LinkedBundle, JsVal), Agent) {
   let lg = linkable_of_bundle(bundle)
   case linkable.validate(lg) {
@@ -530,10 +534,14 @@ pub fn link_for_evaluation_reusing(
         None -> {
           let #(linked, deferred_to_fill, st) =
             build_linked(st, bundle, pre, preexisting_deferred)
+          let evaluate =
+            option.unwrap(evaluate_deferred, fn(st, spec) {
+              ensure_deferred_evaluated(st, bundle, linked, spec)
+            })
           let st =
             list.fold(deferred_to_fill, st, fn(st, pair) {
               let #(spec, proxy) = pair
-              fill_deferred_namespace(st, bundle, linked, spec, proxy)
+              fill_deferred_namespace(st, linked, spec, proxy, evaluate)
             })
           let st =
             instantiate_hoisted_functions(
@@ -651,7 +659,10 @@ pub fn get_or_create_deferred_namespace(
     )
     Error(Nil) -> {
       let #(proxy, st) = reserve_cell(st)
-      let st = fill_deferred_namespace(st, bundle, linked, spec, proxy)
+      let st =
+        fill_deferred_namespace(st, linked, spec, proxy, fn(st, spec) {
+          ensure_deferred_evaluated(st, bundle, linked, spec)
+        })
       #(Ok(proxy), st)
     }
   }
@@ -1408,10 +1419,10 @@ fn default_export_value(
 // fills a proxy whose traps evaluate the module and then forward
 fn fill_deferred_namespace(
   st: Agent,
-  bundle: ModuleBundle,
   linked: Linked,
   spec: String,
   proxy: Handle,
+  evaluate: fn(Agent, String) -> Agent,
 ) -> Agent {
   let lm =
     dict.get(linked.modules, spec)
@@ -1448,7 +1459,7 @@ fn fill_deferred_namespace(
       DeferredTrap("ownKeys", 1, ReflectOwnKeys, always_triggers: True),
     ]
     |> list.fold(st, fn(st, t) {
-      let #(fn_h, st) = alloc_deferred_trap(st, t, bundle, linked, spec)
+      let #(fn_h, st) = alloc_deferred_trap(st, t, evaluate(_, spec))
       let #(_, st) =
         rt_obj.define_own_data(
           st,
@@ -1478,9 +1489,7 @@ fn fill_deferred_namespace(
 fn alloc_deferred_trap(
   st: Agent,
   trap: DeferredTrap,
-  bundle: ModuleBundle,
-  linked: Linked,
-  spec: String,
+  evaluate: fn(Agent) -> Agent,
 ) -> #(Handle, Agent) {
   let DeferredTrap(name:, arity:, native:, always_triggers:) = trap
   use st, args <- rt_call.new_builtin_function(
@@ -1507,7 +1516,7 @@ fn alloc_deferred_trap(
     False, ReflectGet, Some("then") -> #(mk_undefined(), st)
     False, _, _ -> b_reflect.dispatch(st, native, mk_undefined(), args)
     True, _, _ -> {
-      let st = ensure_deferred_evaluated(st, bundle, linked, spec)
+      let st = evaluate(st)
       b_reflect.dispatch(st, native, mk_undefined(), args)
     }
   }

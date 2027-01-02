@@ -56,6 +56,16 @@ pub fn attributes_distinguish_requests_test() {
     ]
 }
 
+pub fn the_source_of_a_module_is_a_request_of_its_own_test() {
+  assert requests(
+      "import source a from './m';\nimport source b from './m';\nimport c from './m';\n",
+    )
+    == [
+      specifier.SourceRequest(specifier.raw("./m"), []),
+      specifier.Request(specifier.raw("./m"), []),
+    ]
+}
+
 pub fn attributes_are_sorted_by_key_test() {
   assert requests("import x from './m' with { b: '1', 'a': '2' };\n")
     == [

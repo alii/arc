@@ -90,6 +90,8 @@ fn import_module(
               defer_import_module(st, target, resolve, load, fulfill, reject)
             dynamic_import.EagerPhase ->
               eager_import_module(st, target, resolve, load)
+            dynamic_import.SourcePhase ->
+              syntax_error(st, "Module has no source phase representation")
           }
         }
       }
@@ -341,6 +343,7 @@ fn link_bundle_with_registry(
       bundle,
       preexisting,
       preexisting_deferred,
+      option.None,
     )
   {
     #(Error(err), st) -> #(Error(err), st)

@@ -622,6 +622,42 @@ pub fn a_host_can_run_linked_modules_in_its_own_order_test() {
   assert classify(got) == KStr("late")
 }
 
+pub fn import_source_binds_what_the_host_joins_it_with_test() {
+  let origin = UnitOrigin(name: "/main.js", first_line: 1, referrer: "/main.js")
+  let source =
+    "import source dep from '/dep.js';\nimport { v } from '/dep.js';\nexport { dep };\nexport const got = dep + v;"
+  let assert Ok(#(compiled, [of_source, of_module])) =
+    module.compile_alone(specifier.resolved("/main.js"), origin, source)
+  assert specifier.is_source(of_source.request)
+  assert !specifier.is_source(of_module.request)
+  let main =
+    module.joined(compiled, [
+      #(of_source, specifier.resolved("source of /dep.js")),
+      #(of_module, specifier.resolved("/dep.js")),
+    ])
+  let host = fn(name, value) {
+    module.SyntheticModule(module.HostModule([#(name, types.mk_string(value))]))
+  }
+  let bundle =
+    module.ModuleBundle(
+      entry: "/main.js",
+      modules: dict.from_list([
+        #("/main.js", module.SourceModule(main)),
+        #("/dep.js", host("v", " ran")),
+        #("source of /dep.js", host("default", "text")),
+      ]),
+    )
+  let assert #(Ok(linked), st) = module.link_for_evaluation(agent(), bundle)
+  let assert Ok(body) = dict.get(module.bodies(linked), "/main.js")
+  let assert #(module.BodyReturned(_), st) =
+    module.run_body(st, body, rt_async.no_drain)
+  let namespace = mk_object(module.entry_namespace_of(st, linked))
+  let assert Some(got) = module.read_export(st, namespace, "got")
+  assert classify(got) == KStr("text ran")
+  let assert Some(dep) = module.read_export(st, namespace, "dep")
+  assert classify(dep) == KStr("text")
+}
+
 pub fn a_module_that_threw_is_named_in_the_stack_test() {
   let assert #(Ok(linked), st) =
     module.link_for_evaluation(

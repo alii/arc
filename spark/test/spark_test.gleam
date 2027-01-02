@@ -6301,6 +6301,34 @@ export default \"later\";
 ",
   ),
   #(
+    "/es/deferred.js",
+    "import defer * as lazy from \"./lazy.js\";
+import defer * as waits from \"./waits.js\";
+import defer * as again from \"./lazy.js\";
+import defer * as throws from \"./throws.js\";
+console.log(\"main\", lazy === again, lazy.then, lazy[Symbol.toStringTag]);
+console.log(lazy.text, Object.keys(lazy), waits.ready);
+for (const _ of [1, 2]) try { throws.nothing; } catch (error) { console.log(error.message); }
+const all = await import(\"./lazy.js\");
+console.log(all === lazy, all.text, all[Symbol.toStringTag]);
+",
+  ),
+  #(
+    "/es/lazy.js",
+    "console.log(\"lazy runs\"); export const text = \"here\";
+",
+  ),
+  #(
+    "/es/waits.js",
+    "console.log(\"waits runs\"); export const ready = await \"ready\";
+",
+  ),
+  #(
+    "/es/throws.js",
+    "console.log(\"throws runs\"); throw new Error(\"on purpose\");
+",
+  ),
+  #(
     "/es/missing.js",
     "import fs from \"node:fs\";
 import { count, subtract } from \"./counter.js\";
@@ -6375,6 +6403,18 @@ await import(\"./broken.wasm\").catch((error) => console.log(error.name, error.m
 ",
   ),
   #(
+    "/es/wasm_source.js",
+    "import source adds from \"./adds.wasm\";
+import source same from \"./adds.wasm\";
+console.log(adds instanceof WebAssembly.Module, adds === same);
+console.log(adds === (await import.source(\"./adds.wasm\")));
+const { exports } = new WebAssembly.Instance(adds, { \"./twice.js\": { twice: (n) => n * 3 } });
+console.log(exports.add(2, 3));
+await import.source(\"./twice.js\").catch((error) => console.log(error.name, error.code));
+import(\"./adds.wasm\").then((all) => console.log(all.add(2, 3)));
+",
+  ),
+  #(
     "/es/node_modules/pkg/package.json",
     "{ \"name\": \"pkg\", \"exports\": { \"import\": \"./new.mjs\", \"require\": \"./old.js\" } }
 ",
@@ -6405,6 +6445,19 @@ CompileError /es/broken.wasm: WebAssembly.Module(): reached end while decoding s
 ",
   ),
   #(
+    "wasm_source.js",
+    0,
+    "true true
+true
+15
+SyntaxError ERR_SOURCE_PHASE_NOT_DEFINED
+10
+",
+    "(node:4242) ExperimentalWarning: Importing WebAssembly module instances is an experimental feature and might change at any time
+(Use `spark --trace-warnings ...` to show where the warning was created)
+",
+  ),
+  #(
     "main.js",
     0,
     "1 2 2 2
@@ -6418,6 +6471,20 @@ ERR_MODULE_NOT_FOUND Cannot find module '/es/gone.js' imported from /es/main.js
 ERR_IMPORT_ATTRIBUTE_MISSING
 42
 undefined undefined
+",
+    "",
+  ),
+  #(
+    "deferred.js",
+    0,
+    "waits runs
+main true undefined Deferred Module
+lazy runs
+here [ 'text' ] ready
+throws runs
+on purpose
+on purpose
+false here Module
 ",
     "",
   ),

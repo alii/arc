@@ -12,6 +12,16 @@ pub opaque type Raw {
 // modulerequest record minus phase; attributes sorted by key
 pub type Request {
   Request(specifier: Raw, attributes: List(ast.ImportAttribute))
+  // for what `import source` binds, which is the same whether or not the module
+  // is also imported
+  SourceRequest(specifier: Raw, attributes: List(ast.ImportAttribute))
+}
+
+pub fn is_source(request: Request) -> Bool {
+  case request {
+    SourceRequest(..) -> True
+    Request(..) -> False
+  }
 }
 
 // a module's identity, made of its host-resolved path and import attributes

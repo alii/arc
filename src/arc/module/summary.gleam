@@ -1,7 +1,7 @@
 // §16.2.1.2 static import/export entries from the ast alone
 
 import arc/compiler/scope_builder.{type ScopeBuilder}
-import arc/module/specifier.{type Request, Request}
+import arc/module/specifier.{type Request, Request, SourceRequest}
 import arc/parser/ast
 import gleam/bool
 import gleam/list
@@ -44,7 +44,6 @@ pub type ModuleSummary {
     imports: List(#(Request, List(ImportBinding))),
     exports: List(ExportEntry),
     requested: List(ModuleRequest),
-    has_source_phase: Bool,
   )
 }
 
@@ -83,19 +82,12 @@ pub fn of_module(
 }
 
 pub fn analyze(items: List(ast.ModuleItem)) -> ModuleSummary {
-  let empty =
-    ModuleSummary(
-      imports: [],
-      exports: [],
-      requested: [],
-      has_source_phase: False,
-    )
+  let empty = ModuleSummary(imports: [], exports: [], requested: [])
   let acc = list.fold(items, empty, analyze_item)
   ModuleSummary(
     imports: list.reverse(acc.imports),
     exports: list.reverse(acc.exports),
     requested: merge_requests(list.reverse(acc.requested)),
-    has_source_phase: acc.has_source_phase,
   )
 }
 
@@ -106,7 +98,11 @@ fn analyze_item(acc: ModuleSummary, item: ast.ModuleItem) -> ModuleSummary {
         ast.PhaseDefer -> Deferred
         ast.PhaseEvaluation | ast.PhaseSource -> Evaluation
       }
-      let request = Request(specifier: specifier.raw(source), attributes:)
+      let specifier = specifier.raw(source)
+      let request = case phase {
+        ast.PhaseSource -> SourceRequest(specifier:, attributes:)
+        ast.PhaseDefer | ast.PhaseEvaluation -> Request(specifier:, attributes:)
+      }
       ModuleSummary(
         imports: [
           #(request, declaration_bindings(specifiers, phase)),
@@ -117,7 +113,6 @@ fn analyze_item(acc: ModuleSummary, item: ast.ModuleItem) -> ModuleSummary {
           ModuleRequest(request:, phase: request_phase),
           ..acc.requested
         ],
-        has_source_phase: acc.has_source_phase || phase == ast.PhaseSource,
       )
     }
     ast.StatementItem(_) -> acc
