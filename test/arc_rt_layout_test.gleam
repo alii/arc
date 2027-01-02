@@ -428,6 +428,8 @@ pub fn realm_test() {
   assert at(realm, "REALM_ARRAY") == dyn(realm.array)
   assert at(realm, "REALM_STRING") == dyn(realm.string)
   assert at(realm, "REALM_NUMBER") == dyn(realm.number)
+  assert at(realm, "REALM_BOOLEAN") == dyn(realm.boolean)
+  assert at(realm, "REALM_SYMBOL") == dyn(realm.symbol)
   assert at(realm, "REALM_TYPED_ARRAYS") == dyn(realm.typed_arrays)
   assert at(realm, "REALM_ITERATOR_PROTO") == dyn(realm.iterator_proto)
   assert at(realm, "REALM_ARRAY_ITER_PROTO") == dyn(realm.array_iter_proto)
@@ -605,6 +607,10 @@ pub fn keys_and_elements_test() {
     [
       #("LENGTH_KEY", "length"),
       #("NAME_KEY", "name"),
+      #("UNDEFINED_KEY", "undefined"),
+      #("NULL_KEY", "null"),
+      #("TRUE_KEY", "true"),
+      #("FALSE_KEY", "false"),
       #("PROTOTYPE_KEY", "prototype"),
       #("CALLEE_KEY", "callee"),
       #("PROTO_KEY", "__proto__"),

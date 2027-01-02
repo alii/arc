@@ -154,3 +154,44 @@ pub fn keys_made_while_running_get_a_bounded_number_of_shapes_test() {
     )
   assert engine.agent(eng).store.next_shape <= limits.shapes_to_spare + 2
 }
+
+// what isn't text yet is a name all the same, and so is whatever a primitive is
+// asked for
+pub fn values_as_names_test() {
+  assert logged(
+      "
+  (function () {
+  var o = { undefined: 1, null: 2, true: 3, false: 4 }, none;
+  out.push(o[none], o[null], o[true], o[false], [7][none], none in o, null in {});
+  o = {}; o[none] = 5; o[null] = 6; o[true] = 7; o[none] += 1; delete o[true];
+  out.push(JSON.stringify(o), o[5 < 4]);
+  for (var p of [true, false, 5, 'text', Symbol.iterator])
+    out.push(typeof p['toString'], p['no' + 1], p[9], p[none], typeof p[Symbol.toPrimitive]);
+  Object.defineProperty(Boolean.prototype, 'me', { get() { 'use strict'; return typeof this; }, configurable: true });
+  Number.prototype[3] = 'three'; Boolean.prototype[none] = 'no name';
+  out.push(true.me, false['me'], 5[3], 5['3'], 5[4], true[none]);
+  delete Boolean.prototype.me; delete Number.prototype[3]; delete Boolean.prototype[none];
+  out.push(5[3], true[none]);
+  })()",
+    )
+    == "'1, 2, 3, 4, , true, false, {\"undefined\":6,\"null\":6}, , function, , , , undefined, function, , , , undefined, function, , , , undefined, function, , , , undefined, function, , , , function, boolean, boolean, three, three, , no name, , '"
+}
+
+pub fn new_names_for_arrays_and_literals_test() {
+  assert logged(
+      "
+  (function () {
+  var show = function (o) { return Reflect.ownKeys(o).map(function (k) { return String(k) + o[k]; }).join(' '); };
+  for (var i = 0; i < 2; i++) {
+    var a = [1, 2]; a.index = i; a.push(3); a.input = 'in'; out.push(show(a) + a);
+    var l = { a: 1, b: 2 }; l['c' + i] = 3; l.a = 4; delete l.b; l['b'] = 5; out.push(show(l));
+    var n = Object.create(null); n.z = 1; n['y' + i] = 2; out.push(show(n) + Object.getPrototypeOf(n));
+    var locked = Object.preventExtensions({ a: 1 }); locked['q' + i] = 1; out.push(show(locked));
+    var set = 0, up = { set named(v) { set = v; } }, low = Object.create(up), list = [1];
+    low['na' + 'med'] = 8; Object.setPrototypeOf(list, up); list.named = 9; out.push(show(low) + show(list) + set);
+    var shut = Object.freeze([1]); shut.name = 1; out.push(show(shut));
+  }
+  })()",
+    )
+    == "'01 12 23 length3 index0 inputin1,2,3, a4 c03 b5, z1 y02null, a1, 01 length19, 01 length1, 01 12 23 length3 index1 inputin1,2,3, a4 c13 b5, z1 y12null, a1, 01 length19, 01 length1'"
+}

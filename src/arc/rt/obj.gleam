@@ -225,18 +225,19 @@ pub fn devolve(st: Agent, h: Handle) -> Agent {
   }
 }
 
-// a plain object given a new name through a computed key is a dictionary:
-// it leaves its shape so each new key does not mint another one
+// a plain object, or one without a prototype, given a new name through a computed
+// key is a dictionary: it leaves its shape so each new key does not mint another one
 pub fn devolve_dictionary(
   st: Agent,
   receiver: JsVal,
   key: PropertyKey,
 ) -> Agent {
+  let plain = Some(st.realm.object.prototype)
   case types.classify(receiver), key {
     types.KHandle(h), Named(..) ->
       case rt_store.cell_get(st, h) {
-        SShapedObject(proto: Some(proto), shape:, ..) as s
-          if proto == st.realm.object.prototype
+        SShapedObject(proto:, shape:, ..) as s
+          if proto == plain || proto == None
         ->
           case look_up_shape(shape, key), can_grow(shape) {
             NoSlot, True | IdTaken, True ->

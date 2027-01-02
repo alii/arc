@@ -134,6 +134,10 @@ property_key_of({?KEY_SYMBOL, _, _} = K) ->
     K;
 property_key_of(N) when is_float(N) ->
     property_key_of(js_format_float(N));
+property_key_of(undefined) -> ?UNDEFINED_KEY;
+property_key_of(null) -> ?NULL_KEY;
+property_key_of(true) -> ?TRUE_KEY;
+property_key_of(false) -> ?FALSE_KEY;
 property_key_of(_) -> miss.
 
 %% of text that starts with a digit
