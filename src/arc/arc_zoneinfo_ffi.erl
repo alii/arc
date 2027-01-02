@@ -35,25 +35,59 @@ available_ids() ->
         Root -> [Z || Z <- arc_tz_links_ffi:primary_zones(), is_file(Root, Z)]
     end.
 
-%% tries the TZ env var, then /etc/localtime, then /etc/timezone, then utc
+%% how long a zone is taken to be the machine's without looking again. A change of TZ
+%% is seen at once
+-define(SAME_FOR_MS, 1000).
+
+%% tries the TZ env var, then /etc/localtime, then /etc/timezone, then utc.
+%% Every engine asks, and finding out takes several reads of the disk, or hundreds
+%% where /etc/localtime is no link. So the zone is kept for all of them, which then
+%% also share the one copy of its rules
 -spec system_time_zone() -> arc_time_zone_ffi:local_zone().
 system_time_zone() ->
-    case detected_zone() of
-        none -> arc_time_zone_ffi:utc_time_zone();
-        Zone -> Zone
+    case erlang:system_info(machine) of
+        "BEAM" -> shared_zone(os:getenv("TZ"));
+        %% atomvm has no disk to read and nothing to keep a term in
+        _ -> arc_time_zone_ffi:utc_time_zone()
     end.
 
-detected_zone() ->
-    try
-        case os:getenv("TZ") of
-            false ->
-                first_resolved([fun zone_from_localtime_link/0,
-                                fun zone_from_timezone_file/0,
-                                fun zone_from_localtime_contents/0]);
-            Raw -> zone_from_tz_env(Raw)
-        end
-    %% atomvm has no prim_file or os
-    catch error:undef -> none
+shared_zone(Env) ->
+    From = {Env, [M:module_info(md5) || M <- [?MODULE, arc_time_zone_ffi, arc_tzif]]},
+    Now = erlang:monotonic_time(millisecond),
+    case persistent_term:get(?MODULE, none) of
+        {From, Looked, Zone} ->
+            case Now - atomics:get(Looked, 1) < ?SAME_FOR_MS of
+                true -> Zone;
+                false -> looked_again(From, Looked, Zone, Now)
+            end;
+        _ -> kept(From, zone_of_machine(Env), Now)
+    end.
+
+looked_again({Env, _} = From, Looked, Zone, Now) ->
+    case zone_of_machine(Env) of
+        Zone ->
+            atomics:put(Looked, 1, Now),
+            Zone;
+        Other -> kept(From, Other, Now)
+    end.
+
+kept(From, Zone, Now) ->
+    Looked = atomics:new(1, [{signed, true}]),
+    atomics:put(Looked, 1, Now),
+    persistent_term:put(?MODULE, {From, Looked, Zone}),
+    element(3, persistent_term:get(?MODULE)).
+
+zone_of_machine(Env) ->
+    Found = case Env of
+        false ->
+            first_resolved([fun zone_from_localtime_link/0,
+                            fun zone_from_timezone_file/0,
+                            fun zone_from_localtime_contents/0]);
+        Raw -> zone_from_tz_env(Raw)
+    end,
+    case Found of
+        none -> arc_time_zone_ffi:utc_time_zone();
+        Zone -> Zone
     end.
 
 -spec time_zone_named(binary()) -> {some, arc_time_zone_ffi:local_zone()} | none.
@@ -88,7 +122,7 @@ zone_from_localtime_link() ->
 
 zone_from_timezone_file() ->
     case prim_file:read_file("/etc/timezone") of
-        {ok, Bin} -> known_zone(string:trim(binary_to_list(Bin)));
+        {ok, Bin} -> known_zone(trimmed(trimmed(binary_to_list(Bin))));
         {error, _NoSuchFile} -> none
     end.
 
@@ -112,14 +146,23 @@ match_zone_contents(Root, Bin, [Id | Rest]) ->
         _Miss -> match_zone_contents(Root, Bin, Rest)
     end.
 
+%% without string:split and string:trim, which load a megabyte of unicode tables
 zone_from_path(Path) ->
-    case string:split(Path, "zoneinfo/", trailing) of
-        [_, Id] -> known_zone(Id);
-        _ -> none
+    Text = unicode:characters_to_binary(Path),
+    case binary:matches(Text, <<"zoneinfo/">>) of
+        [] -> none;
+        Found ->
+            {At, Size} = lists:last(Found),
+            <<_:(At + Size)/binary, Id/binary>> = Text,
+            known_zone(unicode:characters_to_list(Id))
     end.
 
+%% the other way round, without the space it starts with
+trimmed(Text) ->
+    lists:reverse(lists:dropwhile(fun(C) -> C =< $\s end, Text)).
+
 zone_from_tz_env(Raw) ->
-    Tz = string:trim(Raw, leading, ":"),
+    Tz = lists:dropwhile(fun(C) -> C =:= $: end, Raw),
     case known_zone(Tz) of
         none -> zone_from_path_or_posix(Tz);
         Zone -> Zone

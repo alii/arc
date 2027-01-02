@@ -4,6 +4,8 @@
 //// layout it describes).
 
 import arc/bytecode/key.{type PropertyKey}
+import arc/rt/wire.{type JsVal}
+import gleam/option.{type Option}
 
 pub type PropMap(v)
 
@@ -15,6 +17,10 @@ pub fn from_list(entries: List(#(PropertyKey, v))) -> PropMap(v)
 
 @external(erlang, "arc_rt_prop_map_ffi", "get")
 pub fn get(props: PropMap(v), key: PropertyKey) -> Result(v, Nil)
+
+/// the value of a data property, without making a Property of it
+@external(erlang, "arc_rt_prop_map_ffi", "data_value")
+pub fn data_value(props: PropMap(v), key: PropertyKey) -> Option(JsVal)
 
 @external(erlang, "arc_rt_prop_map_ffi", "has_key")
 pub fn has_key(props: PropMap(v), key: PropertyKey) -> Bool
@@ -38,6 +44,13 @@ pub fn to_list(props: PropMap(v)) -> List(#(PropertyKey, v))
 
 @external(erlang, "arc_rt_prop_map_ffi", "keys")
 pub fn keys(props: PropMap(v)) -> List(PropertyKey)
+
+/// the numbers of the indices, the names and the symbols that an object says it has,
+/// each in the order it tells them
+@external(erlang, "arc_rt_prop_map_ffi", "own_keys")
+pub fn own_keys(
+  props: PropMap(v),
+) -> #(List(Int), List(PropertyKey), List(PropertyKey))
 
 @external(erlang, "arc_rt_prop_map_ffi", "values")
 pub fn values(props: PropMap(v)) -> List(v)

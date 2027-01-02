@@ -7,8 +7,6 @@ import arc/parser/ast
 import arc_aot/emit/cps
 import arc_aot/emit/state.{type EmitResult, type Emitter, type Next}
 import carder/ir
-import gleam/dict
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -237,9 +235,7 @@ pub fn catch_binding_prologue(
   scope_id: scope.ScopeId,
   k: Next,
 ) -> EmitResult {
-  let bindings =
-    dict.to_list(scope.get(e.scope_tree, scope_id).bindings)
-    |> list.sort(fn(a, b) { int.compare({ a.1 }.slot, { b.1 }.slot) })
+  let bindings = state.declared_names(e.scope_tree, scope_id)
   use e, entry, next <- cps.each(e, bindings, then: k)
   let #(_, b): #(String, Binding) = entry
   let name = state.slot_base_name(e, b.slot)

@@ -27,7 +27,7 @@ fn is_compiled(eng: Engine(Nil), name: String) -> Bool {
 }
 
 fn texts(eng: Engine(Nil)) -> Int {
-  dict.size(engine.agent(eng).store.meta.unit_texts)
+  dict.size(engine.agent(eng).store.meta.unit_syntax)
 }
 
 pub fn functions_of_a_big_script_wait_for_their_first_call_test() {

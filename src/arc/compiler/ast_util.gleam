@@ -19,12 +19,25 @@ pub fn split_trailing_rest(
   }
 }
 
-// §10.2.11 step 22, parser and emitter must agree
-pub fn all_simple_params(fixed: List(ast.Pattern)) -> Bool {
-  use p <- list.all(fixed)
+/// whether the parameters are all names, which a call gives their values at
+/// once. Any others bind one by one, and the body has its vars in a scope of its
+/// own (§10.2.11 step 28). Parser and emitter must agree
+pub fn all_names(params: List(ast.Pattern)) -> Bool {
+  use p <- list.all(params)
   case p {
-    ast.IdentifierPattern(..) -> True
+    ast.IdentifierPattern(..)
+    | ast.RestElement(argument: ast.IdentifierPattern(..)) -> True
     _ -> False
+  }
+}
+
+/// the name of a parameter that is a name alone or one with a default
+pub fn param_name(param: ast.Pattern) -> Option(String) {
+  case param {
+    ast.IdentifierPattern(name:, ..)
+    | ast.AssignmentPattern(left: ast.IdentifierPattern(name:, ..), ..) ->
+      Some(name)
+    _ -> None
   }
 }
 
@@ -528,22 +541,16 @@ pub fn classify_class_body(body: List(ast.ClassElement)) -> ClassBodyParts {
 pub const class_fields_init = "<class_fields_init>"
 
 pub fn class_private_names(body: List(ast.ClassElement)) -> List(String) {
-  list.fold(body, [], fn(acc, elem) {
-    let name = case elem {
+  let names = {
+    use elem <- list.filter_map(body)
+    case elem {
       ast.ClassMethod(key: ast.PrivateName(name:, ..), ..)
-      | ast.ClassField(key: ast.PrivateName(name:, ..), ..) -> Some(name)
-      _ -> None
+      | ast.ClassField(key: ast.PrivateName(name:, ..), ..) -> Ok(name)
+      _ -> Error(Nil)
     }
-    case name {
-      Some(n) ->
-        case list.contains(acc, n) {
-          True -> acc
-          False -> [n, ..acc]
-        }
-      None -> acc
-    }
-  })
-  |> list.reverse
+  }
+  // a getter and a setter can share a name
+  list.unique(names)
 }
 
 // nul prefix so source can never name it
@@ -607,10 +614,4 @@ pub fn class_body_bindings(
     private_fn_consts,
     computed,
   ])
-}
-
-// §10.2.11; must match emit's non_simple_fixed
-pub fn fixed_params_non_simple(params: List(ast.Pattern)) -> Bool {
-  let #(fixed, _rest) = split_trailing_rest(params)
-  !all_simple_params(fixed)
 }

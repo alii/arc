@@ -5,8 +5,8 @@ import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type ProxyNative,
-  BuiltinPair, KHandle, ProxyConstructor, ProxyN, ProxyObj, ProxyRevocable,
-  ProxyRevoke, SObject, classify, mk_object, mk_undefined, plain_object,
+  KHandle, ProxyConstructor, ProxyN, ProxyObj, ProxyRevocable, ProxyRevoke,
+  SObject, classify, mk_object, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/option.{None, Some}
@@ -37,6 +37,7 @@ pub fn init(
           name: "Proxy",
           length: 2,
           constructible: True,
+          birth: types.BirthSettled,
         ),
         Some(fn_proto),
         common.named_props([
@@ -46,8 +47,7 @@ pub fn init(
         ]),
       ),
     )
-  let st = rt_store.pin_root(st, ctor_h)
-  #(BuiltinPair(prototype: object_proto, constructor: ctor_h), st)
+  #(types.builtin_pair(prototype: object_proto, constructor: ctor_h), st)
 }
 
 pub fn dispatch(
@@ -104,7 +104,7 @@ fn proxy_revocable(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       constructible: False,
     )
   let #(result_h, st) =
-    common.alloc_plain_object(st, realm.object.prototype, [
+    common.alloc_plain_object(st, [
       #("proxy", mk_object(proxy_h)),
       #("revoke", mk_object(revoker_h)),
     ])

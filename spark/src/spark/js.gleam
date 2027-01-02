@@ -11,9 +11,20 @@ pub fn bootstrap() -> String {
   const ticks = [];
   let unfinished;
 
+  let started = false;
+  const starts = [];
+
   const loop = {
     addSource(source) {
-      sources.push(source);
+      // the timers count what the others do, so that they get their turn too
+      if (source.isTimers) sources.unshift(source);
+      else sources.push(source);
+    },
+    // for what depends on the program. Modules can be loaded before there is one,
+    // and nothing may be asked of the host until then, but what its machine is
+    atStart(run) {
+      if (started) run();
+      else starts.push(run);
     },
     // runs before promise jobs, once the current js has returned. A tick is a
     // function, or an object for the `runTick` of node:process
@@ -49,9 +60,16 @@ pub fn bootstrap() -> String {
     },
   };
 
+  // after an error that something took, the ticks and promise jobs that are left
+  // wait for the loop's next callback, as in node, unless `goesOn` says otherwise
+  let held = false;
+  let goesOn = false;
+
   // one tick per call, so a throwing tick leaves the rest queued
   function runTick() {
+    if (held) return undefined;
     if (ticks.length === 0) return false;
+    goesOn = false;
     const tick = ticks.shift();
     if (typeof tick === \"function\") tick();
     else loop.runTick(tick);
@@ -153,6 +171,7 @@ pub fn bootstrap() -> String {
   }
 
   function runMain() {
+    goesOn = true;
     load(\"node:module\");
     return loop.runMain();
   }
@@ -171,7 +190,11 @@ pub fn bootstrap() -> String {
       return true;
     }
     for (let i = 0; i < sources.length; i++) {
-      if (sources[i].step()) return true;
+      goesOn = sources[i].isTimers === true;
+      if (sources[i].step()) {
+        held = false;
+        return true;
+      }
     }
     going = alive();
     return false;
@@ -261,8 +284,16 @@ pub fn bootstrap() -> String {
     };
   }
 
+  function start() {
+    started = true;
+    for (const run of starts.splice(0)) run();
+  }
+
   return {
     register,
+    start,
+    // for a builtin that most programs will want
+    load,
     require,
     runCommonJs,
     runMain,
@@ -271,8 +302,10 @@ pub fn bootstrap() -> String {
     wait,
     alive,
     installGlobals,
-    uncaught: withProcess((error, fromPromise) => {
-      return left(loop.uncaught(error, fromPromise));
+    uncaught: withProcess((error, fromPromise, holds) => {
+      const answer = loop.uncaught(error, fromPromise);
+      held = answer.taken && holds && !goesOn;
+      return left(answer);
     }),
     rejected: withProcess((promise, reason) => {
       return left(loop.rejected(promise, reason) ?? { taken: true });
@@ -903,8 +936,17 @@ function isArrayIndex(key) {
   );
 }
 
+// node's constants can't be changed
+function fixed(constants) {
+  for (const name in constants) {
+    Object.defineProperty(constants, name, { writable: false, configurable: false });
+  }
+  return constants;
+}
+
 // node's zlib constants, by name
-const zlibConstants = {
+const zlibConstants = fixed({
+  __proto__: null,
   Z_NO_FLUSH: 0,
   Z_PARTIAL_FLUSH: 1,
   Z_SYNC_FLUSH: 2,
@@ -1075,11 +1117,11 @@ const zlibConstants = {
   ZSTD_error_dstBuffer_null: 74,
   ZSTD_error_noForwardProgress_destFull: 80,
   ZSTD_error_noForwardProgress_inputEmpty: 82,
-};
+});
 
 // node's fs constants, with linux's numbers, which are also what an Open want
 // carries
-const fsConstants = {
+const fsConstants = fixed({
   __proto__: null,
   UV_FS_SYMLINK_DIR: 1,
   UV_FS_SYMLINK_JUNCTION: 2,
@@ -1141,7 +1183,7 @@ const fsConstants = {
   COPYFILE_FICLONE: 2,
   UV_FS_COPYFILE_FICLONE_FORCE: 4,
   COPYFILE_FICLONE_FORCE: 4,
-};
+});
 
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
@@ -1210,6 +1252,7 @@ const bindings = {
       );
     },
     getPromiseDetails: (promise) => promiseDetails(promise),
+    markPromiseAsHandled: (promise) => native.markPromiseAsHandled(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
       if (details === undefined) return undefined;
@@ -1350,6 +1393,7 @@ const bindings = {
     crypto: {},
     zlib: zlibConstants,
     trace: {},
+    internal: { EXTENSIONLESS_FORMAT_JAVASCRIPT: 0, EXTENSIONLESS_FORMAT_WASM: 1 },
   }),
   config: () => ({ hasIntl: false, hasInspector: false, noBrowserGlobals: false }),
   icu: () => ({}),
@@ -1480,7 +1524,8 @@ const errnoOf = (code) => uvNumbers.get(code) ?? -4094;
 
 // every other port's files, and its stand-ins for modules it has no file for,
 // so we can find a name in whichever port holds it. We try other ports' files,
-// then this port, then other ports' stand-ins
+// then this port, then other ports' stand-ins. A port gives undefined for a
+// file it doesn't have
 const fileLoaders = (loop.fileLoaders ??= []);
 const standInLoaders = [];
 
@@ -1500,7 +1545,8 @@ const asking = new Set();
 function fromFiles(id) {
   for (let i = fileLoaders.length - 1; i >= 0; i--) {
     try {
-      return fileLoaders[i](id);
+      const found = fileLoaders[i](id);
+      if (found !== undefined) return found;
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -1630,6 +1676,10 @@ const holders = new Map(
     \"node:zlib\": [\"zlib\"],
     \"spark:blob\": [\"blob\", \"internal/blob\", \"internal/file\"],
     \"spark:dom_events\": [\"internal/abort_controller\", \"internal/event_target\"],
+    \"node:stream/iter\": [
+      \"internal/streams/iter/classic\", \"internal/streams/iter/pull\",
+      \"internal/streams/iter/types\", \"internal/streams/iter/utils\",
+    ],
   }).flatMap(([holder, ids]) => ids.map((id) => [id, holder])),
 );
 
@@ -1655,6 +1705,7 @@ const bindingHomes = {
   udp_wrap: \"spark:handles\",
   v8: \"node:v8\",
   worker: \"node:worker_threads\",
+  zlib: \"node:zlib\",
 };
 
 function internalBinding(name) {
@@ -1720,7 +1771,7 @@ const shims = {
   // node runs this once at startup
   afterLoad: {
     \"internal/util/debuglog\": (debuglog) =>
-      debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG),
+      loop.atStart(() => debuglog.initializeDebugEnv(processForFiles().env.NODE_DEBUG)),
   },
   process: processForFiles,
   primordials,
@@ -1968,6 +2019,9 @@ function getOptionsAsFlagsFromBinding() {
 function getOptionValue(name) {
   if (givenOptions === undefined) {
     const real = optional(\"node:process\");
+    if (real !== undefined && real.execArgv === undefined) {
+      throw new Error(`${name} was read before the program started`);
+    }
     const fromEnv = real?.env?.NODE_OPTIONS?.match(/\\S+/g) ?? [];
     givenOptions = parseOptions([...fromEnv, ...(real?.execArgv ?? [])]);
   }
@@ -9521,10 +9575,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -9579,10 +9630,7 @@ function port(require, files, standIns = {}) {
   }
 
   function shared(name) {
-    if (!Object.hasOwn(files, name)) {
-      throw new Error(\"no module \" + name + \" in this port\");
-    }
-    return own(name);
+    return Object.hasOwn(files, name) ? own(name) : undefined;
   }
 
   function load(name) {
@@ -9851,7 +9899,10 @@ pub fn timers() -> String {
 const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 const now = () => native.now() - startedAt;
 
 // node counts these in arrays its native side can read
@@ -11194,6 +11245,7 @@ const hasImmediates = () =>
   immediateInfo[kHasOutstanding] !== 0 || immediateInfo[kCount] > 0;
 
 loop.addSource({
+  isTimers: true,
   step() {
     // other sources may never run out of things to do
     if (phase === answers && ++steps > 1000) phase = setImmediates;
@@ -11272,7 +11324,8 @@ const pieceLength = 512 * 1024;
 // full path once they have
 function located(path) {
   const text = typeof path === \"string\" ? path : Buffer.from(path).toString();
-  if (text[0] === \"/\") return text;
+  // an empty one is never there, and isn't the current folder
+  if (text === \"\" || text[0] === \"/\") return text;
   const process = internal.process();
   return `${process.cwd()}/${text}`;
 }
@@ -11336,6 +11389,9 @@ function later(steps, done) {
 // job, so that an error it throws is an uncaught one
 const finished = [];
 let waiting = 0;
+// the FSEvents that keep the program going
+const watching = new Set();
+
 loop.addSource({
   step() {
     const next = finished.shift();
@@ -11348,8 +11404,11 @@ loop.addSource({
     return true;
   },
   wait: () => (finished.length > 0 ? 0 : -1),
-  alive: () => finished.length > 0,
-  resources: () => new Array(waiting).fill(\"FSReqCallback\"),
+  alive: () => finished.length > 0 || watching.size > 0,
+  resources: () => [
+    ...new Array(waiting).fill(\"FSReqCallback\"),
+    ...new Array(watching.size).fill(\"FSEventWrap\"),
+  ],
 });
 
 function finish(steps, callback) {
@@ -11369,10 +11428,16 @@ class FSReqCallback {
 function failure(thrown, syscall, path, dest) {
   if (typeof thrown !== \"string\") return thrown;
   const context = { errno: errnoOf(thrown), code: thrown, syscall };
-  if (path !== undefined) context.path = path;
-  if (dest !== undefined) context.dest = dest;
-  return new UVException(context);
+  if (path !== undefined) context.path = path || empty;
+  if (dest !== undefined) context.dest = dest || empty;
+  const error = new UVException(context);
+  if (path === \"\") error.path = path;
+  if (dest === \"\") error.dest = dest;
+  return error;
 }
+
+// the message names an empty path too, as the ones node's native side writes do
+const empty = { toString: () => \"\" };
 
 // runs an operation the way the caller asked for: at once, with a request's
 // callback or as a promise. A `context` gets the error instead of a throw
@@ -11484,6 +11549,7 @@ const parentOf = (path) => {
 // makes the directories that are missing on the way to `path`. Returns the
 // first one it made
 function* directories(path, mode) {
+  if (located(path) === \"\") throw \"ENOENT\";
   const missing = [];
   let at = require(\"node:path\").resolve(located(path));
   for (;;) {
@@ -11632,8 +11698,15 @@ const { codes } = internal.load(\"internal/errors\");
 // what `cp` refuses to do, before it copies anything
 function checkCopy(source, destination, dereference, recursive) {
   const lookup = dereference ? \"stat\" : \"lstat\";
-  const from = now(statistics([lookup, located(source)], false, false));
-  const to = now(statistics([lookup, located(destination)], false, true));
+  const look = (path, mayMiss) => {
+    try {
+      return now(statistics([lookup, located(path)], false, mayMiss));
+    } catch (thrown) {
+      throw failure(thrown, lookup, path);
+    }
+  };
+  const from = look(source, false);
+  const to = look(destination, true);
   const refuse = (name, code, message) => {
     throw new codes[name]({
       message,
@@ -11874,6 +11947,7 @@ class StatWatcher {
   constructor(bigint) {
     this.bigint = bigint;
     this.timer = undefined;
+    this.refed = true;
   }
   start(path, interval) {
     const { setInterval } = require(\"node:timers\");
@@ -11904,17 +11978,78 @@ class StatWatcher {
       }
       old = next;
     }, Math.max(interval, 1));
+    if (!this.refed) this.timer.unref();
     return 0;
   }
   ref() {
+    this.refed = true;
     this.timer?.ref();
   }
   unref() {
+    this.refed = false;
     this.timer?.unref();
   }
   close() {
     if (this.timer !== undefined) require(\"node:timers\").clearInterval(this.timer);
     this.timer = undefined;
+  }
+  getAsyncId() {
+    return 0;
+  }
+}
+
+class FSEvent {
+  #fd;
+  #refed = true;
+  get initialized() {
+    return this.#fd !== undefined;
+  }
+  start(path, persistent, _recursive, encoding) {
+    try {
+      this.#fd = native.watch(located(path));
+    } catch (code) {
+      if (typeof code !== \"string\") throw code;
+      return errnoOf(code);
+    }
+    this.#refed &&= persistent;
+    this.#settle();
+    this.#listen(this.#fd, encoding, native.getContext());
+    return 0;
+  }
+  #listen(fd, encoding, frame) {
+    native.nextChangesLater(fd).then((changes) => {
+      if (this.#fd !== fd) return;
+      for (let i = 0; i < changes.length; i += 2) {
+        waiting++;
+        const run = () => {
+          if (this.#fd !== fd) return;
+          this.onchange(0, changes[i], inEncoding(changes[i + 1], encoding));
+        };
+        finished.push({ frame, run });
+      }
+      this.#listen(fd, encoding, frame);
+    }, () => {});
+  }
+  #settle() {
+    if (this.hasRef() && this.initialized) watching.add(this);
+    else watching.delete(this);
+  }
+  ref() {
+    this.#refed = true;
+    this.#settle();
+  }
+  unref() {
+    this.#refed = false;
+    this.#settle();
+  }
+  hasRef() {
+    return this.#refed;
+  }
+  close() {
+    if (!this.initialized) return;
+    native.unwatch(this.#fd);
+    this.#fd = undefined;
+    this.#settle();
   }
   getAsyncId() {
     return 0;
@@ -12219,20 +12354,7 @@ internal.addBinding(\"fs_dir\", () => ({
   opendirSync: (path) => perform(openDirectory(path), undefined, \"opendir\", path),
 }));
 
-internal.addBinding(\"fs_event_wrap\", () => ({
-  // nothing here can tell when a file changes, so this says watching isn't
-  // possible, as node does on a system without inotify
-  FSEvent: class FSEvent {
-    initialized = false;
-    start() {
-      return errnoOf(\"ENOSYS\");
-    }
-    close() {}
-    getAsyncId() {
-      return 0;
-    }
-  },
-}));
+internal.addBinding(\"fs_event_wrap\", () => ({ FSEvent }));
 
 const load = internal.port(require, {
   \"fs\": function (module, exports, require, process, primordials, internalBinding) {
@@ -23809,8 +23931,11 @@ pub fn process() -> String {
 // lib/internal/process files, over the natives here
 
 const loop = require(\"spark:loop\");
-const given = native.facts();
-const startedAt = native.now();
+const machine = native.machine();
+// what the host says about the program, and when that began. Neither is known
+// until the program starts
+let given;
+let startedAt;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -23847,14 +23972,14 @@ loop.runTick = ({ callback, args, context }) => {
   native.setContext(prior);
 };
 
-fixed(\"version\", given.version);
-fixed(\"versions\", Object.freeze(given.versions));
-fixed(\"arch\", given.arch);
-fixed(\"platform\", given.platform);
+fixed(\"version\", machine.version);
+fixed(\"versions\", Object.freeze(machine.versions));
+fixed(\"arch\", machine.arch);
+fixed(\"platform\", machine.platform);
 fixed(\"release\", {
   name: \"node\",
-  sourceUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}.tar.gz`,
-  headersUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}-headers.tar.gz`,
+  sourceUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}.tar.gz`,
+  headersUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}-headers.tar.gz`,
 });
 fixed(\"moduleLoadList\", []);
 Object.defineProperty(process, Symbol.toStringTag, {
@@ -23865,7 +23990,7 @@ Object.defineProperty(process, Symbol.toStringTag, {
 });
 
 // like node's, setting a variable turns its value into a string
-process.env = new Proxy(given.env, {
+const variables = {
   set(target, name, value) {
     if (typeof name === \"symbol\" || typeof value === \"symbol\") {
       throw new TypeError(\"Cannot convert a Symbol value to a string\");
@@ -23893,18 +24018,16 @@ process.env = new Proxy(given.env, {
       \"'process.env' only accepts a configurable, writable, and enumerable data descriptor\",
     );
   },
-});
-process.title = \"node\";
-process.argv = given.argv;
-process.execArgv = given.execArgv;
-fixed(\"pid\", given.pid);
-process.ppid = given.ppid;
-process.execPath = given.execPath;
+};
+process.env = undefined;
+process.title = undefined;
+process.argv = undefined;
+process.execArgv = undefined;
+fixed(\"pid\", undefined);
+process.ppid = undefined;
+process.execPath = undefined;
 process.debugPort = 9229;
-Object.defineProperty(process, \"argv0\", {
-  value: given.argv0,
-  enumerable: true,
-});
+fixed(\"argv0\", undefined);
 process.nextTick = nextTick;
 process._tickCallback = () => {};
 process.emitWarning = function emitWarning(...args) {
@@ -23932,8 +24055,23 @@ function optional(specifier) {
 
 // the directory and umask the program sees. Only scripts can change them, so
 // they live here and node:fs takes them into account
-let directory = given.cwd;
-let umask = given.umask;
+let directory;
+let umask;
+
+loop.atStart(() => {
+  given = native.facts();
+  startedAt = native.now();
+  process.env = new Proxy(given.env, variables);
+  process.title = given.argv0;
+  process.argv = given.argv;
+  process.execArgv = given.execArgv;
+  fixed(\"pid\", given.pid);
+  process.ppid = given.ppid;
+  process.execPath = given.execPath;
+  Object.defineProperty(process, \"argv0\", { value: given.argv0, configurable: false });
+  directory = given.cwd;
+  umask = given.umask;
+});
 
 function lost(syscall, code) {
   return typeof code === \"string\"
@@ -24838,7 +24976,7 @@ Object.defineProperty(process, \"config\", {
         coverage: false,
         debug_nghttp2: false,
         debug_node: false,
-        host_arch: given.arch,
+        host_arch: machine.arch,
         is_debug: 0,
         napi_build_version: \"10\",
         node_builtin_shareable_builtins: [],
@@ -24859,7 +24997,7 @@ Object.defineProperty(process, \"config\", {
         openssl_is_fips: false,
         shlib_suffix: \"so.147\",
         single_executable_application: false,
-        target_arch: given.arch,
+        target_arch: machine.arch,
         ubsan: 0,
         v8_enable_i18n_support: 0,
         v8_enable_inspector: 0,
@@ -24870,7 +25008,7 @@ Object.defineProperty(process, \"config\", {
 process.dlopen = function dlopen() {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"process.dlopen\");
 };
-// seconds since this module was first loaded
+// seconds since the program started
 process.uptime = function uptime() {
   return (native.now() - startedAt) / 1000;
 };
@@ -24970,7 +25108,7 @@ Object.defineProperty(process, \"allowedNodeEnvironmentFlags\", {
   configurable: true,
 });
 
-const hasCrypto = Boolean(given.versions.openssl);
+const hasCrypto = Boolean(machine.versions.openssl);
 Object.defineProperty(process, \"features\", {
   enumerable: true,
   value: {
@@ -25113,7 +25251,11 @@ function reportFatal(error) {
 loop.uncaught = (error, fromPromise) => {
   let code;
   try {
-    if (process._fatalException(error, fromPromise)) return { taken: true };
+    if (process._fatalException(error, fromPromise)) {
+      // there has to be a next callback, for what waits for it
+      loop.modules.load(\"node:timers\").setImmediate(() => {});
+      return { taken: true };
+    }
   } catch (thrown) {
     // a listener for the error threw one of its own
     error = thrown;
@@ -25488,12 +25630,14 @@ process.binding = function binding(name) {
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== \"1\" &&
-  internal.find(\"internal/options\").getOptionValue(\"--warnings\")
-) {
-  process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
-}
+loop.atStart(() => {
+  if (
+    process.env.NODE_NO_WARNINGS !== \"1\" &&
+    internal.find(\"internal/options\").getOptionValue(\"--warnings\")
+  ) {
+    process.on(\"warning\", (warning) => load(\"internal/process/warning\").onWarning(warning));
+  }
+});
 "
 }
 
@@ -25501,7 +25645,10 @@ pub fn os() -> String {
   "\"use strict\";
 
 const internal = require(\"spark:internal\");
-const given = native.facts();
+const machine = native.machine();
+let facts;
+// what the host says about the system, once something wants to know
+const given = () => (facts ??= native.facts());
 
 // what node reports for os.constants on each platform. The numbers are that
 // platform's conventions, so we don't read any of them from the machine
@@ -25783,14 +25930,23 @@ const constantsFor = {
   },
 };
 
-const constants = constantsFor[given.platform];
+const constants = constantsFor[machine.platform];
+// node's can't be changed, other than the objects they're in
+Object.freeze(constants.signals);
+for (const object of [constants, ...Object.values(constants)]) {
+  for (const name in object) {
+    if (typeof object[name] === \"number\") {
+      Object.defineProperty(object, name, { writable: false, configurable: false });
+    }
+  }
+}
 
 // node lets these be used where a string is wanted: `${os.platform}`
 function reader(read) {
   read[Symbol.toPrimitive] = () => read();
   return read;
 }
-const fact = (value) => reader(() => value);
+const fact = (name) => reader(() => given()[name]);
 
 // a program can say with its environment where some folders are
 const setTo = (...names) => {
@@ -25800,7 +25956,7 @@ const setTo = (...names) => {
 };
 
 function tmpdir() {
-  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given.tmpdir;
+  const path = setTo(\"TMPDIR\", \"TMP\", \"TEMP\") ?? given().tmpdir;
   return path.length > 1 && path.endsWith(\"/\") ? path.slice(0, -1) : path;
 }
 
@@ -25835,11 +25991,11 @@ function setPriority(pid, priority) {
 function userInfo(options) {
   if (typeof options !== \"object\") options = null;
   const user = {
-    uid: given.uid,
-    gid: given.gid,
-    username: given.username,
-    homedir: given.homedir,
-    shell: given.shell,
+    uid: given().uid,
+    gid: given().gid,
+    username: given().username,
+    homedir: given().homedir,
+    shell: given().shell,
   };
   if (options?.encoding === \"buffer\") {
     const { Buffer } = require(\"node:buffer\");
@@ -25889,26 +26045,26 @@ function networkInterfaces() {
 }
 
 module.exports = {
-  arch: fact(given.arch),
-  availableParallelism: fact(given.parallelism),
+  arch: reader(() => machine.arch),
+  availableParallelism: fact(\"parallelism\"),
   cpus: () => native.load().cpus,
-  endianness: fact(given.endianness),
+  endianness: reader(() => machine.endianness),
   freemem: reader(() => native.load().free),
   getPriority,
-  homedir: reader(() => setTo(\"HOME\") ?? given.homedir),
-  hostname: fact(given.hostname),
+  homedir: reader(() => setTo(\"HOME\") ?? given().homedir),
+  hostname: fact(\"hostname\"),
   loadavg: () => native.load().averages,
   networkInterfaces,
-  platform: fact(given.platform),
-  release: fact(given.release),
+  platform: reader(() => machine.platform),
+  release: fact(\"release\"),
   setPriority,
   tmpdir: reader(tmpdir),
   totalmem: reader(() => native.load().total),
-  type: fact(given.platform === \"darwin\" ? \"Darwin\" : \"Linux\"),
+  type: reader(() => (machine.platform === \"darwin\" ? \"Darwin\" : \"Linux\")),
   userInfo,
   uptime: reader(() => native.load().uptime),
-  version: fact(given.version),
-  machine: fact(given.machine),
+  version: fact(\"version\"),
+  machine: fact(\"machine\"),
 };
 
 Object.defineProperties(module.exports, {
@@ -26179,10 +26335,15 @@ const {
   validateString,
 } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
+const loop = require(\"spark:loop\");
 const { now, wallClock } = native;
 
-const startedAt = now();
-const timeOrigin = wallClock();
+let startedAt;
+let timeOrigin;
+loop.atStart(() => {
+  startedAt = now();
+  timeOrigin = wallClock();
+});
 const sinceStart = () => now() - startedAt;
 
 const kSkipThrow = Symbol(\"skipThrow\");
@@ -26800,11 +26961,15 @@ pub fn dom_events() -> String {
 // lib/internal/abort_controller.js, and a MessageEvent, which node gets from
 // undici
 
+const loop = require(\"spark:loop\");
 const internal = require(\"spark:internal\");
 const { validateObject } = internal.load(\"internal/validators\");
 const { codes } = internal.load(\"internal/errors\");
 
-const startedAt = native.now();
+let startedAt;
+loop.atStart(() => {
+  startedAt = native.now();
+});
 
 const load = internal.port(require, {
   \"internal/event_target\": function (module, exports, require, process, primordials, internalBinding) {
@@ -28558,6 +28723,23 @@ const {
   isUtf8: bytesAreUtf8,
   isLatin1: stringIsLatin1,
   utf16Units,
+  newEncoded,
+} = native;
+
+// what programs ask for most, in one call each. These answer undefined when an
+// argument isn't a plain one, and then node's own code below takes over
+const {
+  newZeroed,
+  newFrom,
+  newPart,
+  newJoined,
+  copyPart,
+  textOf,
+  writeText,
+  fillPart,
+  order,
+  same,
+  find,
 } = native;
 
 const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -28750,6 +28932,9 @@ function writeBytes(buf, string, encoding, offset, length) {
     throw typeError(\"ERR_INVALID_ARG_TYPE\", \"argument must be a string\");
   }
   if (length <= 0) return 0;
+  const written = writeText(buf, string, offset, length, encoding);
+  if (written !== undefined) return written;
+
   const bytes = new Uint8Array(encode(string, encoding, length));
   typedArraySet.call(buf, bytes, offset);
   return bytes.length;
@@ -28934,6 +29119,7 @@ function indexOfString(buf, val, byteOffset, encoding, dir, end) {
 }
 
 class FastBuffer extends Uint8Array {}
+const FastBufferPrototype = FastBuffer.prototype;
 
 function createUnsafeBuffer(size) {
   return new FastBuffer(size);
@@ -28970,6 +29156,9 @@ function toInteger(n, defaultVal) {
 }
 
 function copyImpl(source, target, targetStart, sourceStart, sourceEnd) {
+  const copied = copyPart(source, target, targetStart, sourceStart, sourceEnd);
+  if (copied !== undefined) return copied;
+
   if (!ArrayBuffer.isView(source)) {
     throw invalidArgType(\"source\", [\"Buffer\", \"Uint8Array\"], source);
   }
@@ -29056,6 +29245,9 @@ Buffer.poolSize = 64 * 1024;
 Buffer.from = function from(value, encodingOrOffset, length) {
   if (typeof value === \"string\") return fromString(value, encodingOrOffset);
 
+  const copied = newFrom(FastBufferPrototype, value);
+  if (copied !== undefined) return copied;
+
   if (typeof value === \"object\" && value !== null) {
     if (isAnyArrayBuffer(value)) {
       return fromArrayBuffer(value, encodingOrOffset, length);
@@ -29133,6 +29325,10 @@ Buffer.of = of;
 Object.setPrototypeOf(Buffer, Uint8Array);
 
 Buffer.alloc = function alloc(size, fill, encoding) {
+  if (fill === undefined || fill === 0) {
+    const zeroed = newZeroed(FastBufferPrototype, size);
+    if (zeroed !== undefined) return zeroed;
+  }
   validateNumber(size, \"size\", 0, kMaxLength);
   if (fill !== undefined && fill !== 0 && size > 0) {
     const buf = createUnsafeBuffer(size);
@@ -29142,12 +29338,20 @@ Buffer.alloc = function alloc(size, fill, encoding) {
 };
 
 Buffer.allocUnsafe = function allocUnsafe(size, alignment) {
+  if (alignment === undefined) {
+    const zeroed = newZeroed(FastBufferPrototype, size);
+    if (zeroed !== undefined) return zeroed;
+  }
   validateNumber(size, \"size\", 0, kMaxLength);
   if (alignment !== undefined) validateAlignment(size, alignment);
   return allocate(size);
 };
 
 Buffer.allocUnsafeSlow = function allocUnsafeSlow(size, alignment) {
+  if (alignment === undefined) {
+    const zeroed = newZeroed(FastBufferPrototype, size);
+    if (zeroed !== undefined) return zeroed;
+  }
   validateNumber(size, \"size\", 0, kMaxLength);
   if (alignment !== undefined) validateAlignment(size, alignment);
   return createUnsafeBuffer(size);
@@ -29178,9 +29382,7 @@ function fromString(string, encoding) {
     if (ops === undefined) throw unknownEncoding(encoding);
   }
 
-  return string.length === 0
-    ? new FastBuffer()
-    : new FastBuffer(encode(string, ops.encodingVal));
+  return newEncoded(FastBufferPrototype, string, ops.encodingVal);
 }
 
 function fromArrayBuffer(obj, byteOffset, length) {
@@ -29230,10 +29432,14 @@ function fromObject(obj) {
 }
 
 Buffer.isBuffer = function isBuffer(b) {
-  return b instanceof Buffer;
+  // both have the same prototype, and this one is found sooner
+  return b instanceof FastBuffer;
 };
 
 Buffer.compare = function compare(buf1, buf2) {
+  const answer = order(buf1, buf2);
+  if (answer !== undefined) return answer;
+
   if (!isUint8Array(buf1)) {
     throw invalidArgType(\"buf1\", [\"Buffer\", \"Uint8Array\"], buf1);
   }
@@ -29257,6 +29463,9 @@ Buffer.isEncoding = function isEncoding(encoding) {
 Buffer[kIsEncodingSymbol] = Buffer.isEncoding;
 
 Buffer.concat = function concat(list, length) {
+  const joined = newJoined(FastBufferPrototype, list, length);
+  if (joined !== undefined) return joined;
+
   validateArray(list, \"list\");
 
   if (list.length === 0) return new FastBuffer();
@@ -29511,9 +29720,8 @@ Buffer.prototype.copy = function copy(
 };
 
 Buffer.prototype.toString = function toString(encoding, start, end) {
-  if (arguments.length === 0) {
-    return utf8Slice(this, 0, this.length);
-  }
+  const text = textOf(this, encoding, start, end);
+  if (text !== undefined) return text;
 
   const bufferLength = typedArrayLength.call(this);
 
@@ -29535,6 +29743,9 @@ Buffer.prototype.toString = function toString(encoding, start, end) {
 };
 
 Buffer.prototype.equals = function equals(otherBuffer) {
+  const answer = same(this, otherBuffer);
+  if (answer !== undefined) return answer;
+
   if (!isUint8Array(otherBuffer)) {
     throw invalidArgType(
       \"otherBuffer\",
@@ -29586,10 +29797,18 @@ Buffer.prototype.compare = function compare(
   sourceStart,
   sourceEnd,
 ) {
+  if (
+    targetStart === undefined &&
+    targetEnd === undefined &&
+    sourceStart === undefined &&
+    sourceEnd === undefined
+  ) {
+    const answer = order(this, target);
+    if (answer !== undefined) return answer;
+  }
   if (!isUint8Array(target)) {
     throw invalidArgType(\"target\", [\"Buffer\", \"Uint8Array\"], target);
   }
-  if (arguments.length === 1) return _compare(this, target);
 
   if (targetStart === undefined) targetStart = 0;
   else validateOffset(targetStart, \"targetStart\");
@@ -29662,6 +29881,10 @@ function bidirectionalIndexOf(buffer, val, byteOffset, end, encoding, dir) {
 }
 
 Buffer.prototype.indexOf = function indexOf(val, offset, end, encoding) {
+  if (end === undefined && encoding === undefined) {
+    const at = find(this, val, offset, true);
+    if (at !== undefined) return at;
+  }
   if (typeof end === \"string\") {
     encoding = end;
     end = this.length;
@@ -29677,6 +29900,10 @@ Buffer.prototype.lastIndexOf = function lastIndexOf(
   end,
   encoding,
 ) {
+  if (end === undefined && encoding === undefined) {
+    const at = find(this, val, offset, false);
+    if (at !== undefined) return at;
+  }
   if (typeof end === \"string\") {
     encoding = end;
     end = this.length;
@@ -29687,6 +29914,10 @@ Buffer.prototype.lastIndexOf = function lastIndexOf(
 };
 
 Buffer.prototype.includes = function includes(val, offset, end, encoding) {
+  if (end === undefined && encoding === undefined) {
+    const at = find(this, val, offset, true);
+    if (at !== undefined) return at !== -1;
+  }
   if (typeof end === \"string\") {
     encoding = end;
     end = this.length;
@@ -29701,6 +29932,8 @@ Buffer.prototype.fill = function fill(value, offset, end, encoding) {
 };
 
 function _fill(buf, value, offset, end, encoding) {
+  if (fillPart(buf, value, offset, end, encoding) !== undefined) return buf;
+
   if (typeof value === \"string\") {
     if (offset === undefined || typeof offset === \"string\") {
       encoding = offset;
@@ -29767,6 +30000,9 @@ function _fill(buf, value, offset, end, encoding) {
 }
 
 Buffer.prototype.write = function write(string, offset, length, encoding) {
+  const written = writeText(this, string, offset, length, encoding);
+  if (written !== undefined) return written;
+
   const bufferLength = typedArrayLength.call(this);
   // Buffer#write(string);
   if (offset === undefined) {
@@ -29829,6 +30065,9 @@ function adjustOffset(offset, length) {
 }
 
 Buffer.prototype.subarray = function subarray(start, end) {
+  const part = newPart(FastBufferPrototype, this, start, end);
+  if (part !== undefined) return part;
+
   const srcLength = typedArrayLength.call(this);
   start = adjustOffset(start, srcLength);
   end = end !== undefined ? adjustOffset(end, srcLength) : srcLength;
@@ -39433,10 +39672,7 @@ const internalUrl = {
   slashedProtocol,
 };
 require(\"spark:internal\").addLoader(
-  (id) => {
-    if (id !== \"internal/url\") throw new Error(\"no module \" + id + \" here\");
-    return internalUrl;
-  },
+  (id) => (id === \"internal/url\" ? internalUrl : undefined),
   (id) => {
     throw new Error(\"no module \" + id + \" here\");
   },
@@ -40681,10 +40917,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -40717,6 +40950,7 @@ pub fn string_decoder() -> String {
 
 const errors = require(\"spark:errors\");
 const { Buffer } = require(\"node:buffer\");
+const { wholeText } = native;
 
 function normalizeEncoding(enc) {
   if (enc == null || enc === \"utf8\" || enc === \"utf-8\") return \"utf8\";
@@ -40802,8 +41036,14 @@ function hold(state, data, from, count) {
 }
 
 function decode(state, view) {
-  const data = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   const encoding = encodings[state[kEncodingField]];
+  // most chunks neither begin nor end inside a character
+  if (state[kMissingBytes] === 0) {
+    const text = wholeText(view, encoding);
+    if (text !== undefined) return text;
+  }
+
+  const data = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   if (encoding === \"ascii\" || encoding === \"hex\" || encoding === \"latin1\") {
     return makeString(data, encoding);
   }
@@ -41051,10 +41291,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -44407,10 +44644,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -51253,10 +51487,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -51309,7 +51540,7 @@ pub fn structured_clone() -> String {
 // structuredClone does. It makes a deep copy that keeps shared and circular
 // references, and throws a DataCloneError for anything it can't copy
 
-const { kind, tracksLength } = native;
+const { kind, tracksLength, cloneData } = native;
 const { typeError } = require(\"spark:errors\");
 const { DOMException } = require(\"spark:domexception\");
 
@@ -51357,10 +51588,11 @@ const objectToString = Object.prototype.toString;
 // node's own classes say how they are cloned and transferred through methods
 // that spark:internal names, so it's only needed once one of those shows up
 let transferable;
-function modeOf(value) {
+function modes() {
   transferable ??= require(\"spark:internal\").transferable;
-  return transferable.modes.get(value);
+  return transferable.modes;
 }
+const modeOf = (value) => modes().get(value);
 
 // the native-like things that can move to a clone, such as a MessagePort. Each
 // has `is` and `move`, which gives the object that takes the old one's place
@@ -51658,7 +51890,11 @@ function transferring(items, memory) {
 // the value as its receiver sees it, and the ports that moved along with it
 function clone(value, items) {
   const memory = new Map();
-  if (items.length === 0) return { value: cloned(value, memory), ports: [] };
+  if (items.length === 0) {
+    const copy =
+      typeof value === \"object\" && value !== null ? cloneData(value, modes()) : undefined;
+    return { value: copy ?? cloned(value, memory), ports: [] };
+  }
   const { before, after, ports } = transferring(items, memory);
   before();
   const copy = cloned(value, memory);
@@ -51720,6 +51956,32 @@ const constants = internal.internalBinding(\"constants\").zlib;
 const owner_symbol = Symbol(\"owner_symbol\");
 const EMPTY = new Uint8Array(0);
 
+// a program can give a typed array a length of its own, so we ask for the real one
+function lengthOf(view) {
+  const { DataViewPrototypeGetByteLength, TypedArrayPrototypeGetByteLength } =
+    internal.primordials;
+  return view instanceof DataView
+    ? DataViewPrototypeGetByteLength(view)
+    : TypedArrayPrototypeGetByteLength(view);
+}
+
+// a write's callback gets a turn of the loop to itself, as in node, so what
+// reads the stream runs before the next piece is made
+const finished = [];
+loop.addSource({
+  step() {
+    const next = finished.shift();
+    if (next === undefined) return false;
+    const prior = native.setContext(next.frame);
+    next.handle.written();
+    native.setContext(prior);
+    return true;
+  },
+  wait: () => (finished.length > 0 ? 0 : -1),
+  alive: () => finished.length > 0,
+  resources: () => finished.map(() => \"ZLIB\"),
+});
+
 // one compression or decompression in progress. Node's javascript gives it
 // input and a buffer for output, and what doesn't fit waits for the next call
 class Handle {
@@ -51727,35 +51989,58 @@ class Handle {
   // set when the last call filled its output buffer, so the next one only
   // collects
   #draining = false;
+  #writing = false;
+  // for one that doesn't give all its output at once: whether it has more, and how
+  // much of its last input came after the end
+  hasMore = false;
+  unread = 0;
+  // the arguments for onerror once the output before it is gone
+  failure;
   writeState;
   processCallback;
 
-  // returns every byte of new output from this write, or undefined after
-  // reporting an error through onerror
-  produce(chunk, flush) {
+  // returns the new output from this write, or undefined after reporting an
+  // error through onerror
+  produce(chunk, flush, room) {
     throw new Error(\"not a real handle\");
   }
 
+  // back to before the first write, or false after reporting why not
+  restart() {}
+
   #step(flush, input, inOff, inLen, out, outOff, outLen) {
-    if (!this.#draining) {
-      const chunk =
-        inLen > 0
-          ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
-          : EMPTY;
-      const produced = this.produce(chunk, flush);
-      if (produced === undefined) return false;
-      this.#pending = produced;
+    if (inLen > 0 && inOff + inLen > lengthOf(input)) throw outOfBounds(\"input\");
+    if (outLen < 0 || outOff + outLen > lengthOf(out)) throw outOfBounds(\"output\");
+    let chunk =
+      inLen > 0 && !this.#draining
+        ? new Uint8Array(input.buffer, input.byteOffset + inOff, inLen).slice()
+        : EMPTY;
+    let isNew = !this.#draining;
+    let count = 0;
+    do {
+      if (this.#pending.length === 0 && (isNew || this.hasMore)) {
+        const produced = this.produce(chunk, flush, outLen - count);
+        if (produced === undefined) return false;
+        this.#pending = produced;
+        chunk = EMPTY;
+        isNew = false;
+      }
+      const size = Math.min(outLen - count, this.#pending.length);
+      if (size > 0) {
+        new Uint8Array(out.buffer, out.byteOffset + outOff + count, size).set(
+          this.#pending.subarray(0, size),
+        );
+        this.#pending = this.#pending.subarray(size);
+        count += size;
+      }
+    } while (count < outLen && this.hasMore);
+    this.#draining = count === outLen;
+    if (this.failure !== undefined && !this.#draining) {
+      this.onerror(...this.failure);
+      return false;
     }
-    const count = Math.min(outLen, this.#pending.length);
-    if (count > 0) {
-      new Uint8Array(out.buffer, out.byteOffset + outOff, count).set(
-        this.#pending.subarray(0, count),
-      );
-      this.#pending = this.#pending.subarray(count);
-    }
-    this.#draining = outLen - count === 0;
     this.writeState[0] = outLen - count;
-    this.writeState[1] = 0;
+    this.writeState[1] = this.unread;
     return true;
   }
 
@@ -51765,17 +52050,43 @@ class Handle {
 
   write(flush, input, inOff, inLen, out, outOff, outLen) {
     if (this.#step(flush, input, inOff, inLen, out, outOff, outLen)) {
-      loop.nextTick(() => this.processCallback());
+      this.#writing = true;
+      finished.push({ handle: this, frame: native.getContext() });
     }
   }
 
-  cleared() {
+  written() {
+    this.#writing = false;
+    this.processCallback();
+  }
+
+  reset() {
+    if (this.#writing) {
+      throw new Error(\"Cannot reset zlib stream while a write is in progress\");
+    }
+    if (this.restart() === false) return;
     this.#pending = EMPTY;
     this.#draining = false;
+    this.hasMore = false;
+    this.unread = 0;
+    this.failure = undefined;
   }
 
   close() {}
 }
+
+function outOfBounds(what) {
+  return Object.assign(new RangeError(what + \" buffer is out of bounds\"), {
+    code: \"ERR_OUT_OF_RANGE\",
+  });
+}
+
+const ended = [\"unexpected end of file\", constants.Z_BUF_ERROR, \"Z_BUF_ERROR\"];
+const junk = [
+  \"Trailing junk found after the end of the compressed stream\",
+  1,
+  \"ERR_TRAILING_JUNK_AFTER_STREAM_END\",
+];
 
 const formats = {
   __proto__: null,
@@ -51788,93 +52099,104 @@ const formats = {
   [constants.UNZIP]: \"either\",
 };
 
-// zlib gives a reason with each failure, but the natives only give the code.
-// So we work out the reason from where the data went wrong
-function reasonFor(code, format, input) {
-  if (code === \"trailing\") return [\"incorrect header check\", constants.Z_DATA_ERROR, \"Z_DATA_ERROR\"];
-  if (code === \"Z_NEED_DICT\") return [\"Missing dictionary\", constants.Z_NEED_DICT, code];
-  if (code === \"Z_BUF_ERROR\") return [\"unexpected end of file\", constants.Z_BUF_ERROR, code];
-  if (code !== \"Z_DATA_ERROR\") return [code, constants[code] ?? constants.Z_STREAM_ERROR, code];
-  const gzip = input[0] === 0x1f && input[1] === 0x8b;
-  const zlib = (input[0] & 0x0f) === 8 && ((input[0] << 8) | input[1]) % 31 === 0;
-  let first;
-  if (format === \"raw\") first = 0;
-  else if (format === \"gzip\" && gzip) first = 10;
-  else if (format === \"deflate\" && zlib) first = 2;
-  else if (format === \"either\" && (gzip || zlib)) first = gzip ? 10 : 2;
-  else return [\"incorrect header check\", constants.Z_DATA_ERROR, code];
-  // the first block's type is in its first byte
-  const message = [
-    \"invalid stored block lengths\",
-    \"invalid distance too far back\",
-    \"invalid code lengths set\",
-    \"invalid block type\",
-  ][(input[first] >> 1) & 3];
-  return [message, constants.Z_DATA_ERROR, code];
-}
-
-// how many bytes a stream is given before the embedder is asked to go on with it
+// how many bytes an inflating stream keeps, or gives at once, before the embedder is
+// asked to go on with it
 const KEPT = 262144;
+// with more output than this it takes too long to find out what exactly is wrong
+const MANY = 16777216;
 
 // a program may let go of a stream without closing it
 const forgotten = new FinalizationRegistry((stream) => native.hangup(stream));
 
+// what's wrong with a stream that the embedder has, which only says so by a code
+const reasons = {
+  __proto__: null,
+  Z_DATA_ERROR: \"invalid distance too far back\",
+  Z_NEED_DICT: \"Missing dictionary\",
+  Z_BUF_ERROR: \"unexpected end of file\",
+};
+
 class Zlib extends Handle {
   #mode;
-  #format;
   #compresses;
-  #windowBits;
+  #settings;
   #level;
-  #memLevel;
   #strategy;
-  #dictionary;
-  // when compressing, every write so far as bytes, flush, bytes, flush, ...
-  #writes = [];
-  // when decompressing, every chunk so far
+  #deflater;
+  // whether it's in the middle of writing a member
+  #isOpen = false;
+  // what it was given to inflate so far, and how much of the output is out
   #chunks = [];
   #kept = 0;
-  // how much of what they give is out already
   #emitted = 0;
-  // the embedder's number for the stream, once it has that
-  #stream;
   #ended = false;
+  // the embedder's number for the stream, once it has that, and how much it still
+  // gives of what is out
+  #stream;
+  #again = 0;
+  // the input, as long as the embedder got all of it at once, and whether that was
+  // with the last of it
+  #whole;
+  #wasLast = false;
 
   constructor(mode) {
     super();
     this.#mode = mode;
-    this.#format = formats[mode];
     this.#compresses =
       mode === constants.DEFLATE ||
       mode === constants.GZIP ||
       mode === constants.DEFLATERAW;
   }
 
-  init(windowBits, level, memLevel, strategy, writeState, processCallback, dictionary) {
-    this.#windowBits = windowBits;
+  init(
+    windowBits,
+    level,
+    memLevel,
+    strategy,
+    writeState,
+    processCallback,
+    dictionary,
+    rejectGarbageAfterEnd,
+  ) {
+    const format = formats[this.#mode];
+    this.#settings = this.#compresses
+      ? [format, windowBits, memLevel, dictionary]
+      : [format, windowBits, dictionary, rejectGarbageAfterEnd === true];
     this.#level = level;
-    this.#memLevel = memLevel;
     this.#strategy = strategy;
-    this.#dictionary = dictionary;
     this.writeState = writeState;
     this.processCallback = processCallback;
+    this.restart();
   }
 
   params(level, strategy) {
-    // what's out already came of the old ones, and wouldn't come of these
-    if (this.#emitted > 0 && this.#stream === undefined) this.#handOver();
+    // node leaves gzip as it is
+    if (this.#mode === constants.GZIP) return;
     this.#level = level;
     this.#strategy = strategy;
-    if (this.#stream !== undefined) native.tune(this.#stream, level, strategy);
   }
 
-  reset() {
-    this.#writes = [];
+  restart() {
+    if (this.#isOpen && this.#mode === constants.GZIP) {
+      this.onerror(
+        \"Cannot reset a gzip stream with an incomplete member; end the stream or start a new gzip compressor\",
+        constants.Z_STREAM_ERROR,
+        \"ERR_ZLIB_INCOMPLETE_FRAME\",
+      );
+      return false;
+    }
+    this.#isOpen = false;
+    if (this.#compresses) this.#deflater = native.deflater(...this.#settings);
+    else this.#startOver();
+  }
+
+  #startOver(ended = false) {
     this.#chunks = [];
     this.#kept = 0;
     this.#emitted = 0;
-    this.#ended = false;
+    this.#ended = ended;
+    this.#whole = undefined;
     this.close();
-    this.cleared();
   }
 
   close() {
@@ -51884,225 +52206,422 @@ class Zlib extends Handle {
     this.#stream = undefined;
   }
 
-  // has the embedder go on with the stream. Gives what comes out of it that wasn't
-  // out yet, or undefined if the embedder can't
-  #handOver() {
+  produce(chunk, flush) {
+    return this.#compresses ? this.#deflate(chunk, flush) : this.#inflate(chunk, flush);
+  }
+
+  #deflate(chunk, flush) {
+    const [deflater, output] = native.deflate(
+      this.#deflater,
+      chunk,
+      flush,
+      this.#level,
+      this.#strategy,
+    );
+    this.#deflater = deflater;
+    this.#isOpen = flush !== constants.Z_FINISH;
+    return new Uint8Array(output);
+  }
+
+  #inflate(chunk, flush) {
+    const isLast = flush === constants.Z_FINISH;
+    if (this.#stream !== undefined) return this.#feed(chunk, isLast);
+    if (this.#ended) {
+      // only gzip data can go on after its end, with another member. Zeros there
+      // are padding
+      const [format, , , isSingle] = this.#settings;
+      if (chunk.length === 0 || isSingle || format === \"deflate\" || format === \"raw\" || chunk[0] === 0) {
+        this.unread = chunk.length;
+        return EMPTY;
+      }
+      this.#ended = false;
+    }
+    if (chunk.length > 0) this.#chunks.push(chunk);
+    this.#kept += chunk.length;
+    if (this.#kept > KEPT && !isLast && this.#handOver(false)) {
+      return this.#feed(this.#whole, false);
+    }
+    return this.#read(isLast, this.#kept < 0 ? 0 : KEPT);
+  }
+
+  // reads it all from the beginning
+  #read(isLast, most) {
+    const [buffer, left, code] = native.inflate(
+      ...this.#settings,
+      this.#emitted,
+      most,
+      ...this.#chunks,
+    );
+    if (left === -2) {
+      return this.#handOver(isLast)
+        ? this.#feed(this.#whole, isLast)
+        : this.#read(isLast, 0);
+    }
+    const output = new Uint8Array(buffer);
+    this.#emitted += output.length;
+    if (code !== undefined) {
+      this.failure = [left, constants[code], code];
+    } else if (left >= 0) {
+      this.unread = left;
+      this.#startOver(true);
+    } else if (isLast) {
+      this.failure = ended;
+    }
+    return output;
+  }
+
+  // has the embedder go on with the stream, if it can
+  #handOver(isLast) {
+    const [format, windowBits, dictionary, isSingle] = this.#settings;
+    const [first] = this.#chunks;
+    const isGzip = format === \"gzip\" || (format === \"either\" && first[0] === 0x1f);
+    const kind = isGzip ? \"gzip\" : format === \"raw\" ? \"raw\" : \"deflate\";
+    // how much comes after the end of other formats only shows when that's wrong
+    const isOne = isSingle || (isLast && !isGzip);
     try {
-      this.#stream = this.#compresses
-        ? native.startPacking(
-            this.#format,
-            this.#level,
-            this.#windowBits,
-            this.#memLevel,
-            this.#strategy,
-            this.#dictionary,
-          )
-        : native.startUnpacking(this.#format, this.#windowBits, this.#dictionary);
+      this.#stream = native.startUnpacking(kind, windowBits, dictionary, isOne);
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
       // there's no use in asking again
       this.#kept = -Infinity;
-      return undefined;
+      return false;
     }
     forgotten.register(this, this.#stream, this);
-    const writes = this.#writes;
-    const outputs = [];
-    for (let i = 0; i < writes.length; i += 2) {
-      outputs.push(this.#feed(writes[i], writes[i + 1]));
+    this.#again = this.#emitted;
+    this.#whole = joined(this.#chunks.splice(0));
+    this.#wasLast = isLast;
+    return true;
+  }
+
+  // the next piece of what the embedder has
+  #piece(chunk) {
+    return new Uint8Array(native.feed(this.#stream, chunk, false));
+  }
+
+  #feed(chunk, isLast) {
+    if (chunk.length > 0 && chunk !== this.#whole) this.#whole = undefined;
+    try {
+      let output = this.#piece(chunk);
+      while (this.#again > 0 && output.length > 0) {
+        const count = Math.min(this.#again, output.length);
+        this.#again -= count;
+        output = count < output.length ? output.subarray(count) : this.#piece(EMPTY);
+      }
+      this.#emitted += output.length;
+      this.hasMore = output.length > 0;
+      if (isLast && !this.hasMore) {
+        this.unread = native.feed(this.#stream, EMPTY, true);
+        this.#startOver(true);
+      }
+      return output;
+    } catch (thrown) {
+      if (typeof thrown !== \"string\") throw thrown;
+      this.hasMore = false;
+      if (this.#whole !== undefined && (this.#wasLast || this.#emitted < MANY)) {
+        // with all of the input we can say what's wrong exactly
+        this.#chunks = [this.#whole];
+        this.close();
+        return this.#read(isLast, 0);
+      }
+      this.#fail(thrown);
+      return undefined;
     }
-    for (const chunk of this.#chunks) outputs.push(this.#feed(chunk, constants.Z_NO_FLUSH));
-    this.#writes = [];
-    return Buffer.concat(outputs).subarray(this.#emitted);
   }
 
-  #feed(chunk, flush) {
-    return new Uint8Array(native.feed(this.#stream, chunk, flush));
-  }
-
-  #goOn(chunk, flush) {
-    const fresh = this.#feed(chunk, flush);
-    if (flush === constants.Z_FINISH && !this.#compresses) {
-      this.reset();
-      this.#ended = true;
+  #fail(why) {
+    if (why === \"trailing\" && this.#settings[3]) {
+      this.onerror(...junk);
+    } else if (why === \"trailing\") {
+      this.onerror(\"incorrect header check\", constants.Z_DATA_ERROR, \"Z_DATA_ERROR\");
+    } else {
+      this.onerror(reasons[why] ?? why, constants[why] ?? constants.Z_STREAM_ERROR, why);
     }
-    return fresh;
+  }
+}
+
+// what a param of node's is when the program didn't set it
+const UNSET = 0xffffffff;
+
+// what zstd says of each failure, with node's code and number for it
+const zstdErrors = {
+  __proto__: null,
+  \"Unknown frame descriptor\": [\"prefix_unknown\", 10],
+  \"Version not supported\": [\"version_unsupported\", 12],
+  \"Unsupported frame parameter\": [\"frameParameter_unsupported\", 14],
+  \"Frame requires too much memory for decoding\": [\"frameParameter_windowTooLarge\", 16],
+  \"Data corruption detected\": [\"corruption_detected\", 20],
+  \"Restored data doesn't match checksum\": [\"checksum_wrong\", 22],
+  \"Header of Literals' block doesn't respect format specification\": [
+    \"literals_headerWrong\",
+    24,
+  ],
+  \"Dictionary is corrupted\": [\"dictionary_corrupted\", 30],
+  \"Dictionary mismatch\": [\"dictionary_wrong\", 32],
+  \"Src size is incorrect\": [\"srcSize_wrong\", 72],
+};
+
+function failZstd(handle, message) {
+  const [name, errno] = zstdErrors[message] ?? [\"GENERIC\", 1];
+  handle.onerror(message, errno, \"ZSTD_error_\" + name);
+}
+
+function initFailed(message) {
+  return Object.assign(new Error(message), { code: \"ERR_ZLIB_INITIALIZATION_FAILED\" });
+}
+
+// the params that the program set, as number, value, number, value, ...
+function paramsSet(params) {
+  const set = [];
+  params.forEach((value, number) => {
+    if (value !== UNSET) set.push(number, value);
+  });
+  return set;
+}
+
+function joined(chunks) {
+  if (chunks.length === 1) return chunks[0];
+  const all = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.length;
+  }
+  return all;
+}
+
+// each flush ends a frame, as what comes after one is read on from there
+class ZstdCompress extends Handle {
+  #settings;
+  #pledged;
+  #held = [];
+  #size = 0;
+  #hasWritten = false;
+
+  init(params, pledged, writeState, processCallback, dictionary) {
+    if (pledged !== undefined) {
+      if (typeof pledged !== \"number\") {
+        throw Object.assign(new TypeError(\"pledgedSrcSize must be a number\"), {
+          code: \"ERR_INVALID_ARG_TYPE\",
+        });
+      }
+      if (!Number.isSafeInteger(pledged) || pledged < 0) {
+        throw Object.assign(
+          new RangeError(\"pledgedSrcSize must be a safe integer that isn't negative\"),
+          { code: \"ERR_OUT_OF_RANGE\" },
+        );
+      }
+    }
+    this.#pledged = pledged;
+    this.#settings = [dictionary, ...paramsSet(params)];
+    this.writeState = writeState;
+    this.processCallback = processCallback;
+    if (this.#settings.length > 1) {
+      try {
+        native.zstdCompress(EMPTY, ...this.#settings);
+      } catch (thrown) {
+        if (typeof thrown !== \"string\") throw thrown;
+        throw initFailed(\"Setting parameter failed\");
+      }
+    }
   }
 
-  #fresh(output) {
-    const fresh = new Uint8Array(output);
-    this.#emitted += fresh.length;
-    return fresh;
+  params() {}
+
+  restart() {
+    this.#held = [];
+    this.#size = 0;
+    this.#hasWritten = false;
   }
 
   produce(chunk, flush) {
+    if (chunk.length > 0) {
+      this.#held.push(chunk);
+      this.#size += chunk.length;
+    }
+    if (flush === constants.ZSTD_e_continue) return EMPTY;
+    const isEnd = flush === constants.ZSTD_e_end;
+    if (isEnd && this.#pledged !== undefined && this.#size !== this.#pledged) {
+      failZstd(this, \"Src size is incorrect\");
+      return undefined;
+    }
+    if (this.#held.length === 0 && (this.#hasWritten || !isEnd)) return EMPTY;
+    const input = joined(this.#held);
+    this.#held = [];
+    // zstd puts the size in front only where it knows that from the start
+    const knowsSize = isEnd && (this.#pledged !== undefined || this.#size === chunk.length);
+    const settings = knowsSize
+      ? this.#settings
+      : [...this.#settings, constants.ZSTD_c_contentSizeFlag, 0];
+    this.#hasWritten = true;
     try {
-      if (this.#stream !== undefined) return this.#goOn(chunk, flush);
-      if (this.#ended) {
-        // only gzip data can go on after its end, with another member
-        if (chunk.length === 0 || this.#format === \"raw\" || this.#format === \"deflate\") {
-          return EMPTY;
-        }
-        this.#ended = false;
-      }
-      this.#kept += chunk.length;
-      if (this.#kept > KEPT && flush !== constants.Z_FINISH) {
-        const fresh = this.#handOver();
-        if (fresh !== undefined) return Buffer.concat([fresh, this.#goOn(chunk, flush)]);
-      }
-      if (this.#compresses) {
-        this.#writes.push(chunk, flush);
-        if (flush === constants.Z_NO_FLUSH || flush === constants.Z_BLOCK) {
-          return EMPTY;
-        }
-        return this.#fresh(
-          native.deflate(
-            this.#format,
-            this.#level,
-            this.#windowBits,
-            this.#memLevel,
-            this.#strategy,
-            this.#dictionary,
-            this.#emitted,
-            ...this.#writes,
-          ),
-        );
-      }
-      if (chunk.length > 0) this.#chunks.push(chunk);
-      const [output, finished] = native.inflate(
-        this.#format,
-        this.#windowBits,
-        this.#dictionary,
-        this.#emitted,
-        ...this.#chunks,
-      );
-      if (flush === constants.Z_FINISH && !finished) {
-        this.onerror(\"unexpected end of file\", constants.Z_BUF_ERROR, \"Z_BUF_ERROR\");
-        return undefined;
-      }
-      return this.#fresh(output);
+      return new Uint8Array(native.zstdCompress(input, ...settings));
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
-      const input = Buffer.concat(this.#chunks);
-      const [message, errno, code] = reasonFor(thrown, this.#format, input);
-      this.onerror(message, errno, code);
+      failZstd(this, thrown);
       return undefined;
     }
   }
 }
 
-// the zstd failures the natives can name, with node's code and number for each
-const zstdErrors = {
-  __proto__: null,
-  \"Unknown frame descriptor\": [\"ZSTD_error_prefix_unknown\", 10],
-  \"Version not supported\": [\"ZSTD_error_version_unsupported\", 12],
-  \"Unsupported frame parameter\": [\"ZSTD_error_frameParameter_unsupported\", 14],
-  \"Data corruption detected\": [\"ZSTD_error_corruption_detected\", 20],
-  \"Restored data doesn't match checksum\": [\"ZSTD_error_checksum_wrong\", 22],
-  \"Dictionary mismatch\": [\"ZSTD_error_dictionary_wrong\", 32],
-};
-
-class Zstd extends Handle {
-  #compresses;
-  #level;
+class ZstdDecompress extends Handle {
+  #settings;
+  #rejects;
+  // the start of a frame that isn't all here
   #input = EMPTY;
-  #emitted = 0;
+  #hasRead = false;
+  #isOver = false;
 
-  constructor(compresses) {
-    super();
-    this.#compresses = compresses;
-  }
-
-  init(params, pledgedSrcSize, writeState, processCallback) {
-    const level = params[constants.ZSTD_c_compressionLevel] | 0;
-    this.#level = this.#compresses && level !== -1 ? level : undefined;
+  init(params, pledged, writeState, processCallback, dictionary, rejectGarbageAfterEnd) {
+    const largest = params[constants.ZSTD_d_windowLogMax];
+    if (largest !== UNSET && largest !== 0 && (largest < 10 || largest > 31)) {
+      throw initFailed(\"Setting parameter failed\");
+    }
+    this.#settings = [dictionary, ...paramsSet(params)];
+    this.#rejects = rejectGarbageAfterEnd === true;
     this.writeState = writeState;
     this.processCallback = processCallback;
   }
 
   params() {}
 
-  reset() {
+  restart() {
     this.#input = EMPTY;
-    this.#emitted = 0;
-    this.cleared();
+    this.#hasRead = false;
+    this.#isOver = false;
   }
 
   produce(chunk, flush) {
-    if (chunk.length > 0) {
-      const all = new Uint8Array(this.#input.length + chunk.length);
-      all.set(this.#input);
-      all.set(chunk, this.#input.length);
-      this.#input = all;
+    if (this.#isOver) {
+      this.unread = chunk.length;
+      return EMPTY;
     }
+    const input = this.#input.length === 0 ? chunk : joined([this.#input, chunk]);
+    let answer;
     try {
-      let total;
-      if (this.#compresses) {
-        if (flush !== constants.ZSTD_e_end) return EMPTY;
-        total = native.zstdCompress(this.#input, this.#level);
-      } else {
-        let finished;
-        [total, finished] = native.zstdDecompress(this.#input);
-        if (flush === constants.ZSTD_e_end && !finished) {
-          this.onerror(\"unexpected end of file\", constants.Z_BUF_ERROR, \"Z_BUF_ERROR\");
-          return undefined;
-        }
-      }
-      const bytes = new Uint8Array(total);
-      const fresh = bytes.subarray(this.#emitted);
-      this.#emitted = bytes.length;
-      return fresh;
+      answer = native.zstdDecompress(input, this.#hasRead, ...this.#settings);
     } catch (thrown) {
       if (typeof thrown !== \"string\") throw thrown;
-      const [code, errno] = zstdErrors[thrown] ?? [\"ZSTD_error_GENERIC\", 1];
-      this.onerror(thrown, errno, code);
+      failZstd(this, thrown);
       return undefined;
     }
+    const [output, left, isJunk] = answer;
+    this.#hasRead ||= left < input.length;
+    this.#input = input.subarray(input.length - left);
+    const isEnd = flush === constants.ZSTD_e_end;
+    // too little to say whether it's another frame
+    const isJunkAtEnd = isEnd && this.#hasRead && left > 0 && left < 4;
+    if (this.#rejects && (isJunk || isJunkAtEnd)) {
+      this.onerror(...junk);
+      return undefined;
+    }
+    if (isJunk) {
+      this.#isOver = true;
+      this.#input = EMPTY;
+      this.unread = left;
+    } else if (isEnd && !isJunkAtEnd && (left > 0 || !this.#hasRead)) {
+      this.failure = ended;
+    }
+    return new Uint8Array(output);
   }
 }
 
-class ZstdCompress extends Zstd {
-  constructor() {
-    super(true);
+class BrotliDecoder extends Handle {
+  #dictionary;
+  #isLarge;
+  #decoder;
+
+  init(params, writeState, processCallback, dictionary) {
+    const isLarge = params[constants.BROTLI_DECODER_PARAM_LARGE_WINDOW];
+    this.#isLarge = isLarge !== UNSET && isLarge !== 0;
+    this.#dictionary = dictionary;
+    this.writeState = writeState;
+    this.processCallback = processCallback;
+    this.restart();
+  }
+
+  params() {}
+
+  restart() {
+    this.#decoder = native.brotliDecoder(this.#dictionary, this.#isLarge);
+  }
+
+  produce(chunk, flush, room) {
+    const answer = native.brotliRead(this.#decoder, chunk, room);
+    if (answer.length === 2) {
+      this.onerror(\"Decompression failed\", answer[1], \"ERR_\" + answer[0]);
+      return undefined;
+    }
+    const [decoder, output, what] = answer;
+    if (what === -1 && flush === constants.BROTLI_OPERATION_FINISH) {
+      this.onerror(...ended);
+      return undefined;
+    }
+    this.#decoder = decoder;
+    this.hasMore = what === -2;
+    this.unread = Math.max(what, 0);
+    return new Uint8Array(output);
   }
 }
 
-class ZstdDecompress extends Zstd {
-  constructor() {
-    super(false);
+class BrotliEncoder extends Handle {
+  #settings;
+  #encoder;
+
+  init(params, writeState, processCallback, dictionary) {
+    const param = (name, otherwise) => {
+      const value = params[constants[\"BROTLI_PARAM_\" + name]];
+      return value === UNSET ? otherwise : value;
+    };
+    if (param(\"DISABLE_LITERAL_CONTEXT_MODELING\", 0) > 1) {
+      throw initFailed(\"Initialization failed\");
+    }
+    this.#settings = [
+      param(\"QUALITY\", constants.BROTLI_DEFAULT_QUALITY),
+      param(\"LGWIN\", constants.BROTLI_DEFAULT_WINDOW),
+      param(\"LARGE_WINDOW\", 0) !== 0,
+      dictionary,
+    ];
+    this.writeState = writeState;
+    this.processCallback = processCallback;
+    this.restart();
   }
-}
 
-function notHere(what) {
-  const { codes } = internal.load(\"internal/errors\");
-  return new codes.ERR_METHOD_NOT_IMPLEMENTED(what);
-}
+  params() {}
 
-class Brotli {
-  constructor() {
-    throw notHere(\"brotli\");
+  restart() {
+    this.#encoder = native.brotliEncoder(...this.#settings);
   }
-}
 
-class Zip {
-  constructor() {
-    throw notHere(\"zip\");
+  produce(chunk, flush) {
+    const [encoder, output] = native.brotliWrite(this.#encoder, chunk, flush);
+    this.#encoder = encoder;
+    return new Uint8Array(output);
   }
 }
 
 function noZip() {
-  throw notHere(\"zip\");
+  const { codes } = internal.load(\"internal/errors\");
+  throw new codes.ERR_METHOD_NOT_IMPLEMENTED(\"zip\");
+}
+
+class Zip {
+  constructor() {
+    noZip();
+  }
 }
 
 const binding = {
   Zlib,
   ZstdCompress,
   ZstdDecompress,
-  BrotliEncoder: Brotli,
-  BrotliDecoder: Brotli,
+  BrotliEncoder,
+  BrotliDecoder,
   crc32(data, value) {
     return native.crc32(typeof data === \"string\" ? Buffer.from(data) : data, value);
   },
 };
+
+internal.addBinding(\"zlib\", () => binding);
 
 const shims = {
   process: internal.process,
@@ -53241,10 +53760,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -61265,10 +61781,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -61286,6 +61799,8701 @@ function load(name) {
 }
 
 module.exports = load(\"stream/web\");
+"
+}
+
+pub fn webassembly() -> String {
+  "\"use strict\";
+
+// the `WebAssembly` object. What its objects hold is the runtime's: each has an item
+// that stands for the module, memory and so on, and here are only its properties and
+// the checks of what programs pass. The messages are those of V8
+
+const internal = require(\"spark:internal\");
+const { primordials } = internal;
+const { codes } = internal.load(\"internal/errors\");
+const { isArrayBuffer, isNativeError: isError, isSharedArrayBuffer } = internal.internalBinding(\"types\");
+const {
+  ArrayBufferIsView,
+  ArrayIsArray,
+  ArrayPrototypeFilter,
+  ArrayPrototypeIncludes,
+  ArrayPrototypeMap,
+  ArrayPrototypePush,
+  BigInt,
+  Error,
+  ErrorCaptureStackTrace,
+  JSONStringify,
+  Number,
+  NumberIsFinite,
+  ObjectDefineProperties,
+  ObjectDefineProperty,
+  ObjectFreeze,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetOwnPropertyDescriptors,
+  ObjectKeys,
+  ObjectSetPrototypeOf,
+  Promise,
+  PromisePrototypeThen,
+  PromiseResolve,
+  RangeError,
+  SafeArrayIterator,
+  SafeWeakMap,
+  SafeWeakSet,
+  StringFromCharCode,
+  StringFromCodePoint,
+  StringPrototypeCharCodeAt,
+  StringPrototypeCodePointAt,
+  StringPrototypeSlice,
+  StringPrototypeSubstring,
+  SymbolIterator,
+  SymbolToStringTag,
+  TypeError,
+  TypedArrayPrototypeSet,
+  Uint8Array,
+} = primordials;
+
+// the item of each object, and the object of each item. So both are there as long as
+// either is
+const items = new SafeWeakMap();
+const objects = new SafeWeakMap();
+// and the class that each object is of, which its item doesn't say
+const kinds = new SafeWeakMap();
+
+function hold(object, kind, item) {
+  kinds.set(object, kind);
+  items.set(object, item);
+  objects.set(item, object);
+  // it can't be cloned
+  internal.transferable.markTransferMode(object);
+  return object;
+}
+
+const isObject = (value) =>
+  (typeof value === \"object\" && value !== null) || typeof value === \"function\";
+
+// --- how V8 describes the properties of it all
+
+const constant = (value) => ({
+  __proto__: null, value, writable: true, enumerable: false, configurable: true,
+});
+
+// the method of an object literal, as those can't be called with new
+const method = (holder, name = ObjectKeys(holder)[0]) => ({
+  __proto__: null, value: holder[name], writable: true, enumerable: true, configurable: true,
+});
+
+function prototype(made, members) {
+  ObjectDefineProperties(made.prototype, ObjectGetOwnPropertyDescriptors(members));
+}
+
+function finished(made, length) {
+  ObjectDefineProperty(made, \"prototype\", { __proto__: null, writable: false });
+  ObjectDefineProperty(made, \"length\", { __proto__: null, value: length, configurable: true });
+  ObjectDefineProperty(made.prototype, SymbolToStringTag, {
+    __proto__: null, value: `WebAssembly.${made.name}`, configurable: true,
+  });
+  return made;
+}
+
+const nameOf = (kind) => kind.name;
+
+// --- errors
+
+function errorClass(name) {
+  function made(message, options) {
+    const error = new Error(message, options);
+    ObjectSetPrototypeOf(error, (new.target ?? made).prototype);
+    return error;
+  }
+  ObjectSetPrototypeOf(made, Error);
+  ObjectDefineProperties(made, {
+    name: { __proto__: null, value: name, configurable: true },
+    length: { __proto__: null, value: 1, configurable: true },
+    prototype: {
+      __proto__: null,
+      value: { __proto__: Error.prototype },
+      writable: false,
+    },
+  });
+  for (const [key, value] of [[\"constructor\", made], [\"name\", name], [\"message\", \"\"]])
+    hidden(made.prototype, key, value);
+  return made;
+}
+
+function hidden(object, key, value) {
+  ObjectDefineProperty(object, key, {
+    __proto__: null, value, writable: true, enumerable: false, configurable: true,
+  });
+}
+
+const CompileError = errorClass(\"CompileError\");
+const LinkError = errorClass(\"LinkError\");
+const RuntimeError = errorClass(\"RuntimeError\");
+const SuspendError = errorClass(\"SuspendError\");
+
+const traps = {
+  __proto__: null,
+  unreachable: \"unreachable\",
+  memory_out_of_bounds: \"memory access out of bounds\",
+  divide_by_zero: \"divide by zero\",
+  divide_unrepresentable: \"divide result unrepresentable\",
+  remainder_by_zero: \"remainder by zero\",
+  float_unrepresentable: \"float unrepresentable in integer range\",
+  table_out_of_bounds: \"table index is out of bounds\",
+  elements_out_of_bounds: \"element segment out of bounds\",
+  signature_mismatch: \"function signature mismatch\",
+  null_reference: \"dereferencing a null pointer\",
+  rethrow_null: \"rethrowing null value\",
+  illegal_cast: \"illegal cast\",
+};
+
+// how many calls through WebAssembly.promising are running
+let promising = 0;
+// what makes an instance, for the errors of that
+let making;
+
+// no code can catch the error of a trap, also when js throws it again
+const final = new SafeWeakSet();
+
+function isFinal(thrown) {
+  if (!isObject(thrown)) return false;
+  return final.has(thrown) ||
+    (isError(thrown) && thrown.name === \"RangeError\" && thrown.message === tooDeep);
+}
+
+const tooDeep = \"Maximum call stack size exceeded\";
+
+function trapped(name) {
+  if (name === \"stack_overflow\") return new RangeError(tooDeep);
+  if (name === \"cannot_suspend\") {
+    const why = promising > 0 ? \"JS frames\" : \"without WebAssembly.promising\";
+    return new SuspendError(`trying to suspend ${why}`);
+  }
+  if (name[0] === \"@\") return new RuntimeError(`${making}: ${StringPrototypeSlice(name, 1)}`);
+  return new RuntimeError(traps[name] ?? name);
+}
+
+// --- the functions of instances
+
+const functions = new SafeWeakMap();
+
+// an arrow function has no prototype, and can't be called with new
+function makeFunction(item, name, length) {
+  return described((...args) => native.call(hooks, item, ...new SafeArrayIterator(args)), item, name, length);
+}
+
+function described(made, item, name, length) {
+  ObjectDefineProperties(made, {
+    length: { __proto__: null, value: length, configurable: true },
+    name: { __proto__: null, value: name, configurable: true },
+  });
+  functions.set(made, item);
+  return made;
+}
+
+// what the runtime asks about values
+const { 0: hooks, 1: jsTagItem } = native.start(
+  makeFunction,
+  (value) => (isObject(value) ? functions.get(value) : undefined),
+  (item) => hold(ObjectSetPrototypeOf({}, Exception.prototype), Exception, item),
+  (thrown) => (isOne(Exception, thrown) ? items.get(thrown) : isFinal(thrown)),
+  (name) => {
+    const error = trapped(name);
+    if (name !== \"cannot_suspend\") final.add(error);
+    return error;
+  },
+);
+
+// --- checks
+
+const isOne = (kind, value) => isObject(value) && kinds.get(value) === kind;
+
+function own(what, kind, object) {
+  if (isOne(kind, object)) return items.get(object);
+  throw new TypeError(`${what}: Receiver is not a WebAssembly.${nameOf(kind)}`);
+}
+
+// the argument that has to be one
+function given(what, kind, value, words) {
+  if (isOne(kind, value)) return items.get(value);
+  throw new TypeError(`${what}: Argument 0 must be a WebAssembly${words}`);
+}
+
+function needsNew(name, target) {
+  if (target === undefined)
+    throw new TypeError(`WebAssembly.${name}(): WebAssembly.${name} must be invoked with 'new'`);
+}
+
+function bytesOf(what, source) {
+  let bytes;
+  if (ArrayBufferIsView(source)) {
+    if (!isShared(source.buffer))
+      bytes = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  } else if (isArrayBuffer(source)) {
+    bytes = new Uint8Array(source);
+  }
+  if (bytes === undefined)
+    throw new TypeError(`${what}: Argument 0 must be a buffer source`);
+  return bytes;
+}
+
+const isShared = (buffer) => isSharedArrayBuffer(buffer);
+
+const longest = 4294967295;
+
+// a whole number from 0 up
+function count(what, value) {
+  const number = +value;
+  if (!NumberIsFinite(number))
+    throw new TypeError(`${what} must be convertible to a valid number`);
+  if (number <= -1) throw new TypeError(`${what} must be non-negative`);
+  if (number > longest) throw new TypeError(`${what} must be in the unsigned long range`);
+  return number < 0 ? 0 : number - (number % 1);
+}
+
+// the same, but a bigint for what has 64 bits
+function address(what, value, is64) {
+  if (!is64) return count(what, value);
+  const number = typeof value === \"bigint\" ? value : BigInt(value);
+  if (number < 0n) throw new TypeError(`${what} must be non-negative`);
+  if (number >= 18446744073709551616n)
+    throw new TypeError(`${what} must be in the unsigned long long range`);
+  return number > 9007199254740991n ? Infinity : Number(number);
+}
+
+function limit(what, descriptor, name, low, high, is64) {
+  const value = descriptor[name];
+  if (value === undefined) return undefined;
+  const number = address(`${what}: Property '${name}'`, value, is64);
+  const words = `${what}: Property '${name}': value ${value}`;
+  if (number < low) throw new RangeError(`${words} is below the lower bound ${low}`);
+  if (number > high) throw new RangeError(`${words} is above the upper bound ${high}`);
+  return number;
+}
+
+function initialOf(what, descriptor, most, is64) {
+  const initial = limit(what, descriptor, \"initial\", 0, most, is64);
+  if (initial === undefined) throw new TypeError(`${what}: Property 'initial' is required`);
+  return initial;
+}
+
+function is64Of(what, descriptor) {
+  const type = descriptor.address;
+  if (type === undefined) return false;
+  const name = `${type}`;
+  if (name !== \"i32\" && name !== \"i64\")
+    throw new TypeError(`${what}: Unknown address type '${name}'; pass 'i32' or 'i64'`);
+  return name === \"i64\";
+}
+
+const isFunctionType = (type) => type === \"funcref\" || type === \"anyfunc\";
+const notFunction =
+  \"function-typed object must be null (if nullable) or a Wasm function object\";
+
+const isFunctionOrNull = (value) =>
+  value === null || (typeof value === \"function\" && functions.has(value));
+
+// --- modules
+
+// importing a module with `import source` gives one of these
+function AbstractModuleSource() {
+  throw new TypeError(\"Abstract class AbstractModuleSource not directly constructable\");
+}
+ObjectDefineProperty(AbstractModuleSource, \"prototype\", { __proto__: null, writable: false });
+ObjectDefineProperty(AbstractModuleSource.prototype, SymbolToStringTag, {
+  __proto__: null,
+  get: ObjectGetOwnPropertyDescriptor(
+    {
+      get [SymbolToStringTag]() {
+        return isOne(Module, this) ? \"WebAssembly.Module\" : undefined;
+      },
+    },
+    SymbolToStringTag,
+  ).get,
+  configurable: true,
+});
+
+// what a module gets without asking the program: its item, which imports those are,
+// and their values
+const provided = new SafeWeakMap();
+
+function Module(source, _options) {
+  needsNew(\"Module\", new.target);
+  moduleOf(\"WebAssembly.Module()\", source, arguments[1], this);
+}
+
+function moduleOf(what, source, options, object) {
+  const bytes = bytesOf(what, source);
+  const asked = askedFor(options);
+  const item = native.compile(bytes);
+  const problem = typeof item === \"string\" ? item : provide(item, asked, object);
+  if (problem !== undefined) throw new CompileError(`${what}: ${problem}`);
+  return hold(object, Module, item);
+}
+
+const newModule = (what, source, options) =>
+  moduleOf(what, source, options, ObjectSetPrototypeOf({}, Module.prototype));
+
+// which builtins the module's imports can be, and the module name that stands for
+// strings
+function askedFor(options) {
+  if (!isObject(options)) return undefined;
+  const { builtins, importedStringConstants: constants } = options;
+  let hasStrings = false;
+  if (isObject(builtins)) {
+    const { length } = builtins;
+    for (let i = 0; i < length; i++) if (builtins[i] === \"js-string\") hasStrings = true;
+  }
+  const named = typeof constants === \"string\" ? constants : undefined;
+  return hasStrings || named !== undefined ? { hasStrings, constants: named } : undefined;
+}
+
+function provide(item, asked, object) {
+  if (asked === undefined) return undefined;
+  const values = [];
+  const imports = native.imports(item);
+  for (let i = 0; i < imports.length; i++) {
+    const { 0: module, 1: name, 2: kind, 3: type, 4: isMutable, 5: offset } = imports[i];
+    let value;
+    if (asked.constants !== undefined && module === asked.constants) {
+      if (kind !== \"global\" || type !== \"externref\" || isMutable)
+        return `String constant import #${i} \"${name}\" must be an immutable global subtyping externref @+${offset}`;
+      value = name;
+    } else if (asked.hasStrings && module === \"wasm:js-string\" && name in strings) {
+      if (kind !== \"function\" || type !== strings[name].type)
+        return `Imported builtin function \"${module}\" \"${name}\" has incorrect signature @+${offset}`;
+      value = strings[name].call;
+    }
+    values[i] = value;
+  }
+  provided.set(object, values);
+  return undefined;
+}
+
+const importKinds = ({ 0: module, 1: name, 2: kind }) => ({ module, name, kind });
+
+ObjectDefineProperties(Module, {
+  imports: method({
+    imports(module) {
+      const item = given(\"WebAssembly.Module.imports()\", Module, module, \".Module\");
+      const values = provided.get(module);
+      const asked = ArrayPrototypeFilter(native.imports(item), (_, i) => values?.[i] === undefined);
+      return ArrayPrototypeMap(asked, importKinds);
+    },
+  }),
+  exports: method({
+    exports(module) {
+      const flat = native.exports(
+        given(\"WebAssembly.Module.exports()\", Module, module, \".Module\"),
+      );
+      const exports = [];
+      for (let i = 0; i < flat.length; i += 2)
+        ArrayPrototypePush(exports, { name: flat[i], kind: flat[i + 1] });
+      return exports;
+    },
+  }),
+  customSections: method({
+    customSections(module, name) {
+      const what = \"WebAssembly.Module.customSections()\";
+      const item = given(what, Module, module, \".Module\");
+      if (name === undefined) throw new TypeError(`${what}: Argument 1 is required`);
+      return native.customs(item, `${name}`);
+    },
+  }),
+});
+ObjectSetPrototypeOf(Module, AbstractModuleSource);
+ObjectSetPrototypeOf(Module.prototype, AbstractModuleSource.prototype);
+
+// the imports that `builtins: [\"js-string\"]` is for
+
+const illegalCast = () => new RuntimeError(\"illegal cast\");
+
+function string(value) {
+  if (typeof value !== \"string\") throw illegalCast();
+  return value;
+}
+
+function codeUnit(text, at, read) {
+  const unit = read(string(text), at >>> 0);
+  if (unit === undefined || unit !== unit) throw new RuntimeError(\"string offset out of bounds\");
+  return unit;
+}
+
+const orNull = (value) => (value === null ? null : string(value));
+
+const strings = {
+  __proto__: null,
+  cast: { type: \"externref->(ref extern)\", call: string },
+  test: { type: \"externref->i32\", call: (value) => (typeof value === \"string\" ? 1 : 0) },
+  fromCharCode: { type: \"i32->(ref extern)\", call: (unit) => StringFromCharCode(unit) },
+  fromCodePoint: {
+    type: \"i32->(ref extern)\",
+    call(point) {
+      point >>>= 0;
+      if (point > 0x10ffff) throw new RuntimeError(`Invalid code point ${point}`);
+      return StringFromCodePoint(point);
+    },
+  },
+  charCodeAt: {
+    type: \"externref,i32->i32\",
+    call: (text, at) => codeUnit(text, at, StringPrototypeCharCodeAt),
+  },
+  codePointAt: {
+    type: \"externref,i32->i32\",
+    call: (text, at) => codeUnit(text, at, StringPrototypeCodePointAt),
+  },
+  length: { type: \"externref->i32\", call: (text) => string(text).length },
+  concat: {
+    type: \"externref,externref->(ref extern)\",
+    call: (one, other) => string(one) + string(other),
+  },
+  substring: {
+    type: \"externref,i32,i32->(ref extern)\",
+    call(text, start, end) {
+      string(text);
+      start >>>= 0;
+      end >>>= 0;
+      return start > end ? \"\" : StringPrototypeSubstring(text, start, end);
+    },
+  },
+  equals: {
+    type: \"externref,externref->i32\",
+    call: (one, other) => (orNull(one) === orNull(other) ? 1 : 0),
+  },
+  compare: {
+    type: \"externref,externref->i32\",
+    call(one, other) {
+      string(one);
+      string(other);
+      if (one === other) return 0;
+      return one < other ? -1 : 1;
+    },
+  },
+};
+
+// --- instances
+
+const namespaces = new SafeWeakMap();
+
+function Instance(module, _imports) {
+  needsNew(\"Instance\", new.target);
+  const what = \"WebAssembly.Instance()\";
+  given(what, Module, module, \".Module\");
+  const imports = arguments[1];
+  if (imports !== undefined && !isObject(imports))
+    throw new TypeError(`${what}: Argument 1 must be an object`);
+  instanceOf(what, module, imports, this);
+}
+
+function instanceOf(what, module, imports, object) {
+  const item = items.get(module);
+  const values = provided.get(module);
+  const wanted = native.imports(item);
+  const args = [];
+  for (let i = 0; i < wanted.length; i++) {
+    const value = values?.[i];
+    if (value !== undefined) {
+      ArrayPrototypePush(args, value, false);
+      continue;
+    }
+    if (imports === undefined)
+      throw new TypeError(`${what}: Imports argument must be present and must be an object`);
+    importOne(what, args, imports, i, wanted[i]);
+  }
+  making = what;
+  const made = native.instantiate(hooks, item, ...new SafeArrayIterator(args));
+  if (ArrayIsArray(made)) {
+    const { 0: index, 1: message } = made;
+    throw new LinkError(
+      index === undefined
+        ? `${what}: ${message}`
+        : `${what}: ${importName(index, wanted[index])}: ${message}`,
+    );
+  }
+  hold(object, Instance, made);
+  namespaces.set(object, exportsOf(made));
+  return object;
+}
+
+const importName = (index, { 0: module, 1: name }) =>
+  `Import #${index} ${JSONStringify(module)} ${JSONStringify(name)}`;
+
+function importOne(what, args, imports, index, wanted) {
+  const { 0: module, 1: name, 2: kind, 4: isMutable } = wanted;
+  const object = imports[module];
+  if (!isObject(object))
+    throw new TypeError(
+      `${what}: Import #${index} ${JSONStringify(module)}: module is not an object or function`,
+    );
+  const value = object[name];
+  const fail = (message) => {
+    throw new LinkError(`${what}: ${importName(index, wanted)}: ${message}`);
+  };
+  let item = value;
+  let isSuspending = false;
+  if (kind === \"function\") {
+    if (isOne(Suspending, value)) {
+      item = items.get(value);
+      isSuspending = true;
+    } else if (typeof value !== \"function\") {
+      fail(\"function import requires a callable\");
+    } else {
+      item = functions.get(value) ?? value;
+    }
+  } else if (kind === \"global\") {
+    if (isOne(Global, value)) item = items.get(value);
+    else if (isMutable) fail(\"imported mutable global must be a WebAssembly.Global object\");
+  } else {
+    const kinds = {
+      memory: [Memory, \"memory import must be a WebAssembly.Memory object\"],
+      table: [Table, \"table import requires a WebAssembly.Table\"],
+      tag: [Tag, \"tag import requires a WebAssembly.Tag\"],
+    };
+    const { 0: wantedKind, 1: message } = kinds[kind];
+    if (!isOne(wantedKind, value)) fail(message);
+    item = items.get(value);
+  }
+  ArrayPrototypePush(args, item, isSuspending);
+}
+
+function exportsOf(item) {
+  const flat = native.exported(hooks, item);
+  const exports = { __proto__: null };
+  for (let i = 0; i < flat.length; i += 3) {
+    const kind = flat[i + 1];
+    ObjectDefineProperty(exports, flat[i], {
+      __proto__: null,
+      value: kind === \"function\" ? flat[i + 2] : objectOf(kind, flat[i + 2]),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return ObjectFreeze(exports);
+}
+
+// always the same one for an item
+function objectOf(kind, item) {
+  const known = objects.get(item);
+  if (known !== undefined) return known;
+  const made = { memory: Memory, table: Table, global: Global, tag: Tag }[kind];
+  return hold(ObjectSetPrototypeOf({}, made.prototype), made, item);
+}
+
+prototype(Instance, {
+  get exports() {
+    own(\"WebAssembly.Instance.exports()\", Instance, this);
+    return namespaces.get(this);
+  },
+});
+
+// --- memories
+
+const mostPages = 65536;
+
+function Memory(descriptor) {
+  needsNew(\"Memory\", new.target);
+  const what = \"WebAssembly.Memory()\";
+  if (!isObject(descriptor))
+    throw new TypeError(`${what}: Argument 0 must be a memory descriptor`);
+  const is64 = is64Of(what, descriptor);
+  const initial = initialOf(what, descriptor, mostPages, is64);
+  const maximum = limit(what, descriptor, \"maximum\", initial, mostPages, is64);
+  const isShared = !!descriptor.shared;
+  if (isShared && maximum === undefined)
+    throw new TypeError(`${what}: If shared is true, maximum property should be defined.`);
+  hold(this, Memory, native.newMemory(initial, maximum, isShared, is64));
+}
+
+const canGrow = (buffer) => (isShared(buffer) ? buffer.growable : buffer.resizable);
+
+function bufferOf(item) {
+  const buffer = native.memoryBuffer(item);
+  internal.transferable.pinned.add(buffer);
+  if (isShared(buffer)) ObjectFreeze(buffer);
+  return buffer;
+}
+
+prototype(Memory, {
+  grow(delta) {
+    const what = \"WebAssembly.Memory.grow()\";
+    const item = own(what, Memory, this);
+    const { 1: is64 } = native.memoryLimits(item);
+    const pages = address(`${what}: Argument 0`, delta, is64);
+    const before = pages > mostPages ? undefined : native.growMemory(item, pages);
+    if (before === undefined) throw new RangeError(`${what}: Maximum memory size exceeded`);
+    return is64 ? BigInt(before) : before;
+  },
+  get buffer() {
+    return bufferOf(own(\"WebAssembly.Memory.buffer\", Memory, this));
+  },
+  toFixedLengthBuffer() {
+    const item = own(\"WebAssembly.Memory.toFixedLengthBuffer()\", Memory, this);
+    if (canGrow(native.memoryBuffer(item))) native.bufferAgain(item, false);
+    return bufferOf(item);
+  },
+  toResizableBuffer() {
+    const what = \"WebAssembly.Memory.toResizableBuffer()\";
+    const item = own(what, Memory, this);
+    if (native.memoryLimits(item)[0] === undefined)
+      throw new TypeError(`${what}: Memory must have a maximum`);
+    if (!canGrow(native.memoryBuffer(item))) native.bufferAgain(item, true);
+    return bufferOf(item);
+  },
+});
+
+// --- tables
+
+const mostEntries = 10000000;
+
+function Table(descriptor, _value) {
+  needsNew(\"Table\", new.target);
+  const what = \"WebAssembly.Table()\";
+  if (!isObject(descriptor))
+    throw new TypeError(`${what}: Argument 0 must be a table descriptor`);
+  const { element } = descriptor;
+  const type = `${element}`;
+  if (type !== \"anyfunc\" && type !== \"externref\")
+    throw new TypeError(
+      `${what}: Descriptor property 'element' must be a WebAssembly reference type`,
+    );
+  const is64 = is64Of(what, descriptor);
+  const initial = initialOf(what, descriptor, mostEntries, is64);
+  const maximum = limit(what, descriptor, \"maximum\", initial, longest, is64);
+  let value = arguments[1];
+  if (type === \"anyfunc\" && !isFunctionOrNull((value ??= null)))
+    throw new TypeError(
+      `${what}: Argument 2 must be undefined or a value of type compatible with the type of the new table: ${notFunction}.`,
+    );
+  hold(this, Table, native.newTable(hooks, type, initial, maximum, false, is64, value));
+}
+
+// an entry for a table, which for functions is null if there is none
+function entry(what, item, args, at, words) {
+  const { 0: type } = native.tableType(item);
+  if (!isFunctionType(type)) return args[at];
+  const value = args.length > at ? args[at] : null;
+  if (!isFunctionOrNull(value)) throw new TypeError(`${what}: Argument 1 ${words}: ${notFunction}`);
+  return value;
+}
+
+function place(what, item, index) {
+  const { 0: type, 1: is64 } = native.tableType(item);
+  const at = address(`${what}: Argument 0`, index, is64);
+  const size = native.tableSize(item);
+  if (at >= size)
+    throw new RangeError(`${what}: invalid address ${at} in ${type} table of size ${size}`);
+  return at;
+}
+
+prototype(Table, {
+  get length() {
+    const item = own(\"WebAssembly.Table.length()\", Table, this);
+    const size = native.tableSize(item);
+    return native.tableType(item)[1] ? BigInt(size) : size;
+  },
+  // the value that may come last isn't counted, as in V8
+  grow(delta) {
+    const what = \"WebAssembly.Table.grow()\";
+    const item = own(what, Table, this);
+    const { 1: is64 } = native.tableType(item);
+    const by = address(`${what}: Argument 0`, delta, is64);
+    const value = entry(what, item, arguments, 1, \"is invalid\");
+    const before = native.tableSize(item);
+    if (by > mostEntries || !native.tableGrow(hooks, item, by, value))
+      throw new RangeError(`${what}: failed to grow table by ${by}`);
+    return is64 ? BigInt(before) : before;
+  },
+  set(index) {
+    const what = \"WebAssembly.Table.set()\";
+    const item = own(what, Table, this);
+    const at = place(what, item, index);
+    native.tableSet(hooks, item, at, entry(what, item, arguments, 1, \"is invalid for table\"));
+  },
+  get(index) {
+    const what = \"WebAssembly.Table.get()\";
+    const item = own(what, Table, this);
+    return native.tableGet(hooks, item, place(what, item, index));
+  },
+});
+
+// --- globals
+
+const numberTypes = [\"i32\", \"i64\", \"f32\", \"f64\"];
+
+function Global(descriptor, _value) {
+  needsNew(\"Global\", new.target);
+  const what = \"WebAssembly.Global()\";
+  if (!isObject(descriptor))
+    throw new TypeError(`${what}: Argument 0 must be a global descriptor`);
+  const isMutable = !!descriptor.mutable;
+  const type = `${descriptor.value}`;
+  let value = arguments[1];
+  if (type === \"v128\")
+    throw new TypeError(`${what}: A global of type 'v128' cannot be created in JavaScript`);
+  if (ArrayPrototypeIncludes(numberTypes, type)) {
+    value ??= value === undefined ? (type === \"i64\" ? 0n : 0) : value;
+  } else if (type === \"anyfunc\" || type === \"exnref\") {
+    value ??= null;
+    if (!isFunctionOrNull(value)) throw new TypeError(`${what}: ${notFunction}`);
+  } else if (type !== \"externref\") {
+    throw new TypeError(`${what}: Descriptor property 'value' must be a WebAssembly type`);
+  }
+  hold(this, Global, native.newGlobal(hooks, type, isMutable, value));
+}
+
+function valueOf(what, item) {
+  if (native.globalType(item)[0] === \"exnref\")
+    throw new TypeError(`${what}: invalid type exnref`);
+  return native.globalGet(hooks, item);
+}
+
+prototype(Global, {
+  valueOf() {
+    const what = \"WebAssembly.Global.valueOf()\";
+    return valueOf(what, own(what, Global, this));
+  },
+  get value() {
+    const what = \"get WebAssembly.Global.value)\";
+    return valueOf(what, own(what, Global, this));
+  },
+  set value(value) {
+    const what = \"set WebAssembly.Global.value)\";
+    const item = own(what, Global, this);
+    const { 0: type, 1: isMutable } = native.globalType(item);
+    if (!isMutable)
+      throw new TypeError(`${what}: Can't set the value of an immutable global.`);
+    if (arguments.length === 0) throw new TypeError(`${what}: Argument 0 is required`);
+    if (isFunctionType(type) && !isFunctionOrNull(value))
+      throw new TypeError(`${what}: ${notFunction}`);
+    native.globalSet(hooks, item, value);
+  },
+});
+
+// --- tags and exceptions
+
+const valueTypes = [...numberTypes, \"externref\", \"anyfunc\", \"exnref\"];
+
+function Tag(type) {
+  needsNew(\"Tag\", new.target);
+  const what = \"WebAssembly.Tag()\";
+  if (!isObject(type)) throw new TypeError(`${what}: Argument 0 must be a tag type`);
+  const { parameters } = type;
+  if (!isObject(parameters))
+    throw new TypeError(`${what}: Argument 0 must be a tag type with 'parameters'`);
+  let names = \"\";
+  const { length } = parameters;
+  for (let i = 0; i < length; i++) {
+    const name = `${parameters[i]}`;
+    if (!ArrayPrototypeIncludes(valueTypes, name))
+      throw new TypeError(
+        `${what}: Argument 0 parameter type at index #${i} must be a value type`,
+      );
+    names += `${name}\\0`;
+  }
+  hold(this, Tag, native.newTag(names));
+}
+
+const jsTag = hold(ObjectSetPrototypeOf({}, Tag.prototype), Tag, jsTagItem);
+
+const traces = new SafeWeakMap();
+
+function Exception(tag, values) {
+  needsNew(\"Exception\", new.target);
+  const what = \"WebAssembly.Exception()\";
+  const item = given(what, Tag, tag, \" tag\");
+  if (item === jsTagItem)
+    throw new TypeError(`${what}: Argument 0 cannot be WebAssembly.JSTag`);
+  if (!isObject(values) || typeof values[SymbolIterator] !== \"function\")
+    throw new TypeError(`${what}: Exception values must be an iterable object`);
+  const list = [...values];
+  if (list.length !== native.tagSize(item))
+    throw new TypeError(
+      `${what}: Number of exception values does not match signature length`,
+    );
+  hold(this, Exception, native.newException(hooks, item, ...new SafeArrayIterator(list)));
+  const options = arguments[2];
+  if (isObject(options) && options.traceStack) {
+    const trace = {};
+    ErrorCaptureStackTrace(trace, Exception);
+    traces.set(this, trace.stack);
+  }
+}
+
+const tagOf = (what, tag) => {
+  if (isOne(Tag, tag)) return items.get(tag);
+  throw new TypeError(`${what}: Argument 0 must be a WebAssembly.Tag`);
+};
+
+prototype(Exception, {
+  getArg(tag, index) {
+    const what = \"WebAssembly.Exception.getArg()\";
+    const item = own(what, Exception, this);
+    const tagItem = tagOf(what, tag);
+    const at = count(`${what}: Index`, index);
+    if (!native.isOfTag(item, tagItem))
+      throw new TypeError(`${what}: First argument does not match the exception tag`);
+    if (at >= native.tagSize(tagItem)) throw new RangeError(`${what}: Index out of range`);
+    return native.exceptionValue(hooks, item, at);
+  },
+  is(tag) {
+    const what = \"WebAssembly.Exception.is()\";
+    const item = own(what, Exception, this);
+    return native.isOfTag(item, tagOf(what, tag));
+  },
+  get stack() {
+    own(\"WebAssembly.Exception.stack()\", Exception, this);
+    return traces.get(this);
+  },
+});
+
+// --- functions that wait for promises
+
+function Suspending(wrapped) {
+  needsNew(\"Suspending\", new.target);
+  if (typeof wrapped !== \"function\")
+    throw new TypeError(\"WebAssembly.Suspending(): Argument 0 must be a function\");
+  kinds.set(this, Suspending);
+  items.set(this, wrapped);
+}
+
+prototype(Suspending, {});
+
+function runPromising(run, resolve, reject) {
+  let answer;
+  promising++;
+  try {
+    answer = run();
+  } catch (error) {
+    reject(error);
+    return;
+  } finally {
+    promising--;
+  }
+  if (answer.length === 1) {
+    resolve(answer[0]);
+    return;
+  }
+  const { 0: waited, 1: stack } = answer;
+  const goOn = (failed) => (value) =>
+    runPromising(() => native.resume(hooks, stack, value, failed), resolve, reject);
+  PromisePrototypeThen(PromiseResolve(waited), goOn(false), goOn(true));
+}
+
+// --- the object itself
+
+const results = (module, instance) => ({ module, instance });
+
+async function compiled(what, source, options) {
+  return newModule(what, source, options);
+}
+
+async function instantiated(what, module, imports) {
+  return instanceOf(what, module, imports, ObjectSetPrototypeOf({}, Instance.prototype));
+}
+
+const needsImports = (what, imports) => {
+  if (imports !== undefined && !isObject(imports))
+    throw new TypeError(`${what}: Argument 1 must be an object`);
+};
+
+// the bytes of a Response, or of a promise of one, with the checks that node makes
+async function streamed(source) {
+  const { Response } = require(\"spark:fetch\");
+  const response = await source;
+  if (!(response instanceof Response))
+    throw new codes.ERR_INVALID_ARG_TYPE(
+      \"source\", [\"Response\", \"Promise resolving to Response\"], response,
+    );
+  const fail = (message) => {
+    throw new codes.ERR_WEBASSEMBLY_RESPONSE(message);
+  };
+  const type = response.headers.get(\"Content-Type\");
+  if (type !== \"application/wasm\") fail(`has unsupported MIME type '${type}'`);
+  if (!response.ok) fail(`has status code ${response.status}`);
+  if (response.bodyUsed !== false) fail(\"body has already been used\");
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+const functionsOfIt = {
+  compile(source) {
+    return compiled(\"WebAssembly.compile()\", source, arguments[1]);
+  },
+  validate(source) {
+    const bytes = bytesOf(\"WebAssembly.validate()\", source);
+    const asked = askedFor(arguments[1]);
+    if (asked === undefined) return native.isValid(bytes);
+    const item = native.compile(bytes);
+    return typeof item !== \"string\" && provide(item, asked, {}) === undefined;
+  },
+  instantiate(source) {
+    const what = \"WebAssembly.instantiate()\";
+    const imports = arguments[1];
+    const options = arguments[2];
+    return (async () => {
+      if (isOne(Module, source)) {
+        needsImports(what, imports);
+        return instantiated(what, source, imports);
+      }
+      if (!isObject(source))
+        throw new TypeError(
+          `${what}: Argument 0 must be a buffer source or a WebAssembly.Module object`,
+        );
+      needsImports(what, imports);
+      const module = await compiled(what, source, options);
+      return results(module, await instantiated(what, module, imports));
+    })();
+  },
+  compileStreaming(source) {
+    const options = arguments[1];
+    return (async () =>
+      compiled(\"WebAssembly.compileStreaming()\", await streamed(source), options))();
+  },
+  instantiateStreaming(source) {
+    const what = \"WebAssembly.instantiateStreaming()\";
+    const imports = arguments[1];
+    const options = arguments[2];
+    return (async () => {
+      needsImports(what, imports);
+      const module = await compiled(what, await streamed(source), options);
+      return results(module, await instantiated(what, module, imports));
+    })();
+  },
+  promising(wrapped) {
+    const what = \"WebAssembly.promising()\";
+    if (typeof wrapped !== \"function\")
+      throw new TypeError(`${what}: Argument 0 must be a function`);
+    const item = functions.get(wrapped);
+    if (item === undefined)
+      throw new TypeError(`${what}: Argument 0 must be a WebAssembly exported function`);
+    const made = (...args) =>
+      new Promise((resolve, reject) => {
+        const run = () => native.callPromising(hooks, item, ...new SafeArrayIterator(args));
+        runPromising(run, resolve, reject);
+      });
+    return described(made, item, wrapped.name, wrapped.length);
+  },
+};
+
+const WebAssembly = ObjectDefineProperties(
+  {},
+  {
+    compile: method(functionsOfIt, \"compile\"),
+    validate: method(functionsOfIt, \"validate\"),
+    instantiate: method(functionsOfIt, \"instantiate\"),
+    Module: constant(finished(Module, 1)),
+    Instance: constant(finished(Instance, 1)),
+    Table: constant(finished(Table, 1)),
+    Memory: constant(finished(Memory, 1)),
+    Global: constant(finished(Global, 1)),
+    Tag: constant(finished(Tag, 1)),
+    JSTag: { __proto__: null, value: jsTag, configurable: true },
+    Exception: constant(finished(Exception, 2)),
+    CompileError: constant(CompileError),
+    LinkError: constant(LinkError),
+    RuntimeError: constant(RuntimeError),
+    compileStreaming: method(functionsOfIt, \"compileStreaming\"),
+    instantiateStreaming: method(functionsOfIt, \"instantiateStreaming\"),
+    Suspending: constant(finished(Suspending, 1)),
+    promising: method(functionsOfIt, \"promising\"),
+    SuspendError: constant(SuspendError),
+    [SymbolToStringTag]: { __proto__: null, value: \"WebAssembly\", configurable: true },
+  },
+);
+
+module.exports = { WebAssembly };
+"
+}
+
+pub fn stream_iter() -> String {
+  "\"use strict\";
+
+// node's node:stream/iter, which is only there with --experimental-stream-iter
+
+const internal = require(\"spark:internal\");
+
+const load = internal.port(require, {
+  \"internal/streams/iter/broadcast\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayIsArray,
+      ArrayPrototypePush,
+      ArrayPrototypeShift,
+      FunctionPrototypeCall,
+      ObjectSetPrototypeOf,
+      PromisePrototypeThen,
+      PromiseReject,
+      PromiseResolve,
+      PromiseWithResolvers,
+      SafePromisePrototypeFinally,
+      SafePromiseRace,
+      SafeSet,
+      Symbol,
+      SymbolAsyncDispose,
+      SymbolAsyncIterator,
+      SymbolDispose,
+    } = primordials;
+
+    const { lazyDOMException } = require('internal/util');
+    const {
+      AbortController,
+      abortSignal,
+    } = require('internal/abort_controller');
+
+    const { markPromiseAsHandled } = internalBinding('util');
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_RETURN_VALUE,
+        ERR_INVALID_STATE,
+      },
+    } = require('internal/errors');
+    const {
+      validateInteger,
+    } = require('internal/validators');
+
+    const {
+      broadcastProtocol,
+      drainableProtocol,
+    } = require('internal/streams/iter/types');
+
+    const {
+      from,
+      isAsyncIterable,
+      isSyncIterable,
+    } = require('internal/streams/iter/from');
+
+    const {
+      pullWithConsumerCleanup,
+    } = require('internal/streams/iter/pull');
+
+    const {
+      kMultiConsumerDefaultBudget,
+      kResolvedPromise,
+      convertChunks,
+      createBatchEntry,
+      getProtocolMethod,
+      getWriterSignal,
+      getMinCursor,
+      onSignalAbort,
+      parsePullArgs,
+      toWriterUint8Array,
+      validateBatchEntry,
+      yieldAbortable,
+    } = require('internal/streams/iter/utils');
+    const {
+      converters,
+    } = require('internal/streams/iter/webidl');
+
+    const {
+      RingBuffer,
+    } = require('internal/streams/iter/ringbuffer');
+
+    const kCancelWriter = Symbol('kCancelWriter');
+    const kWrite = Symbol('kWrite');
+    const kEnd = Symbol('kEnd');
+    const kAbort = Symbol('kAbort');
+    const kCanWrite = Symbol('kCanWrite');
+    const kOnBufferDrained = Symbol('kOnBufferDrained');
+    const kOnEndDrained = Symbol('kOnEndDrained');
+    const kOnCancel = Symbol('kOnCancel');
+    const kPendingWriteRemoved = Symbol('kPendingWriteRemoved');
+    const kNoBroadcastError = Symbol('kNoBroadcastError');
+    const kSetFactorySignal = Symbol('kSetFactorySignal');
+
+    function raceEndWithSignal(promise, signal) {
+      if (!signal) return promise;
+
+      const { promise: aborted, reject } = PromiseWithResolvers();
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
+      if (signal.aborted) onAbort();
+
+      return SafePromisePrototypeFinally(
+        SafePromiseRace([promise, aborted]),
+        () => signal.removeEventListener('abort', onAbort),
+      );
+    }
+
+    class BroadcastImpl {
+      #buffer = new RingBuffer();
+      #bufferStart = 0;
+      #consumers = new SafeSet();
+      #waiters = new SafeSet();
+      #ended = false;
+      #error;
+      #errored = false;
+      #cancelled = false;
+      #options;
+      #writer = null;
+      #cachedMinCursor = 0;
+      #cachedMinCursorConsumers = 0;
+      #abortHandler;
+
+      #bufferedBytes = 0;
+
+      constructor(options) {
+        this.#options = options;
+        this[kOnBufferDrained] = null;
+        this[kOnEndDrained] = null;
+        this[kOnCancel] = null;
+      }
+
+      setWriter(writer) {
+        this.#writer = writer;
+      }
+
+      [kSetFactorySignal](signal) {
+        this.#abortHandler = () => this.cancel(signal.reason);
+        onSignalAbort(signal, this.#abortHandler);
+      }
+
+      get backpressurePolicy() {
+        return this.#options.backpressure;
+      }
+
+      get consumerCount() {
+        return this.#consumers.size;
+      }
+
+      push(...args) {
+        const parsed = parsePullArgs(args);
+        const { transforms } = parsed;
+        const options = converters.PullOptions(parsed.options, {
+          __proto__: null,
+          context: 'options',
+        });
+        const { signal } = options;
+
+        if (signal?.aborted) {
+          return {
+            __proto__: null,
+
+            async *[SymbolAsyncIterator]() {
+              throw signal.reason;
+            },
+          };
+        }
+
+        const rawConsumer = this.#createRawConsumer();
+
+        if (transforms.length > 0 || signal) {
+          return pullWithConsumerCleanup(rawConsumer, transforms, signal);
+        }
+        return rawConsumer;
+      }
+
+      #createRawConsumer() {
+        const state = ObjectSetPrototypeOf({
+
+          cursor: this.#bufferStart,
+          resolve: null,
+          reject: null,
+          pending: [],
+          detached: false,
+          error: kNoBroadcastError,
+        }, null);
+
+        this.#consumers.add(state);
+        if (this.#consumers.size === 1) {
+          this.#cachedMinCursor = state.cursor;
+          this.#cachedMinCursorConsumers = 1;
+        } else if (state.cursor === this.#cachedMinCursor) {
+          this.#cachedMinCursorConsumers++;
+        } else {
+          this.#recomputeMinCursor();
+        }
+        const self = this;
+
+        const kDone = PromiseResolve(
+          { __proto__: null, done: true, value: undefined });
+
+        function detach() {
+          state.detached = true;
+          self.#waiters.delete(state);
+          if (state.resolve) {
+            state.resolve({ __proto__: null, done: true, value: undefined });
+          }
+          self.#resolvePendingDone(state);
+          if (self.#deleteConsumer(state)) {
+            self.#tryTrimBuffer();
+          }
+          self.#notifyEndDrained();
+        }
+
+        return {
+          __proto__: null,
+          [SymbolAsyncIterator]() {
+            return {
+              __proto__: null,
+              next() {
+                if (state.detached) {
+                  if (state.error !== kNoBroadcastError) {
+                    return PromiseReject(state.error);
+                  }
+                  return kDone;
+                }
+
+                const bufferIndex = state.cursor - self.#bufferStart;
+                if (bufferIndex < self.#buffer.length) {
+                  const chunk = self.#readEntry(self.#buffer.get(bufferIndex));
+                  if (chunk === null) return PromiseReject(self.#error);
+                  const cursor = state.cursor;
+                  state.cursor++;
+                  if (cursor === self.#cachedMinCursor &&
+                      --self.#cachedMinCursorConsumers === 0) {
+                    self.#tryTrimBuffer();
+                  }
+                  return PromiseResolve(
+                    { __proto__: null, done: false, value: chunk });
+                }
+
+                if (self.#errored) {
+                  state.detached = true;
+                  state.error = self.#error;
+                  self.#deleteConsumer(state);
+                  return PromiseReject(self.#error);
+                }
+
+                if (self.#ended || self.#cancelled) {
+                  detach();
+                  return kDone;
+                }
+
+                if (state.resolve) {
+                  const { promise, resolve, reject } = PromiseWithResolvers();
+                  ArrayPrototypePush(state.pending,
+                                     { __proto__: null, resolve, reject });
+                  return promise;
+                }
+
+                const { promise, resolve, reject } = PromiseWithResolvers();
+                state.resolve = resolve;
+                state.reject = reject;
+                self.#waiters.add(state);
+                return promise;
+              },
+
+              return() {
+                detach();
+                return kDone;
+              },
+
+              throw() {
+                detach();
+                return kDone;
+              },
+            };
+          },
+        };
+      }
+
+      cancel(reason) {
+        if (this.#cancelled) return;
+        const hasReason = arguments.length > 0;
+        this.#cancelled = true;
+        this.#ended = true;
+
+        if (hasReason) {
+          this.#error = reason;
+          this.#errored = true;
+        }
+
+        this.#writer?.[kCancelWriter]();
+
+        for (const consumer of this.#consumers) {
+          if (consumer.resolve) {
+            if (hasReason) {
+              consumer.reject?.(reason);
+            } else {
+              consumer.resolve({ __proto__: null, done: true, value: undefined });
+            }
+            consumer.resolve = null;
+            consumer.reject = null;
+          }
+          if (hasReason) {
+            consumer.error = reason;
+            this.#rejectPending(consumer, reason);
+          } else {
+            this.#resolvePendingDone(consumer);
+          }
+          consumer.detached = true;
+        }
+        this.#consumers.clear();
+        this.#waiters.clear();
+        this.#cachedMinCursorConsumers = 0;
+        this.#cleanupFactorySignal();
+        const onCancel = this[kOnCancel];
+        this[kOnCancel] = null;
+        onCancel?.(reason);
+      }
+
+      [SymbolDispose]() {
+        this.cancel();
+      }
+
+      [kWrite](entry) {
+        if (this.#ended || this.#cancelled) return false;
+
+        const batchSize = entry.byteLength;
+        let droppedOldest = false;
+
+        if (batchSize === 0) return true;
+
+        if (this.#bufferedBytes >= this.#options.budget) {
+          switch (this.#options.backpressure) {
+            case 'strict':
+            case 'unbounded':
+              return false;
+            case 'drop-oldest':
+              droppedOldest = true;
+              while (this.#bufferedBytes >= this.#options.budget &&
+                     this.#buffer.length > 0) {
+                const evicted = this.#buffer.shift();
+                this.#bufferedBytes -= evicted.byteLength;
+                this.#bufferStart++;
+              }
+              for (const consumer of this.#consumers) {
+                if (consumer.cursor < this.#bufferStart) {
+                  this.#deleteConsumerFromMin(consumer);
+                  consumer.cursor = this.#bufferStart;
+                }
+              }
+              this.#recomputeMinCursor();
+              break;
+            case 'drop-newest':
+              return true;
+          }
+        }
+
+        this.#buffer.push(entry);
+        this.#bufferedBytes += batchSize;
+        this.#notifyConsumers();
+        if (droppedOldest &&
+            this.#bufferedBytes < this.#options.budget) {
+          this[kOnBufferDrained]?.();
+        }
+        return true;
+      }
+
+      [kEnd]() {
+        if (this.#ended) return;
+        this.#ended = true;
+
+        for (const consumer of this.#consumers) {
+          while (consumer.resolve) {
+            const bufferIndex = consumer.cursor - this.#bufferStart;
+            if (bufferIndex < this.#buffer.length) {
+              const chunk = this.#readEntry(this.#buffer.get(bufferIndex));
+              if (chunk === null) return;
+              const cursor = consumer.cursor;
+              consumer.cursor++;
+              if (cursor === this.#cachedMinCursor &&
+                  --this.#cachedMinCursorConsumers === 0) {
+                this.#tryTrimBuffer();
+              }
+              consumer.resolve({ __proto__: null, done: false, value: chunk });
+            } else {
+              consumer.resolve({ __proto__: null, done: true, value: undefined });
+              this.#resolvePendingDone(consumer);
+              consumer.detached = true;
+            }
+            consumer.resolve = null;
+            consumer.reject = null;
+            if (consumer.detached && this.#deleteConsumer(consumer)) {
+              this.#tryTrimBuffer();
+              break;
+            }
+          }
+        }
+        this.#waiters.clear();
+        this.#notifyEndDrained();
+      }
+
+      [kAbort](reason) {
+        if (this.#errored) return;
+        this.#errored = true;
+        this.#error = reason;
+        this.#ended = true;
+
+        for (const consumer of this.#consumers) {
+          if (consumer.reject) {
+            consumer.reject(reason);
+            consumer.resolve = null;
+            consumer.reject = null;
+          }
+          this.#rejectPending(consumer, reason);
+          consumer.error = reason;
+          consumer.detached = true;
+        }
+        this.#consumers.clear();
+        this.#waiters.clear();
+        this.#cachedMinCursorConsumers = 0;
+        this.#cleanupFactorySignal();
+      }
+
+      [kCanWrite]() {
+        if (this.#ended || this.#cancelled) return null;
+        if (this.#bufferedBytes >= this.#options.budget) {
+          return false;
+        }
+        return true;
+      }
+
+      #notifyEndDrained() {
+        if (this.#ended && this.#consumers.size === 0) {
+          this.#cleanupFactorySignal();
+          this[kOnEndDrained]?.();
+        }
+      }
+
+      #cleanupFactorySignal() {
+        if (this.#abortHandler !== undefined) {
+          this.#options.signal.removeEventListener('abort', this.#abortHandler);
+          this.#abortHandler = undefined;
+        }
+      }
+
+      #recomputeMinCursor() {
+        const { minCursor, minCursorConsumers } = getMinCursor(
+          this.#consumers, this.#bufferStart + this.#buffer.length);
+        this.#cachedMinCursor = minCursor;
+        this.#cachedMinCursorConsumers = minCursorConsumers;
+      }
+
+      #tryTrimBuffer() {
+
+        if (this.#consumers.size === 0) return;
+        if (this.#cachedMinCursorConsumers === 0) {
+          this.#recomputeMinCursor();
+        }
+        const trimCount = this.#cachedMinCursor - this.#bufferStart;
+        if (trimCount > 0) {
+          for (let i = 0; i < trimCount; i++) {
+            const evicted = this.#buffer.get(i);
+            this.#bufferedBytes -= evicted.byteLength;
+          }
+          this.#buffer.trimFront(trimCount);
+          this.#bufferStart = this.#cachedMinCursor;
+
+          if (this[kOnBufferDrained] &&
+              this.#bufferedBytes < this.#options.budget) {
+            this[kOnBufferDrained]();
+          }
+        }
+      }
+
+      #readEntry(entry) {
+        try {
+          return validateBatchEntry(entry);
+        } catch (error) {
+          this.#writer.fail(error);
+          if (!this.#errored) this[kAbort](error);
+          this.#buffer.clear();
+          this.#bufferedBytes = 0;
+          return null;
+        }
+      }
+
+      #notifyConsumers() {
+        const waiters = this.#waiters;
+        if (waiters.size === 0) return;
+
+        this.#waiters = new SafeSet();
+        for (const consumer of waiters) {
+          if (consumer.resolve) {
+            const bufferIndex = consumer.cursor - this.#bufferStart;
+            if (bufferIndex < this.#buffer.length) {
+              const chunk = this.#readEntry(this.#buffer.get(bufferIndex));
+              if (chunk === null) return;
+              const cursor = consumer.cursor;
+              consumer.cursor++;
+              if (cursor === this.#cachedMinCursor &&
+                  --this.#cachedMinCursorConsumers === 0) {
+                this.#tryTrimBuffer();
+              }
+              const resolve = consumer.resolve;
+              consumer.resolve = null;
+              consumer.reject = null;
+              resolve({ __proto__: null, done: false, value: chunk });
+              if (consumer.detached && this.#deleteConsumer(consumer)) {
+                this.#tryTrimBuffer();
+              } else if (this.#promotePending(consumer)) {
+                this.#waiters.add(consumer);
+              }
+            } else {
+
+              this.#waiters.add(consumer);
+            }
+          }
+        }
+      }
+
+      #deleteConsumerFromMin(consumer) {
+        if (consumer.cursor === this.#cachedMinCursor) {
+          this.#cachedMinCursorConsumers--;
+          return this.#cachedMinCursorConsumers === 0;
+        }
+        return false;
+      }
+
+      #deleteConsumer(consumer) {
+        if (this.#consumers.delete(consumer)) {
+          return this.#deleteConsumerFromMin(consumer);
+        }
+        return false;
+      }
+
+      #promotePending(consumer) {
+        const next = ArrayPrototypeShift(consumer.pending);
+        if (next === undefined) return false;
+        consumer.resolve = next.resolve;
+        consumer.reject = next.reject;
+        return true;
+      }
+
+      #resolvePendingDone(consumer) {
+        if (consumer.resolve) {
+          consumer.resolve = null;
+          consumer.reject = null;
+        }
+        while (consumer.pending.length > 0) {
+          ArrayPrototypeShift(consumer.pending).resolve(
+            { __proto__: null, done: true, value: undefined });
+        }
+      }
+
+      #rejectPending(consumer, reason) {
+        while (consumer.pending.length > 0) {
+          ArrayPrototypeShift(consumer.pending).reject(reason);
+        }
+      }
+    }
+
+    let getBroadcastPendingWrites;
+
+    class BroadcastWriter {
+      #broadcast;
+      #totalBytes = 0;
+      #state = 'open';
+      #error;
+      #pendingEnd;
+      #pendingWrites = new RingBuffer();
+      #pendingDrains = [];
+
+      static {
+
+        getBroadcastPendingWrites = (obj) => obj.#pendingWrites;
+      }
+
+      constructor(broadcastImpl) {
+        this.#broadcast = broadcastImpl;
+
+        this.#broadcast[kOnBufferDrained] = () => {
+          this.#resolvePendingWrites();
+          if (this.#state === 'open') {
+            this.#resolvePendingDrains(true);
+          }
+        };
+        this.#broadcast[kOnEndDrained] = () => this.#endDrained();
+      }
+
+      [drainableProtocol]() {
+        const canWrite = this.canWrite;
+        if (canWrite === null) return null;
+        if (canWrite) return PromiseResolve(true);
+        const { promise, resolve, reject } = PromiseWithResolvers();
+        ArrayPrototypePush(this.#pendingDrains, { __proto__: null, resolve, reject });
+        return promise;
+      }
+
+      get canWrite() {
+        return this.#state === 'open' ? this.#broadcast[kCanWrite]() : null;
+      }
+
+      #canUseWriteFastPath(signal) {
+        return !signal && this.#state === 'open' &&
+            this.#broadcast[kCanWrite]();
+      }
+
+      write(chunk, options) {
+        const converted = toWriterUint8Array(chunk);
+        const signal = getWriterSignal(options);
+
+        if (this.#canUseWriteFastPath(signal)) {
+          const batch = createBatchEntry([converted]);
+          this.#broadcast[kWrite](batch);
+          this.#totalBytes += batch.byteLength;
+          return kResolvedPromise;
+        }
+        return this.#writeBatchSlow(createBatchEntry([converted]), signal);
+      }
+
+      writev(chunks, options) {
+        const converted = convertChunks(chunks);
+        const signal = getWriterSignal(options);
+        const batch = createBatchEntry(converted);
+
+        if (this.#canUseWriteFastPath(signal)) {
+          if (this.#state === 'open' && this.#broadcast[kWrite](batch)) {
+            this.#totalBytes += batch.byteLength;
+            return kResolvedPromise;
+          }
+          return this.#writeBatchSlow(batch, signal);
+        }
+        return this.#writeBatchSlow(batch, signal);
+      }
+
+      async #writeBatchSlow(batch, signal) {
+        if (this.#state === 'errored') {
+          throw this.#error;
+        }
+        if (this.#state !== 'open') {
+          throw new ERR_INVALID_STATE.TypeError('Writer is closed');
+        }
+
+        signal?.throwIfAborted();
+
+        if (this.#broadcast[kWrite](batch)) {
+          this.#totalBytes += batch.byteLength;
+          return;
+        }
+
+        const policy = this.#broadcast.backpressurePolicy;
+
+        if (policy === 'strict') {
+          if (this.#pendingWrites.length >= 1) {
+            throw new ERR_INVALID_STATE.RangeError(
+              'Backpressure violation: too many pending writes. ' +
+              'Await each write() call to respect backpressure.');
+          }
+          return this.#createPendingWrite(batch, signal);
+        }
+
+        return this.#createPendingWrite(batch, signal);
+      }
+
+      writeSync(chunk) {
+        const converted = toWriterUint8Array(chunk);
+        if (this.#state !== 'open') return false;
+        const batch = createBatchEntry([converted]);
+        if (this.#broadcast[kWrite](batch)) {
+          this.#totalBytes += batch.byteLength;
+          return true;
+        }
+        return false;
+      }
+
+      writevSync(chunks) {
+        const converted = convertChunks(chunks);
+        if (this.#state !== 'open') return false;
+        const batch = createBatchEntry(converted);
+        if (this.#broadcast[kWrite](batch)) {
+          this.#totalBytes += batch.byteLength;
+          return true;
+        }
+        return false;
+      }
+
+      end(options) {
+        const signal = getWriterSignal(options);
+        if (this.#state === 'errored') return PromiseReject(this.#error);
+        if (this.#state === 'closed') return PromiseResolve(this.#totalBytes);
+        if (signal?.aborted) return PromiseReject(signal.reason);
+
+        const endPromise = this.#getEndPromise();
+        if (this.#state === 'open') {
+          this.#state = 'closing';
+          this.#resolvePendingDrains(false);
+          this.#finishEndIfReady();
+        }
+
+        return raceEndWithSignal(endPromise, signal);
+      }
+
+      endSync() {
+        if (this.#state === 'closed') return this.#totalBytes;
+        if (this.#state === 'errored' || this.#state === 'closing') return -1;
+
+        this.#state = 'closing';
+        this.#resolvePendingDrains(false);
+        this.#finishEndIfReady();
+        return this.#state === 'closed' ? this.#totalBytes : -1;
+      }
+
+      fail(reason) {
+        if (this.#state === 'errored' || this.#state === 'closed') return;
+        this.#state = 'errored';
+        this.#error = reason;
+        this.#rejectPendingWrites(reason);
+        this.#rejectPendingDrains(reason);
+        this.#pendingEnd?.reject(reason);
+        this.#broadcast[kAbort](reason);
+      }
+
+      [SymbolAsyncDispose]() {
+        if (this.#state === 'closing') return this.#getEndPromise();
+        this.fail();
+        return PromiseResolve();
+      }
+
+      [SymbolDispose]() {
+        this.fail();
+      }
+
+      [kCancelWriter]() {
+        if (this.#state === 'closed' || this.#state === 'errored') return;
+        this.#state = 'closed';
+        this.#rejectPendingWrites(
+          lazyDOMException('Broadcast cancelled', 'AbortError'));
+        this.#resolvePendingDrains(false);
+        this.#pendingEnd?.resolve(this.#totalBytes);
+      }
+
+      #getEndPromise() {
+        this.#pendingEnd ??= PromiseWithResolvers();
+        return this.#pendingEnd.promise;
+      }
+
+      #finishEndIfReady() {
+        if (this.#state === 'closing' && this.#pendingWrites.length === 0) {
+          this.#broadcast[kEnd]();
+        }
+      }
+
+      #endDrained() {
+        if (this.#state !== 'closing') return;
+        this.#state = 'closed';
+        this.#pendingEnd?.resolve(this.#totalBytes);
+      }
+
+      [kPendingWriteRemoved]() {
+        this.#finishEndIfReady();
+      }
+
+      #createPendingWrite(batch, signal) {
+        const { promise, resolve, reject } = PromiseWithResolvers();
+        const entry = { __proto__: null, batch, resolve, reject };
+        this.#pendingWrites.push(entry);
+        if (signal) {
+          wireBroadcastWriteSignal(entry, signal, resolve, reject, this);
+        }
+        return promise;
+      }
+
+      #resolvePendingWrites() {
+        while (this.#pendingWrites.length > 0 && this.#broadcast[kCanWrite]()) {
+          const pending = this.#pendingWrites.shift();
+          try {
+            validateBatchEntry(pending.batch);
+            if (this.#broadcast[kWrite](pending.batch)) {
+              this.#totalBytes += pending.batch.byteLength;
+              pending.resolve();
+            } else {
+              this.#pendingWrites.unshift(pending);
+              break;
+            }
+          } catch (error) {
+            pending.reject(error);
+          }
+        }
+        this.#finishEndIfReady();
+      }
+
+      #rejectPendingWrites(error) {
+        while (this.#pendingWrites.length > 0) {
+          this.#pendingWrites.shift().reject(error);
+        }
+      }
+
+      #resolvePendingDrains(canWrite) {
+        const drains = this.#pendingDrains;
+        this.#pendingDrains = [];
+        for (let i = 0; i < drains.length; i++) {
+          drains[i].resolve(canWrite);
+        }
+      }
+
+      #rejectPendingDrains(error) {
+        const drains = this.#pendingDrains;
+        this.#pendingDrains = [];
+        for (let i = 0; i < drains.length; i++) {
+          drains[i].reject(error);
+        }
+      }
+    }
+
+    function wireBroadcastWriteSignal(entry, signal, resolve, reject, self) {
+      const onAbort = () => {
+        const pendingWrites = getBroadcastPendingWrites(self);
+        const idx = pendingWrites.indexOf(entry);
+        if (idx !== -1) pendingWrites.removeAt(idx);
+        entry.batch = null;
+        reject(signal.reason);
+        if (idx !== -1) self[kPendingWriteRemoved]();
+      };
+      entry.resolve = function() {
+        signal.removeEventListener('abort', onAbort);
+        entry.batch = null;
+        resolve();
+      };
+      entry.reject = function(reason) {
+        signal.removeEventListener('abort', onAbort);
+        entry.batch = null;
+        reject(reason);
+      };
+      signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
+    }
+
+    function broadcast(options = { __proto__: null }) {
+      options = converters.BroadcastOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const {
+        budget = kMultiConsumerDefaultBudget,
+        backpressure = 'strict',
+        signal,
+      } = options;
+      validateInteger(budget, 'options.budget', 16384);
+
+      const opts = {
+        __proto__: null,
+        budget,
+        backpressure,
+        signal,
+      };
+
+      const broadcastImpl = new BroadcastImpl(opts);
+      const writer = new BroadcastWriter(broadcastImpl);
+      broadcastImpl.setWriter(writer);
+
+      if (signal) {
+        broadcastImpl[kSetFactorySignal](signal);
+      }
+
+      return { __proto__: null, writer, broadcast: broadcastImpl };
+    }
+
+    const Broadcast = {
+      __proto__: null,
+      from(input, options) {
+        const protocol = getProtocolMethod(input, broadcastProtocol);
+        if (protocol !== undefined) {
+          const bc = FunctionPrototypeCall(protocol, input, options);
+          if (bc === null || typeof bc !== 'object') {
+            throw new ERR_INVALID_RETURN_VALUE(
+              'an object', '[Symbol.for(\\'Stream.broadcastProtocol\\')]', bc);
+          }
+          return bc;
+        }
+
+        const source = from(input);
+
+        if (!isAsyncIterable(source) && !isSyncIterable(source)) {
+          throw new ERR_INVALID_ARG_TYPE(
+            'input', ['Broadcastable', 'AsyncIterable', 'Iterable'], input);
+        }
+
+        options = converters.BroadcastOptions(options, {
+          __proto__: null,
+          context: 'options',
+        });
+        const result = broadcast(options);
+        const { signal } = options;
+        const controller = new AbortController();
+        if (signal?.aborted) {
+          abortSignal(controller.signal, signal.reason);
+        }
+        const onCancel = (reason) => {
+          if (!controller.signal.aborted) {
+            abortSignal(controller.signal, reason);
+          }
+        };
+        result.broadcast[kOnCancel] = onCancel;
+
+        const pump = async () => {
+          const w = result.writer;
+          try {
+            if (isAsyncIterable(source)) {
+              for await (const chunks of yieldAbortable(source, controller.signal)) {
+                controller.signal.throwIfAborted();
+                if (ArrayIsArray(chunks)) {
+                  if (!w.writevSync(chunks)) {
+                    await w.writev(chunks, signal ? { signal } : undefined);
+                  }
+                } else if (!w.writeSync(chunks)) {
+                  await w.write(chunks, signal ? { signal } : undefined);
+                }
+              }
+            } else if (isSyncIterable(source)) {
+              for (const chunks of source) {
+                controller.signal.throwIfAborted();
+                if (ArrayIsArray(chunks)) {
+                  if (!w.writevSync(chunks)) {
+                    await w.writev(chunks, signal ? { signal } : undefined);
+                  }
+                } else if (!w.writeSync(chunks)) {
+                  await w.write(chunks, signal ? { signal } : undefined);
+                }
+              }
+            }
+            if (w.endSync() < 0) {
+              await w.end(signal ? { signal } : undefined);
+            }
+          } catch (error) {
+            if (!controller.signal.aborted) {
+              w.fail(error);
+            }
+          } finally {
+            if (result.broadcast[kOnCancel] === onCancel) {
+              result.broadcast[kOnCancel] = null;
+            }
+          }
+        };
+
+        const pumpPromise = PromisePrototypeThen(
+          pump(), undefined, undefined);
+        markPromiseAsHandled(pumpPromise);
+
+        return result;
+      },
+    };
+
+    module.exports = {
+      Broadcast,
+      broadcast,
+    };
+  },
+
+  \"internal/streams/iter/classic\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypePush,
+      FunctionPrototypeCall,
+      Promise,
+      PromisePrototypeThen,
+      PromiseReject,
+      PromiseResolve,
+      PromiseWithResolvers,
+      SafeMap,
+      SafeWeakMap,
+      SymbolAsyncDispose,
+      SymbolAsyncIterator,
+      SymbolDispose,
+      SymbolIterator,
+      TypedArrayPrototypeGetByteLength,
+    } = primordials;
+
+    const {
+      AbortError,
+      aggregateTwoErrors,
+      codes: {
+        ERR_FALSY_VALUE_REJECTION,
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+        ERR_INVALID_STATE,
+        ERR_OPERATION_FAILED,
+        ERR_STREAM_WRITE_AFTER_END,
+      },
+    } = require('internal/errors');
+
+    const {
+      validateInteger,
+      validateObject,
+    } = require('internal/validators');
+
+    const { eos } = require('internal/streams/end-of-stream');
+    const {
+      addAbortSignal: addAbortSignalNoValidate,
+    } = require('internal/streams/add-abort-signal');
+    const {
+      queueMicrotask,
+    } = require('internal/process/task_queues');
+
+    const {
+      toAsyncStreamable: kToAsyncStreamable,
+      kValidatedSource,
+      drainableProtocol,
+    } = require('internal/streams/iter/types');
+
+    const {
+      convertChunks,
+      getWriterSignal,
+      onSignalAbort,
+      validateBackpressure,
+      toWriterUint8Array,
+    } = require('internal/streams/iter/utils');
+
+    const { Buffer } = require('buffer');
+    const destroyImpl = require('internal/streams/destroy');
+    const { isError } = require('internal/util');
+    const { RingBuffer } = require('internal/streams/iter/ringbuffer');
+
+    function toClassicError(reason, reasonMap) {
+      try {
+        if (isError(reason)) return reason;
+      } catch {
+
+      }
+      let error;
+      if (!reason) {
+        error = new ERR_FALSY_VALUE_REJECTION.HideStackFramesError(reason);
+      } else {
+        error = new ERR_OPERATION_FAILED('Non-Error value');
+        error.reason = reason;
+      }
+      reasonMap?.set(error, { __proto__: null, reason });
+      return error;
+    }
+
+    function raceWithSignal(promise, signal) {
+      if (signal === undefined) return promise;
+      if (signal.aborted) return PromiseReject(signal.reason);
+
+      const {
+        promise: signaledPromise,
+        resolve,
+        reject,
+      } = PromiseWithResolvers();
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, {
+        __proto__: null,
+        once: true,
+      });
+      PromisePrototypeThen(
+        promise,
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (reason) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(reason);
+        },
+      );
+      return signaledPromise;
+    }
+
+    let Readable;
+    let Writable;
+
+    function lazyReadable() {
+      if (Readable === undefined) {
+        Readable = require('internal/streams/readable');
+      }
+      return Readable;
+    }
+
+    function lazyWritable() {
+      if (Writable === undefined) {
+        Writable = require('internal/streams/writable');
+      }
+      return Writable;
+    }
+
+    const fromReadableCache = new SafeWeakMap();
+
+    const MAX_DRAIN_BATCH = 128;
+
+    const { normalizeAsyncValue } = require('internal/streams/iter/from');
+    const { isUint8Array } = require('internal/util/types');
+
+    async function normalizeBatch(raw) {
+      const batch = [];
+      for (let i = 0; i < raw.length; i++) {
+        const value = raw[i];
+        if (isUint8Array(value)) {
+          ArrayPrototypePush(batch, value);
+        } else {
+
+          for await (const normalized of normalizeAsyncValue(value)) {
+            ArrayPrototypePush(batch, normalized);
+          }
+        }
+      }
+      return batch.length > 0 ? batch : null;
+    }
+
+    const nop = () => {};
+
+    function createBatchedAsyncIterator(stream, normalize) {
+      let callback = nop;
+      let canceled = false;
+      let started = false;
+
+      function next(resolve) {
+        if (this === stream) {
+          callback();
+          callback = nop;
+        } else {
+          callback = resolve;
+        }
+      }
+
+      function wake() {
+        callback();
+        callback = nop;
+      }
+
+      async function* generate() {
+        stream.on('readable', next);
+
+        let error;
+        const cleanup = eos(stream, { writable: false }, (err) => {
+          error = err ? aggregateTwoErrors(error, err) : null;
+          stream.removeListener('readable', next);
+          wake();
+        });
+        const cleanupAll = () => {
+          stream.removeListener('close', cleanupAll);
+          cleanup();
+        };
+        stream.on('close', cleanupAll);
+
+        try {
+          while (!canceled) {
+            const chunk = stream.destroyed ? null : stream.read();
+            if (chunk !== null) {
+              const batch = [chunk];
+              while (batch.length < MAX_DRAIN_BATCH &&
+                     stream._readableState?.length > 0) {
+                const c = stream.read();
+                if (c === null) break;
+                ArrayPrototypePush(batch, c);
+              }
+              if (normalize !== null) {
+                const result = await normalize(batch);
+                if (result !== null) {
+                  yield result;
+                }
+              } else {
+                yield batch;
+              }
+            } else if (error) {
+              throw error;
+            } else if (error === null) {
+              return;
+            } else {
+              await new Promise(next);
+            }
+          }
+        } catch (err) {
+          error = aggregateTwoErrors(error, err);
+          throw error;
+        } finally {
+          stream.removeListener('readable', next);
+          if (error === undefined ||
+              (stream._readableState?.autoDestroy)) {
+            destroyImpl.destroyer(stream, null);
+            if (stream._readableState?.closeEmitted) cleanupAll();
+          } else {
+            cleanupAll();
+          }
+        }
+      }
+
+      const iterator = generate();
+      const iteratorNext = iterator.next;
+      const iteratorReturn = iterator.return;
+      const iteratorThrow = iterator.throw;
+
+      iterator.next = function(value) {
+        started = true;
+        return FunctionPrototypeCall(iteratorNext, iterator, value);
+      };
+      iterator.return = function(value) {
+        canceled = true;
+        wake();
+        if (!started) stream.destroy();
+        return FunctionPrototypeCall(iteratorReturn, iterator, value);
+      };
+      iterator.throw = function(reason) {
+        canceled = true;
+        wake();
+        if (!started) stream.destroy();
+        return FunctionPrototypeCall(iteratorThrow, iterator, reason);
+      };
+
+      return iterator;
+    }
+
+    function fromReadable(readable) {
+      if (readable == null || typeof readable !== 'object') {
+        throw new ERR_INVALID_ARG_TYPE('readable', 'Readable', readable);
+      }
+
+      const cached = fromReadableCache.get(readable);
+      if (cached !== undefined) return cached;
+
+      if (typeof readable[kToAsyncStreamable] === 'function') {
+        const result = readable[kToAsyncStreamable]();
+        fromReadableCache.set(readable, result);
+        return result;
+      }
+
+      if (typeof readable.read !== 'function' ||
+          typeof readable.pipe !== 'function' ||
+          typeof readable.destroy !== 'function' ||
+          typeof readable.on !== 'function' ||
+          typeof readable.removeListener !== 'function') {
+        throw new ERR_INVALID_ARG_TYPE('readable', 'Readable', readable);
+      }
+
+      const state = readable._readableState;
+      const normalize = (state && (state.objectMode || state.encoding)) ?
+        normalizeBatch : null;
+
+      const iter = createBatchedAsyncIterator(readable, normalize);
+      iter[kValidatedSource] = true;
+      iter.stream = readable;
+
+      fromReadableCache.set(readable, iter);
+      return iter;
+    }
+
+    const kNullPrototype = { __proto__: null };
+
+    function toReadable(source, options = kNullPrototype) {
+      if (typeof source?.[SymbolAsyncIterator] !== 'function') {
+        throw new ERR_INVALID_ARG_TYPE('source', 'AsyncIterable', source);
+      }
+
+      validateObject(options, 'options');
+      const {
+        highWaterMark = 64 * 1024,
+        signal,
+      } = options;
+      validateInteger(highWaterMark, 'options.highWaterMark', 0);
+
+      const ReadableCtor = lazyReadable();
+      const iterator = source[SymbolAsyncIterator]();
+      let backpressure;
+      let pumping = false;
+      let done = false;
+
+      const readable = new ReadableCtor({
+        __proto__: null,
+        highWaterMark,
+        read() {
+          if (backpressure) {
+            const { resolve } = backpressure;
+            backpressure = null;
+            resolve();
+          } else if (!pumping && !done) {
+            pumping = true;
+            pump();
+          }
+        },
+        destroy(err, cb) {
+          done = true;
+
+          if (backpressure) {
+            backpressure.resolve();
+            backpressure = null;
+          }
+          try {
+            const returnMethod = iterator.return;
+            if (typeof returnMethod !== 'function') {
+              cb(err);
+              return;
+            }
+            const returned = FunctionPrototypeCall(returnMethod, iterator);
+            PromisePrototypeThen(PromiseResolve(returned), () => cb(err),
+                                 (error) => cb(err || toClassicError(error)));
+          } catch (error) {
+            cb(err || toClassicError(error));
+          }
+        },
+      });
+
+      if (signal) {
+        addAbortSignalNoValidate(signal, readable);
+      }
+
+      async function pump() {
+        try {
+          while (!done) {
+            const { value: batch, done: iterDone } = await iterator.next();
+            if (iterDone) {
+              done = true;
+              readable.push(null);
+              return;
+            }
+            for (let i = 0; i < batch.length; i++) {
+              if (!readable.push(batch[i])) {
+                backpressure = PromiseWithResolvers();
+                await backpressure.promise;
+                if (done) return;
+              }
+            }
+          }
+        } catch (err) {
+          done = true;
+          readable.destroy(toClassicError(err));
+        }
+      }
+
+      return readable;
+    }
+
+    function toReadableSync(source, options = kNullPrototype) {
+      if (typeof source?.[SymbolIterator] !== 'function') {
+        throw new ERR_INVALID_ARG_TYPE('source', 'Iterable', source);
+      }
+
+      validateObject(options, 'options');
+      const {
+        highWaterMark = 64 * 1024,
+      } = options;
+      validateInteger(highWaterMark, 'options.highWaterMark', 0);
+
+      const ReadableCtor = lazyReadable();
+      const iterator = source[SymbolIterator]();
+      let hasBatch = false;
+      let batch;
+      let batchIndex = 0;
+
+      return new ReadableCtor({
+        __proto__: null,
+        highWaterMark,
+        read() {
+          try {
+            for (;;) {
+              if (hasBatch) {
+                while (batchIndex < batch.length) {
+                  if (!this.push(batch[batchIndex++])) return;
+                }
+                batch = undefined;
+                hasBatch = false;
+                batchIndex = 0;
+              }
+
+              const result = iterator.next();
+              const { done } = result;
+              if (done) {
+                this.push(null);
+                return;
+              }
+              batch = result.value;
+              hasBatch = true;
+            }
+          } catch (error) {
+            const classicError = toClassicError(error);
+            throw classicError;
+          }
+        },
+        destroy(err, cb) {
+          batch = undefined;
+          hasBatch = false;
+          try {
+            const returnMethod = iterator.return;
+            if (typeof returnMethod === 'function') {
+              FunctionPrototypeCall(returnMethod, iterator);
+            }
+          } catch (error) {
+            cb(err || toClassicError(error));
+            return;
+          }
+          cb(err);
+        },
+      });
+    }
+
+    const fromWritableCache = new SafeWeakMap();
+
+    function fromWritable(writable, options = kNullPrototype) {
+      if (writable == null ||
+          typeof writable.write !== 'function' ||
+          typeof writable.end !== 'function' ||
+          typeof writable.destroy !== 'function' ||
+          typeof writable.on !== 'function' ||
+          typeof writable.removeListener !== 'function') {
+        throw new ERR_INVALID_ARG_TYPE('writable', 'Writable', writable);
+      }
+
+      validateObject(options, 'options');
+      const {
+        backpressure = 'strict',
+      } = options;
+      validateBackpressure(backpressure);
+
+      if (writable.writableObjectMode) {
+        throw new ERR_INVALID_STATE(
+          'Cannot create a stream/iter Writer from an object-mode Writable');
+      }
+
+      if (backpressure === 'drop-oldest') {
+        throw new ERR_INVALID_ARG_VALUE('options.backpressure', backpressure,
+                                        'drop-oldest is not supported for classic stream.Writable');
+      }
+
+      let cachedByBackpressure = fromWritableCache.get(writable);
+      if (cachedByBackpressure !== undefined) {
+        const cached = cachedByBackpressure.get(backpressure);
+        if (cached !== undefined) return cached;
+      } else {
+        cachedByBackpressure = new SafeMap();
+        fromWritableCache.set(writable, cachedByBackpressure);
+      }
+
+      const hwm = writable.writableHighWaterMark ?? 16384;
+      let totalBytes = 0;
+      let errored = false;
+      let error;
+      let ending = false;
+      let endStarted = false;
+      let pendingEnd;
+      let needsDrain = false;
+      let finished = false;
+      let pendingWrites = new RingBuffer();
+      let drainWaiters = [];
+      let drainListenerInstalled = false;
+      let terminalListenersInstalled = false;
+
+      function installDrainListener() {
+        if (drainListenerInstalled) return;
+        drainListenerInstalled = true;
+        writable.on('drain', onDrain);
+      }
+
+      function removeDrainListenerIfIdle() {
+        if (!drainListenerInstalled ||
+            pendingWrites.length !== 0 ||
+            drainWaiters.length !== 0) {
+          return;
+        }
+        drainListenerInstalled = false;
+        writable.removeListener('drain', onDrain);
+      }
+
+      function removeTerminalListeners() {
+        if (!terminalListenersInstalled) return;
+        terminalListenersInstalled = false;
+        writable.removeListener('error', onError);
+        writable.removeListener('finish', onFinish);
+        writable.removeListener('close', onClose);
+      }
+
+      function cleanupPendingSignal(entry) {
+        if (entry.signal === undefined) return;
+        entry.signal.removeEventListener('abort', entry.onAbort);
+        entry.signal = undefined;
+        entry.onAbort = undefined;
+      }
+
+      function cleanup(
+        reason,
+        preserveReason = false,
+        keepTerminalListeners = false,
+      ) {
+        const pending = drainWaiters;
+        drainWaiters = [];
+        for (let i = 0; i < pending.length; i++) {
+          if (preserveReason) {
+            pending[i].reject(reason);
+          } else {
+            pending[i].close();
+          }
+        }
+
+        const writes = pendingWrites;
+        pendingWrites = new RingBuffer();
+        while (writes.length !== 0) {
+          const entry = writes.shift();
+          cleanupPendingSignal(entry);
+          entry.reject(preserveReason ? reason : new AbortError());
+        }
+
+        if (drainListenerInstalled) {
+          drainListenerInstalled = false;
+          writable.removeListener('drain', onDrain);
+        }
+        if (!keepTerminalListeners) removeTerminalListeners();
+      }
+
+      function isUnderlyingWritable() {
+        syncWritableError();
+
+        return !errored && !finished &&
+               !(writable.destroyed ?? false) &&
+               !(writable.writableFinished ?? false) &&
+               !(writable.writableEnded ?? false);
+      }
+
+      function isWritable() {
+        return !ending && isUnderlyingWritable();
+      }
+
+      function isFull() {
+        return needsDrain ||
+               (writable.writableNeedDrain ?? false) ||
+               (hwm > 0 && (writable.writableLength ?? 0) >= hwm);
+      }
+
+      function writeChunks(chunks) {
+        let ok = true;
+        for (let i = 0; i < chunks.length; i++) {
+          const bytes = chunks[i];
+          if (!writable.write(bytes)) {
+            needsDrain = true;
+            ok = false;
+          }
+          totalBytes += TypedArrayPrototypeGetByteLength(bytes);
+        }
+        return ok;
+      }
+
+      function writeBatch(chunks) {
+        if (typeof writable.cork !== 'function' ||
+            typeof writable.uncork !== 'function') {
+          return writeChunks(chunks);
+        }
+        writable.cork();
+        try {
+          return writeChunks(chunks);
+        } finally {
+          writable.uncork();
+        }
+      }
+
+      function maybeStartEnd() {
+        if (ending && pendingWrites.length === 0) startEnd();
+      }
+
+      function settleDrainWaiters(value) {
+        const pending = drainWaiters;
+        drainWaiters = [];
+        for (let i = 0; i < pending.length; i++) {
+          pending[i].resolve(value);
+        }
+      }
+
+      function flushPendingWrites() {
+        while (pendingWrites.length !== 0 &&
+               isUnderlyingWritable() &&
+               !isFull()) {
+          const entry = pendingWrites.shift();
+          cleanupPendingSignal(entry);
+          let ok;
+          try {
+            ok = writeBatch(entry.chunks);
+          } catch (reason) {
+            entry.reject(reason);
+            continue;
+          }
+          if (errored) {
+            entry.reject(error);
+            break;
+          }
+          entry.resolve();
+          if (!ok) break;
+        }
+
+        if (pendingWrites.length !== 0) installDrainListener();
+        if (pendingWrites.length === 0) {
+          if (ending) {
+            settleDrainWaiters(false);
+          } else if (isUnderlyingWritable() && !isFull()) {
+            settleDrainWaiters(true);
+          }
+        }
+        removeDrainListenerIfIdle();
+        maybeStartEnd();
+      }
+
+      function queueWrite(chunks, signal) {
+        const { promise, resolve, reject } = PromiseWithResolvers();
+        const entry = {
+          __proto__: null,
+          chunks,
+          resolve,
+          reject,
+          signal: undefined,
+          onAbort: undefined,
+        };
+        pendingWrites.push(entry);
+        installDrainListener();
+
+        if (signal !== undefined) {
+          entry.signal = signal;
+          entry.onAbort = () => {
+            const index = pendingWrites.indexOf(entry);
+
+            if (index === -1) return;
+            pendingWrites.removeAt(index);
+            cleanupPendingSignal(entry);
+            reject(signal.reason);
+            removeDrainListenerIfIdle();
+            flushPendingWrites();
+          };
+          onSignalAbort(signal, entry.onAbort);
+        }
+
+        return promise;
+      }
+
+      function onDrain() {
+        needsDrain = false;
+        flushPendingWrites();
+      }
+
+      function finishWithError(reason, keepTerminalListeners = false) {
+
+        if (errored) return;
+        errored = true;
+        error = reason;
+        ending = false;
+        const end = pendingEnd;
+        pendingEnd = undefined;
+        cleanup(reason, true, keepTerminalListeners);
+        end?.reject(reason);
+      }
+
+      function syncWritableError() {
+        if (errored) return;
+        const reason = writable.errored;
+        if (reason !== undefined && reason !== null) {
+          finishWithError(reason, true);
+        }
+      }
+
+      function onError(reason) {
+        if (errored) {
+          removeTerminalListeners();
+          return;
+        }
+        finishWithError(reason);
+      }
+
+      function onFinish() {
+        if (errored || finished) return;
+        finished = true;
+        ending = false;
+        const end = pendingEnd;
+        pendingEnd = undefined;
+        cleanup();
+        end?.resolve(totalBytes);
+      }
+
+      function onClose() {
+        syncWritableError();
+        if (errored) {
+          removeTerminalListeners();
+          return;
+        }
+
+        if (writable.writableFinished ?? false) {
+          onFinish();
+          removeTerminalListeners();
+          return;
+        }
+
+        finished = true;
+        ending = false;
+        const end = pendingEnd;
+        pendingEnd = undefined;
+        const reason = new AbortError();
+        cleanup(reason, true);
+        end?.reject(reason);
+      }
+
+      function startEnd() {
+
+        if (endStarted || pendingEnd === undefined) return;
+        endStarted = true;
+        const end = pendingEnd;
+
+        try {
+          if (!(writable.writableEnded ?? false)) writable.end();
+          syncWritableError();
+          if (!errored && (writable.writableFinished ?? false)) onFinish();
+        } catch (reason) {
+          pendingEnd = undefined;
+          ending = false;
+          errored = true;
+          error = reason;
+          cleanup(reason, true, true);
+          end.reject(reason);
+          try {
+            writable.destroy(toClassicError(reason));
+          } catch {
+            removeTerminalListeners();
+          }
+        }
+      }
+
+      writable.on('error', onError);
+      writable.on('finish', onFinish);
+      writable.on('close', onClose);
+      terminalListenersInstalled = true;
+      syncWritableError();
+      if (!errored && (writable.writableFinished ?? false)) {
+        onFinish();
+      } else if (!errored && (writable.destroyed ?? false)) {
+        onClose();
+      }
+
+      const writer = {
+        __proto__: null,
+
+        get canWrite() {
+          if (!isWritable()) return null;
+          return pendingWrites.length === 0 && !isFull();
+        },
+
+        writeSync(chunk) {
+          toWriterUint8Array(chunk);
+          return false;
+        },
+
+        writevSync(chunks) {
+          convertChunks(chunks);
+          return false;
+        },
+
+        write(chunk, options) {
+          const bytes = toWriterUint8Array(chunk);
+          const signal = getWriterSignal(options);
+          syncWritableError();
+          if (errored) return PromiseReject(error);
+          if (!isWritable()) {
+            return PromiseReject(new ERR_STREAM_WRITE_AFTER_END());
+          }
+          if (signal?.aborted) return PromiseReject(signal.reason);
+
+          if (pendingWrites.length !== 0 || isFull()) {
+            if (backpressure === 'drop-newest') {
+              totalBytes += TypedArrayPrototypeGetByteLength(bytes);
+              return PromiseResolve();
+            }
+            if (backpressure === 'strict' && pendingWrites.length !== 0) {
+              return PromiseReject(new ERR_INVALID_STATE.RangeError(
+                'Backpressure violation: too many pending writes. ' +
+                'Await each write() call to respect backpressure.'));
+            }
+            return queueWrite([bytes], signal);
+          }
+
+          try {
+            writeChunks([bytes]);
+          } catch (reason) {
+            return PromiseReject(reason);
+          }
+          if (errored) return PromiseReject(error);
+          return PromiseResolve();
+        },
+
+        writev(chunks, options) {
+          chunks = convertChunks(chunks);
+          const signal = getWriterSignal(options);
+          syncWritableError();
+          if (errored) return PromiseReject(error);
+          if (!isWritable()) {
+            return PromiseReject(new ERR_STREAM_WRITE_AFTER_END());
+          }
+          if (signal?.aborted) return PromiseReject(signal.reason);
+          if (chunks.length === 0) return PromiseResolve();
+
+          if (pendingWrites.length !== 0 || isFull()) {
+            if (backpressure === 'drop-newest') {
+              for (let i = 0; i < chunks.length; i++) {
+                totalBytes += TypedArrayPrototypeGetByteLength(chunks[i]);
+              }
+              return PromiseResolve();
+            }
+            if (backpressure === 'strict' && pendingWrites.length !== 0) {
+              return PromiseReject(new ERR_INVALID_STATE.RangeError(
+                'Backpressure violation: too many pending writes. ' +
+                'Await each write() call to respect backpressure.'));
+            }
+            return queueWrite(chunks, signal);
+          }
+
+          try {
+            writeBatch(chunks);
+          } catch (reason) {
+            return PromiseReject(reason);
+          }
+
+          if (errored) return PromiseReject(error);
+          return PromiseResolve();
+        },
+
+        endSync() {
+          return -1;
+        },
+
+        end(options) {
+          const signal = getWriterSignal(options);
+          syncWritableError();
+          if (errored) return PromiseReject(error);
+          if (signal?.aborted) return PromiseReject(signal.reason);
+          if (pendingEnd) return raceWithSignal(pendingEnd.promise, signal);
+          if ((writable.writableFinished ?? false) ||
+              (writable.destroyed ?? false)) {
+            cleanup();
+            return raceWithSignal(PromiseResolve(totalBytes), signal);
+          }
+
+          pendingEnd = PromiseWithResolvers();
+          const { promise } = pendingEnd;
+          ending = true;
+          maybeStartEnd();
+          return raceWithSignal(promise, signal);
+        },
+
+        fail(reason) {
+          syncWritableError();
+          if (errored ||
+              (writable.writableFinished ?? false) ||
+              (writable.destroyed ?? false)) {
+            return;
+          }
+          errored = true;
+          error = reason;
+          ending = false;
+          pendingEnd?.reject(reason);
+          pendingEnd = undefined;
+          cleanup(reason, true, true);
+          try {
+            writable.destroy(toClassicError(reason));
+          } catch (destroyError) {
+            removeTerminalListeners();
+            throw destroyError;
+          }
+        },
+
+        [SymbolAsyncDispose]() {
+          if (pendingEnd) return pendingEnd.promise;
+          if (isWritable()) {
+            this.fail();
+          }
+          return PromiseResolve();
+        },
+
+        [SymbolDispose]() {
+          this.fail();
+        },
+      };
+
+      writer[drainableProtocol] = function() {
+        if (!isWritable()) return null;
+        if (pendingWrites.length === 0 && !isFull()) {
+          return PromiseResolve(true);
+        }
+        const { promise, resolve, reject } = PromiseWithResolvers();
+        ArrayPrototypePush(drainWaiters, {
+          __proto__: null,
+          resolve,
+          reject,
+          close() { resolve(false); },
+        });
+        installDrainListener();
+        return promise;
+      };
+
+      cachedByBackpressure.set(backpressure, writer);
+      return writer;
+    }
+
+    function toWritable(writer) {
+      if (typeof writer?.write !== 'function') {
+        throw new ERR_INVALID_ARG_TYPE('writer', 'Writer', writer);
+      }
+
+      const WritableCtor = lazyWritable();
+
+      const hasWriteSync = typeof writer.writeSync === 'function';
+      const hasWritev = typeof writer.writev === 'function';
+      const hasWritevSync = hasWritev &&
+                            typeof writer.writevSync === 'function';
+      const hasEnd = typeof writer.end === 'function';
+      const hasEndSync = hasEnd &&
+                          typeof writer.endSync === 'function';
+      const hasFail = typeof writer.fail === 'function';
+      const hasDispose = typeof writer[SymbolDispose] === 'function';
+      const hasAsyncDispose = typeof writer[SymbolAsyncDispose] === 'function';
+      let writerEnded = false;
+      const classicErrorReasons = new SafeWeakMap();
+
+      function _write(chunk, encoding, cb) {
+        const bytes = typeof chunk === 'string' ?
+          Buffer.from(chunk, encoding) : chunk;
+        if (hasWriteSync) {
+          try {
+            if (writer.writeSync(bytes)) {
+              queueMicrotask(cb);
+              return;
+            }
+
+          } catch (err) {
+            cb(toClassicError(err, classicErrorReasons));
+            return;
+          }
+        }
+        try {
+          PromisePrototypeThen(
+            writer.write(bytes), () => cb(),
+            (err) => cb(toClassicError(err, classicErrorReasons)));
+        } catch (err) {
+          cb(toClassicError(err, classicErrorReasons));
+        }
+      }
+
+      function _writev(entries, cb) {
+        const chunks = [];
+        for (let i = 0; i < entries.length; i++) {
+          const { chunk, encoding } = entries[i];
+          chunks[i] = typeof chunk === 'string' ?
+            Buffer.from(chunk, encoding) : chunk;
+        }
+        if (hasWritevSync) {
+          try {
+            if (writer.writevSync(chunks)) {
+              queueMicrotask(cb);
+              return;
+            }
+
+          } catch (err) {
+            cb(toClassicError(err, classicErrorReasons));
+            return;
+          }
+        }
+        try {
+          PromisePrototypeThen(
+            writer.writev(chunks), () => cb(),
+            (err) => cb(toClassicError(err, classicErrorReasons)));
+        } catch (err) {
+          cb(toClassicError(err, classicErrorReasons));
+        }
+      }
+
+      function _final(cb) {
+        if (!hasEnd) {
+          writerEnded = true;
+          queueMicrotask(cb);
+          return;
+        }
+        if (hasEndSync) {
+          try {
+            const result = writer.endSync();
+            if (result >= 0) {
+              writerEnded = true;
+              queueMicrotask(cb);
+              return;
+            }
+
+          } catch (err) {
+            cb(toClassicError(err, classicErrorReasons));
+            return;
+          }
+        }
+        try {
+          PromisePrototypeThen(
+            writer.end(), () => {
+              writerEnded = true;
+              cb();
+            },
+            (err) => cb(toClassicError(err, classicErrorReasons)));
+        } catch (err) {
+          cb(toClassicError(err, classicErrorReasons));
+        }
+      }
+
+      function _destroy(err, cb) {
+        if (!err && writerEnded) {
+          cb();
+          return;
+        }
+
+        let result;
+        try {
+          if (hasFail) {
+            if (err) {
+              const wrapped = classicErrorReasons.get(err);
+              classicErrorReasons.delete(err);
+              writer.fail(wrapped === undefined ? err : wrapped.reason);
+            } else {
+              writer.fail();
+            }
+          } else if (hasDispose) {
+            writer[SymbolDispose]();
+          } else if (hasAsyncDispose) {
+            result = writer[SymbolAsyncDispose]();
+          }
+        } catch (error) {
+          cb(err || toClassicError(error, classicErrorReasons));
+          return;
+        }
+
+        if (result !== undefined) {
+          PromisePrototypeThen(
+            PromiseResolve(result),
+            () => cb(err),
+            (error) => cb(err || toClassicError(error, classicErrorReasons)));
+          return;
+        }
+        cb(err);
+      }
+
+      const writableOptions = {
+        __proto__: null,
+        write: _write,
+        final: _final,
+        destroy: _destroy,
+      };
+
+      if (hasWritev) {
+        writableOptions.writev = _writev;
+      }
+
+      return new WritableCtor(writableOptions);
+    }
+
+    module.exports = {
+
+      createBatchedAsyncIterator,
+      normalizeBatch,
+
+      fromReadable,
+      fromWritable,
+      toReadable,
+      toReadableSync,
+      toWritable,
+    };
+  },
+
+  \"internal/streams/iter/consumers\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayBufferIsView,
+      ArrayBufferPrototypeGetByteLength,
+      ArrayBufferPrototypeSlice,
+      ArrayPrototypeMap,
+      ArrayPrototypePush,
+      ArrayPrototypeShift,
+      ArrayPrototypeSlice,
+      FunctionPrototypeCall,
+      Promise,
+      PromisePrototypeThen,
+      SafePromiseAllReturnVoid,
+      SafeSet,
+      Symbol,
+      SymbolAsyncIterator,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+      TypedArrayPrototypeGetByteOffset,
+      TypedArrayPrototypeSet,
+      Uint8Array,
+    } = primordials;
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_VALUE,
+        ERR_OUT_OF_RANGE,
+      },
+    } = require('internal/errors');
+    const { TextDecoder } = require('internal/encoding');
+    const {
+      validateFunction,
+    } = require('internal/validators');
+
+    const {
+      markPromiseAsHandled,
+    } = internalBinding('util');
+
+    const {
+      from,
+      fromSync,
+      isAsyncIterable,
+      isSyncIterable,
+    } = require('internal/streams/iter/from');
+
+    const {
+      concatBytes,
+      createBatchEntry,
+      getProtocolMethod,
+      validateBatchEntry,
+      yieldAbortable,
+    } = require('internal/streams/iter/utils');
+
+    const {
+      drainableProtocol,
+      toAsyncStreamable,
+      toStreamable,
+    } = require('internal/streams/iter/types');
+    const {
+      converters,
+    } = require('internal/streams/iter/webidl');
+
+    const {
+      isAnyArrayBuffer,
+      isSharedArrayBuffer,
+    } = require('internal/util/types');
+
+    function isMergeOptions(value) {
+      return (
+        value !== null &&
+        typeof value === 'object' &&
+        !ArrayBufferIsView(value) &&
+        typeof value[toStreamable] !== 'function' &&
+        typeof value[toAsyncStreamable] !== 'function' &&
+        !isAsyncIterable(value) &&
+        !isSyncIterable(value) &&
+        !isAnyArrayBuffer(value)
+      );
+    }
+
+    function flattenBatchEntries(entries) {
+      const chunks = [];
+      for (let i = 0; i < entries.length; i++) {
+        const batch = validateBatchEntry(entries[i]);
+        for (let j = 0; j < batch.length; j++) {
+          ArrayPrototypePush(chunks, batch[j]);
+        }
+      }
+      return chunks;
+    }
+
+    function collectSync(source, limit) {
+
+      const normalized = fromSync(source);
+      const entries = [];
+      let totalBytes = 0;
+
+      for (const batch of normalized) {
+        const entry = createBatchEntry(batch);
+        if (limit !== undefined) {
+          for (let i = 0; i < entry.views.length; i++) {
+            totalBytes += entry.views[i].byteLength;
+            if (totalBytes > limit) {
+              throw new ERR_OUT_OF_RANGE('totalBytes', `<= ${limit}`, totalBytes);
+            }
+          }
+        }
+        ArrayPrototypePush(entries, entry);
+      }
+
+      return flattenBatchEntries(entries);
+    }
+
+    async function collectAsync(source, signal, limit) {
+      signal?.throwIfAborted();
+
+      const normalized = from(source);
+      const entries = [];
+
+      if (!signal && limit === undefined) {
+        for await (const batch of normalized) {
+          ArrayPrototypePush(entries, createBatchEntry(batch));
+        }
+        return flattenBatchEntries(entries);
+      }
+
+      let totalBytes = 0;
+      const iterable = signal ? yieldAbortable(normalized, signal) : normalized;
+
+      for await (const batch of iterable) {
+        signal?.throwIfAborted();
+        const entry = createBatchEntry(batch);
+        if (limit !== undefined) {
+          for (let i = 0; i < entry.views.length; i++) {
+            totalBytes += entry.views[i].byteLength;
+            if (totalBytes > limit) {
+              throw new ERR_OUT_OF_RANGE('totalBytes', `<= ${limit}`, totalBytes);
+            }
+          }
+        }
+        ArrayPrototypePush(entries, entry);
+      }
+
+      return flattenBatchEntries(entries);
+    }
+
+    function toArrayBuffer(data) {
+      const byteOffset = TypedArrayPrototypeGetByteOffset(data);
+      const byteLength = TypedArrayPrototypeGetByteLength(data);
+      const buffer = TypedArrayPrototypeGetBuffer(data);
+      if (isSharedArrayBuffer(buffer)) {
+        const copy = new Uint8Array(byteLength);
+        TypedArrayPrototypeSet(copy, data);
+        return TypedArrayPrototypeGetBuffer(copy);
+      }
+      if (byteOffset === 0 &&
+          byteLength === ArrayBufferPrototypeGetByteLength(buffer)) {
+        return buffer;
+      }
+      return ArrayBufferPrototypeSlice(buffer, byteOffset,
+                                       byteOffset + byteLength);
+    }
+
+    const kNullPrototype = { __proto__: null };
+
+    function bytesSync(source, options = kNullPrototype) {
+      options = converters.ConsumeSyncOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      return concatBytes(collectSync(source, options.limit));
+    }
+
+    function textSync(source, options = kNullPrototype) {
+      options = converters.TextConsumeSyncOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      try {
+        new TextDecoder(options.encoding);
+      } catch {
+        throw new ERR_INVALID_ARG_VALUE.RangeError(
+          'options.encoding', options.encoding);
+      }
+      const data = concatBytes(collectSync(source, options.limit));
+      const decoder = new TextDecoder(options.encoding, {
+        __proto__: null,
+        fatal: true,
+      });
+      return decoder.decode(data);
+    }
+
+    function arrayBufferSync(source, options = kNullPrototype) {
+      options = converters.ConsumeSyncOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      return toArrayBuffer(concatBytes(collectSync(source, options.limit)));
+    }
+
+    function arraySync(source, options = kNullPrototype) {
+      options = converters.ConsumeSyncOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      return collectSync(source, options.limit);
+    }
+
+    async function bytes(source, options = kNullPrototype) {
+      options = converters.ConsumeOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const chunks = await collectAsync(source, options.signal, options.limit);
+      return concatBytes(chunks);
+    }
+
+    async function text(source, options = kNullPrototype) {
+      options = converters.TextConsumeOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      try {
+        new TextDecoder(options.encoding);
+      } catch {
+        throw new ERR_INVALID_ARG_VALUE.RangeError(
+          'options.encoding', options.encoding);
+      }
+      const chunks = await collectAsync(source, options.signal, options.limit);
+      const data = concatBytes(chunks);
+      const decoder = new TextDecoder(options.encoding, {
+        __proto__: null,
+        fatal: true,
+      });
+      return decoder.decode(data);
+    }
+
+    async function arrayBuffer(source, options = kNullPrototype) {
+      options = converters.ConsumeOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const chunks = await collectAsync(source, options.signal, options.limit);
+      return toArrayBuffer(concatBytes(chunks));
+    }
+
+    async function array(source, options = kNullPrototype) {
+      options = converters.ConsumeOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      return collectAsync(source, options.signal, options.limit);
+    }
+
+    function tap(callback) {
+      validateFunction(callback, 'callback');
+      return async (chunks, options) => {
+        await callback(chunks, options);
+        return chunks;
+      };
+    }
+
+    function tapSync(callback) {
+      validateFunction(callback, 'callback');
+      return (chunks) => {
+        callback(chunks);
+        return chunks;
+      };
+    }
+
+    function ondrain(drainable) {
+      if (
+        drainable === null ||
+        drainable === undefined ||
+        typeof drainable !== 'object'
+      ) {
+        return null;
+      }
+
+      const protocol = getProtocolMethod(drainable, drainableProtocol);
+      return protocol === undefined ?
+        null : FunctionPrototypeCall(protocol, drainable);
+    }
+
+    const kNoMergeError = Symbol('kNoMergeError');
+
+    function merge(...args) {
+      let sources;
+      let options;
+
+      if (args.length > 0 && isMergeOptions(args[args.length - 1])) {
+        options = args[args.length - 1];
+        sources = ArrayPrototypeSlice(args, 0, -1);
+      } else {
+        sources = args;
+      }
+
+      options = converters.MergeOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+
+      const normalized = ArrayPrototypeMap(sources, (source) => from(source));
+
+      return {
+        __proto__: null,
+        async *[SymbolAsyncIterator]() {
+          const { signal } = options;
+
+          signal?.throwIfAborted();
+
+          if (normalized.length === 0) return;
+
+          if (normalized.length === 1) {
+            const source = signal !== undefined && isAsyncIterable(sources[0]) ?
+              from(yieldAbortable(sources[0], signal)) :
+              yieldAbortable(normalized[0], signal);
+            for await (const batch of source) {
+              yield batch;
+            }
+            return;
+          }
+
+          const ready = [];
+          const pendingPulls = new SafeSet();
+          let activeCount = normalized.length;
+          let waitResolve = null;
+          let onAbort;
+          let stopped = false;
+
+          if (signal) {
+            onAbort = () => {
+              if (waitResolve) {
+                waitResolve();
+                waitResolve = null;
+              }
+            };
+            signal.addEventListener('abort', onAbort, {
+              __proto__: null,
+              once: true,
+            });
+          }
+
+          const onSettled = (iterator, result) => {
+            pendingPulls.delete(iterator);
+            if (stopped) return;
+            if (result.done) {
+              activeCount--;
+            } else {
+              ArrayPrototypePush(ready, {
+                __proto__: null,
+                kind: 'value',
+                iterator,
+                value: result.value,
+              });
+            }
+            if (waitResolve) {
+              waitResolve();
+              waitResolve = null;
+            }
+          };
+
+          const onRejected = (iterator, reason) => {
+            pendingPulls.delete(iterator);
+            if (stopped) return;
+            ArrayPrototypePush(ready, {
+              __proto__: null,
+              kind: 'error',
+              reason,
+            });
+            if (waitResolve) {
+              waitResolve();
+              waitResolve = null;
+            }
+          };
+
+          const iterators = [];
+          for (let i = 0; i < normalized.length; i++) {
+            const iterator = normalized[i][SymbolAsyncIterator]();
+            ArrayPrototypePush(iterators, iterator);
+            pendingPulls.add(iterator);
+            PromisePrototypeThen(
+              iterator.next(),
+              (r) => onSettled(iterator, r),
+              (reason) => onRejected(iterator, reason),
+            );
+          }
+
+          let primaryError = kNoMergeError;
+          try {
+            while (activeCount > 0 || ready.length > 0) {
+              signal?.throwIfAborted();
+
+              while (ready.length > 0) {
+                const item = ArrayPrototypeShift(ready);
+                if (item.kind === 'error') {
+                  throw item.reason;
+                }
+                yield item.value;
+                pendingPulls.add(item.iterator);
+                PromisePrototypeThen(
+                  item.iterator.next(),
+                  (r) => onSettled(item.iterator, r),
+                  (reason) => onRejected(item.iterator, reason),
+                );
+              }
+
+              if (activeCount > 0) {
+                await new Promise((resolve) => {
+                  waitResolve = resolve;
+                  if (signal?.aborted) {
+                    waitResolve = null;
+                    resolve();
+                  }
+                });
+              }
+            }
+          } catch (err) {
+            primaryError = err;
+          } finally {
+            stopped = true;
+            if (onAbort !== undefined) {
+              signal.removeEventListener('abort', onAbort);
+            }
+
+            await cleanupIterators(
+              iterators,
+              primaryError,
+              pendingPulls,
+            );
+          }
+        },
+      };
+    }
+
+    async function cleanupIterators(iterators, primaryError, pendingPulls) {
+      let cleanupError = kNoMergeError;
+      await SafePromiseAllReturnVoid(iterators, async (iterator) => {
+        if (iterator.return) {
+          try {
+            const result = iterator.return();
+            if (pendingPulls.has(iterator)) {
+              markPromiseAsHandled(result);
+            } else {
+              await result;
+            }
+          } catch (err) {
+
+            if (cleanupError === kNoMergeError) cleanupError = err;
+          }
+        }
+      });
+      if (cleanupError !== kNoMergeError) {
+        if (primaryError !== kNoMergeError) {
+
+          throw new SuppressedError(primaryError, cleanupError);
+        }
+
+        throw cleanupError;
+      }
+      if (primaryError !== kNoMergeError) {
+        throw primaryError;
+      }
+    }
+
+    module.exports = {
+      array,
+      arrayBuffer,
+      arrayBufferSync,
+      arraySync,
+      bytes,
+      bytesSync,
+      merge,
+      ondrain,
+      tap,
+      tapSync,
+      text,
+      textSync,
+    };
+  },
+
+  \"internal/streams/iter/duplex\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      SafePromiseAllReturnVoid,
+      SymbolAsyncDispose,
+      SymbolAsyncIterator,
+    } = primordials;
+
+    const {
+      isConsumerReturnError,
+      push,
+    } = require('internal/streams/iter/push');
+    const {
+      converters,
+    } = require('internal/streams/iter/webidl');
+
+    function duplex(options = { __proto__: null }) {
+      options = converters.DuplexOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const { budget, backpressure, signal, a, b } = options;
+
+      const { writer: aWriter, readable: bReadable } = push({
+        budget: a?.budget ?? budget,
+        backpressure: a?.backpressure ?? backpressure,
+      });
+
+      const { writer: bWriter, readable: aReadable } = push({
+        budget: b?.budget ?? budget,
+        backpressure: b?.backpressure ?? backpressure,
+      });
+
+      let cleanupSignal;
+      const onClose = () => cleanupSignal?.();
+      const channelA = createDuplexChannel(aWriter, aReadable, onClose);
+      const channelB = createDuplexChannel(bWriter, bReadable, onClose);
+
+      if (signal) {
+        const abortBoth = () => {
+          const reason = signal.reason;
+          aWriter.fail(reason);
+          bWriter.fail(reason);
+          cleanupSignal?.();
+        };
+        cleanupSignal = () => {
+          signal.removeEventListener('abort', abortBoth);
+          cleanupSignal = undefined;
+        };
+        if (signal.aborted) {
+          abortBoth();
+        } else {
+          signal.addEventListener('abort', abortBoth,
+                                  { __proto__: null, once: true });
+        }
+      }
+
+      return [channelA, channelB];
+    }
+
+    function createDuplexChannel(writer, readable, onClose) {
+
+      const closeIterator = readable[SymbolAsyncIterator]();
+      let closePromise;
+
+      return {
+        __proto__: null,
+        get writer() { return writer; },
+        get readable() { return readable; },
+        close() {
+          closePromise ??= closeDuplexChannel(writer, closeIterator, onClose);
+          return closePromise;
+        },
+        [SymbolAsyncDispose]() {
+          return this.close();
+        },
+      };
+    }
+
+    async function closeDuplexChannel(writer, closeIterator, onClose) {
+      try {
+        const result = writer.endSync();
+        const endPromise = result < 0 ? writer.end() : undefined;
+        const returnPromise = closeIterator.return();
+
+        if (endPromise !== undefined) {
+          try {
+            await SafePromiseAllReturnVoid([endPromise, returnPromise]);
+          } catch (error) {
+            if (!isConsumerReturnError(error)) throw error;
+          }
+        } else {
+          await returnPromise;
+        }
+      } finally {
+        onClose();
+      }
+    }
+
+    module.exports = {
+      duplex,
+    };
+  },
+
+  \"internal/streams/iter/from\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayBufferIsView,
+      ArrayIsArray,
+      ArrayPrototypeEvery,
+      ArrayPrototypePush,
+      ArrayPrototypeSlice,
+      DataViewPrototypeGetBuffer,
+      DataViewPrototypeGetByteLength,
+      DataViewPrototypeGetByteOffset,
+      FunctionPrototypeCall,
+      PromisePrototypeThen,
+      PromiseResolve,
+      PromiseWithResolvers,
+      SafePromiseRace,
+      Symbol,
+      SymbolAsyncIterator,
+      SymbolIterator,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+      TypedArrayPrototypeGetByteOffset,
+      Uint8Array,
+    } = primordials;
+
+    const { markPromiseAsHandled } = internalBinding('util');
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_RETURN_VALUE,
+      },
+    } = require('internal/errors');
+    const { lazyDOMException } = require('internal/util');
+
+    const {
+      isAnyArrayBuffer,
+      isPromise,
+      isTypedArray,
+      isUint8Array,
+    } = require('internal/util/types');
+
+    const {
+      kValidatedSource,
+      toStreamable,
+      toAsyncStreamable,
+    } = require('internal/streams/iter/types');
+
+    const {
+      getProtocolMethod,
+      toUint8Array,
+    } = require('internal/streams/iter/utils');
+
+    const FROM_BATCH_SIZE = 128;
+    const kNormalizationCancelled = Symbol('kNormalizationCancelled');
+
+    function createNormalizationContext() {
+      return {
+        __proto__: null,
+        cancelled: false,
+        reason: undefined,
+        resolve: null,
+        suppressCleanup: false,
+      };
+    }
+
+    function cancelNormalization(context, reason, suppressCleanup = false) {
+      if (context.cancelled) return;
+      context.cancelled = true;
+      context.reason = reason;
+      context.suppressCleanup = suppressCleanup;
+      context.resolve?.(kNormalizationCancelled);
+    }
+
+    function throwIfNormalizationCancelled(context) {
+      if (context?.cancelled) throw context.reason;
+    }
+
+    async function waitForNormalization(value, context) {
+      if (context === undefined) return value;
+      const { promise, resolve } = PromiseWithResolvers();
+      if (context.cancelled) {
+        resolve(kNormalizationCancelled);
+      } else {
+        context.resolve = resolve;
+      }
+      try {
+        const result = await SafePromiseRace([
+          PromiseResolve(value),
+          promise,
+        ]);
+        throwIfNormalizationCancelled(context);
+        return result;
+      } finally {
+        if (context.resolve === resolve) context.resolve = null;
+      }
+    }
+
+    function createNormalizationIterator(createIterator) {
+      const context = createNormalizationContext();
+      const iterator = createIterator(context);
+      return {
+        __proto__: null,
+        next(value) {
+          return FunctionPrototypeCall(iterator.next, iterator, value);
+        },
+        return(value) {
+          cancelNormalization(
+            context, lazyDOMException('Aborted', 'AbortError'));
+          return FunctionPrototypeCall(iterator.return, iterator, value);
+        },
+        throw(error) {
+          cancelNormalization(context, error, true);
+          return FunctionPrototypeCall(iterator.throw, iterator, error);
+        },
+        [SymbolAsyncIterator]() {
+          return this;
+        },
+      };
+    }
+
+    function createNormalizationSource(createIterator) {
+      return {
+        __proto__: null,
+        [SymbolAsyncIterator]() {
+          return createNormalizationIterator(createIterator);
+        },
+      };
+    }
+
+    function isPrimitiveChunk(value) {
+      return typeof value === 'string' || isAnyArrayBuffer(value) || ArrayBufferIsView(value);
+    }
+
+    function isSyncIterable(value) {
+
+      return typeof value !== 'string' &&
+          typeof value?.[SymbolIterator] === 'function';
+    }
+
+    function isAsyncIterable(value) {
+      return typeof value?.[SymbolAsyncIterator] === 'function';
+    }
+
+    function primitiveToUint8Array(chunk) {
+      if (typeof chunk === 'string') {
+        return toUint8Array(chunk);
+      }
+      if (isAnyArrayBuffer(chunk)) {
+        return new Uint8Array(chunk);
+      }
+      if (isUint8Array(chunk)) {
+        return chunk;
+      }
+
+      return arrayBufferViewToUint8Array(chunk);
+    }
+
+    function arrayBufferViewToUint8Array(chunk) {
+      if (isTypedArray(chunk)) {
+        return new Uint8Array(
+          TypedArrayPrototypeGetBuffer(chunk),
+          TypedArrayPrototypeGetByteOffset(chunk),
+          TypedArrayPrototypeGetByteLength(chunk),
+        );
+      }
+      return new Uint8Array(
+        DataViewPrototypeGetBuffer(chunk),
+        DataViewPrototypeGetByteOffset(chunk),
+        DataViewPrototypeGetByteLength(chunk),
+      );
+    }
+
+    function* normalizeSyncValue(value) {
+
+      if (isPrimitiveChunk(value)) {
+        yield primitiveToUint8Array(value);
+        return;
+      }
+
+      const streamableMethod = getProtocolMethod(value, toStreamable);
+      if (streamableMethod !== undefined) {
+        const result = FunctionPrototypeCall(streamableMethod, value);
+        yield* normalizeSyncValue(result);
+        return;
+      }
+
+      if (ArrayIsArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          yield* normalizeSyncValue(value[i]);
+        }
+        return;
+      }
+
+      if (isSyncIterable(value)) {
+        for (const item of value) {
+          yield* normalizeSyncValue(item);
+        }
+        return;
+      }
+
+      throw new ERR_INVALID_ARG_TYPE(
+        'value',
+        ['string', 'ArrayBuffer', 'ArrayBufferView', 'Iterable', 'toStreamable'],
+        value,
+      );
+    }
+
+    function isUint8ArrayBatch(value) {
+      if (!ArrayIsArray(value)) return false;
+      const len = value.length;
+      if (len === 0) return true;
+
+      if (len === 1) return isUint8Array(value[0]);
+
+      if (!isUint8Array(value[0]) || !isUint8Array(value[len - 1])) return false;
+      if (len === 2) return true;
+      for (let i = 1; i < len - 1; i++) {
+        if (!isUint8Array(value[i])) return false;
+      }
+      return true;
+    }
+
+    function* yieldBoundedBatch(batch) {
+      if (batch.length === 0) {
+        return;
+      }
+      if (batch.length <= FROM_BATCH_SIZE) {
+        yield batch;
+        return;
+      }
+      for (let i = 0; i < batch.length; i += FROM_BATCH_SIZE) {
+        yield ArrayPrototypeSlice(batch, i, i + FROM_BATCH_SIZE);
+      }
+    }
+
+    function* normalizeSyncSource(source) {
+      let batch = [];
+
+      for (const value of source) {
+
+        if (isUint8ArrayBatch(value)) {
+          if (batch.length > 0) {
+            yield batch;
+            batch = [];
+          }
+          yield* yieldBoundedBatch(value);
+          continue;
+        }
+
+        if (isUint8Array(value)) {
+          ArrayPrototypePush(batch, value);
+          if (batch.length === FROM_BATCH_SIZE) {
+            yield batch;
+            batch = [];
+          }
+          continue;
+        }
+
+        if (batch.length > 0) {
+          yield batch;
+          batch = [];
+        }
+        let valueBatch = [];
+        for (const chunk of normalizeSyncValue(value)) {
+          ArrayPrototypePush(valueBatch, chunk);
+          if (valueBatch.length === FROM_BATCH_SIZE) {
+            yield valueBatch;
+            valueBatch = [];
+          }
+        }
+        if (valueBatch.length > 0) {
+          yield valueBatch;
+        }
+      }
+
+      if (batch.length > 0) {
+        yield batch;
+      }
+    }
+
+    function yieldNormalizationAbortable(source, context) {
+      if (context === undefined) return source;
+      return {
+        __proto__: null,
+        [SymbolAsyncIterator]() {
+          const iteratorMethod = source[SymbolAsyncIterator];
+          const iterator = FunctionPrototypeCall(iteratorMethod, source);
+          const nextMethod = iterator.next;
+          let completed = false;
+          let closed = false;
+          let reading = false;
+
+          async function closeSource(suppressError) {
+            if (closed) return;
+            closed = true;
+            completed = true;
+
+            if (suppressError) {
+              try {
+                const returnMethod = iterator.return;
+                if (typeof returnMethod === 'function') {
+                  const cleanup = PromisePrototypeThen(
+                    PromiseResolve(),
+                    () => FunctionPrototypeCall(returnMethod, iterator));
+                  markPromiseAsHandled(cleanup);
+                }
+              } catch {
+
+              }
+              return;
+            }
+
+            const returnMethod = iterator.return;
+            if (typeof returnMethod === 'function') {
+              const result = await FunctionPrototypeCall(returnMethod, iterator);
+              if ((typeof result !== 'object' && typeof result !== 'function') ||
+                  result === null) {
+                throw new ERR_INVALID_RETURN_VALUE(
+                  'an object', 'iterator.return()', result);
+              }
+            }
+          }
+
+          return {
+            __proto__: null,
+            async next() {
+              if (completed) {
+                return { __proto__: null, done: true, value: undefined };
+              }
+              throwIfNormalizationCancelled(context);
+              reading = true;
+
+              try {
+                const next = FunctionPrototypeCall(nextMethod, iterator);
+                const result = await waitForNormalization(next, context);
+                if ((typeof result !== 'object' && typeof result !== 'function') ||
+                    result === null) {
+                  throw new ERR_INVALID_RETURN_VALUE(
+                    'an object', 'iterator.next()', result);
+                }
+                if (result.done) {
+                  reading = false;
+                  throwIfNormalizationCancelled(context);
+                  completed = true;
+                  closed = true;
+                  return { __proto__: null, done: true, value: result.value };
+                }
+                const value = result.value;
+                reading = false;
+                throwIfNormalizationCancelled(context);
+                return { __proto__: null, done: false, value };
+              } catch (error) {
+                if (context.cancelled) await closeSource(true);
+                reading = false;
+                throw error;
+              }
+            },
+            async return(value) {
+              await closeSource(
+                context.suppressCleanup || (context.cancelled && reading));
+              return { __proto__: null, done: true, value };
+            },
+            async throw(error) {
+              await closeSource(
+                context.suppressCleanup || (context.cancelled && reading));
+              throw error;
+            },
+            [SymbolAsyncIterator]() {
+              return this;
+            },
+          };
+        },
+      };
+    }
+
+    async function* normalizeAsyncValue(
+      value, allowNestedAsyncStreamables = true, context) {
+      throwIfNormalizationCancelled(context);
+
+      if (isPromise(value)) {
+        const resolved = await waitForNormalization(value, context);
+        yield* normalizeAsyncValue(
+          resolved, allowNestedAsyncStreamables, context);
+        return;
+      }
+
+      if (isPrimitiveChunk(value)) {
+        yield primitiveToUint8Array(value);
+        return;
+      }
+
+      const hasDisallowedAsyncIterator =
+        !allowNestedAsyncStreamables && isAsyncIterable(value);
+      const asyncStreamableMethod = hasDisallowedAsyncIterator ?
+        undefined : getProtocolMethod(value, toAsyncStreamable);
+      if (hasDisallowedAsyncIterator ||
+          (!allowNestedAsyncStreamables && asyncStreamableMethod !== undefined)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'value',
+          ['string', 'ArrayBuffer', 'ArrayBufferView', 'Iterable', 'toStreamable'],
+          value,
+        );
+      }
+
+      if (asyncStreamableMethod !== undefined) {
+        const result = FunctionPrototypeCall(asyncStreamableMethod, value);
+        if (isPromise(result)) {
+          yield* normalizeAsyncValue(
+            await waitForNormalization(result, context),
+            allowNestedAsyncStreamables,
+            context);
+        } else {
+          yield* normalizeAsyncValue(
+            result, allowNestedAsyncStreamables, context);
+        }
+        return;
+      }
+
+      const streamableMethod = getProtocolMethod(value, toStreamable);
+      if (streamableMethod !== undefined) {
+        const result = FunctionPrototypeCall(streamableMethod, value);
+        yield* normalizeAsyncValue(result, allowNestedAsyncStreamables, context);
+        return;
+      }
+
+      if (ArrayIsArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          yield* normalizeAsyncValue(
+            value[i], allowNestedAsyncStreamables, context);
+        }
+        return;
+      }
+
+      if (isAsyncIterable(value)) {
+        const iterable = yieldNormalizationAbortable(value, context);
+        for await (const item of iterable) {
+          yield* normalizeAsyncValue(item, allowNestedAsyncStreamables, context);
+        }
+        return;
+      }
+
+      if (isSyncIterable(value)) {
+        for (const item of value) {
+          yield* normalizeAsyncValue(item, allowNestedAsyncStreamables, context);
+        }
+        return;
+      }
+
+      throw new ERR_INVALID_ARG_TYPE(
+        'value',
+        ['string', 'ArrayBuffer', 'ArrayBufferView', 'Iterable', 'AsyncIterable',
+         'toStreamable', 'toAsyncStreamable'],
+        value,
+      );
+    }
+
+    async function* normalizeAsyncSource(source, context) {
+      throwIfNormalizationCancelled(context);
+
+      if (isAsyncIterable(source)) {
+        const iterable = yieldNormalizationAbortable(source, context);
+        for await (const value of iterable) {
+
+          if (isUint8ArrayBatch(value)) {
+            if (value.length > 0) {
+              yield value;
+            }
+            continue;
+          }
+
+          if (isUint8Array(value)) {
+            yield [value];
+            continue;
+          }
+
+          let batch = [];
+          for await (const chunk of normalizeAsyncValue(value, true, context)) {
+            ArrayPrototypePush(batch, chunk);
+            if (batch.length === FROM_BATCH_SIZE) {
+              yield batch;
+              batch = [];
+            }
+          }
+          if (batch.length > 0) {
+            yield batch;
+          }
+        }
+        return;
+      }
+
+      if (isSyncIterable(source)) {
+        let batch = [];
+
+        for (const value of source) {
+          throwIfNormalizationCancelled(context);
+
+          if (isUint8ArrayBatch(value)) {
+
+            if (batch.length > 0) {
+              yield batch;
+              batch = [];
+            }
+            yield* yieldBoundedBatch(value);
+            continue;
+          }
+
+          if (isUint8Array(value)) {
+            ArrayPrototypePush(batch, value);
+            if (batch.length === FROM_BATCH_SIZE) {
+              yield batch;
+              batch = [];
+            }
+            continue;
+          }
+
+          if (batch.length > 0) {
+            yield batch;
+            batch = [];
+          }
+          let asyncBatch = [];
+          for await (const chunk of normalizeAsyncValue(value, false, context)) {
+            ArrayPrototypePush(asyncBatch, chunk);
+            if (asyncBatch.length === FROM_BATCH_SIZE) {
+              yield asyncBatch;
+              asyncBatch = [];
+            }
+          }
+          if (asyncBatch.length > 0) {
+            yield asyncBatch;
+          }
+        }
+
+        if (batch.length > 0) {
+          yield batch;
+        }
+        return;
+      }
+
+      throw new ERR_INVALID_ARG_TYPE(
+        'source',
+        ['Iterable', 'AsyncIterable'],
+        source,
+      );
+    }
+
+    async function* normalizeAsyncStreamableResult(result, context) {
+      const resolved = await waitForNormalization(result, context);
+      const source = resolved?.[kValidatedSource] ? resolved : from(resolved);
+      yield* yieldNormalizationAbortable(source, context);
+    }
+
+    function fromSync(input) {
+      if (input == null) {
+        throw new ERR_INVALID_ARG_TYPE('input', 'a non-null value', input);
+      }
+
+      if (isPrimitiveChunk(input)) {
+        const chunk = primitiveToUint8Array(input);
+        return {
+          __proto__: null,
+          *[SymbolIterator]() {
+            yield [chunk];
+          },
+        };
+      }
+
+      const streamableMethod = getProtocolMethod(input, toStreamable);
+      if (streamableMethod !== undefined) {
+        return fromSync(FunctionPrototypeCall(streamableMethod, input));
+      }
+
+      if (ArrayIsArray(input)) {
+        if (input.length === 0) {
+          return {
+            __proto__: null,
+            *[SymbolIterator]() {
+
+            },
+          };
+        }
+
+        if (isUint8Array(input[0])) {
+          const allUint8 = ArrayPrototypeEvery(input, isUint8Array);
+          if (allUint8) {
+            const batch = input;
+            return {
+              __proto__: null,
+              *[SymbolIterator]() {
+                if (batch.length <= FROM_BATCH_SIZE) {
+                  yield batch;
+                } else {
+                  for (let i = 0; i < batch.length; i += FROM_BATCH_SIZE) {
+                    yield ArrayPrototypeSlice(batch, i, i + FROM_BATCH_SIZE);
+                  }
+                }
+              },
+            };
+          }
+        }
+      }
+
+      const isIterable = isSyncIterable(input);
+
+      if (!isIterable && isAsyncIterable(input)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'input',
+          'a synchronous input (not AsyncIterable)',
+          input,
+        );
+      }
+      if (!isIterable &&
+          typeof input === 'object' &&
+          input !== null &&
+          typeof input.then === 'function') {
+        throw new ERR_INVALID_ARG_TYPE(
+          'input',
+          'a synchronous input (not Promise)',
+          input,
+        );
+      }
+
+      if (!isIterable) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'input',
+          ['string', 'ArrayBuffer', 'ArrayBufferView', 'Iterable', 'toStreamable'],
+          input,
+        );
+      }
+
+      return {
+        __proto__: null,
+        *[SymbolIterator]() {
+          yield* normalizeSyncSource(input);
+        },
+      };
+    }
+
+    function from(input) {
+      if (input == null) {
+        throw new ERR_INVALID_ARG_TYPE('input', 'a non-null value', input);
+      }
+
+      if (isPrimitiveChunk(input)) {
+        const chunk = primitiveToUint8Array(input);
+        return {
+          __proto__: null,
+          async *[SymbolAsyncIterator]() {
+            yield [chunk];
+          },
+        };
+      }
+
+      const asyncStreamableMethod = getProtocolMethod(input, toAsyncStreamable);
+      if (asyncStreamableMethod !== undefined) {
+        let result = FunctionPrototypeCall(asyncStreamableMethod, input);
+        if (isPromise(result)) {
+          result = PromisePrototypeThen(result, undefined, undefined);
+          markPromiseAsHandled(result);
+        }
+
+        if (result?.[kValidatedSource]) {
+          return result;
+        }
+        return createNormalizationSource(
+          (context) => normalizeAsyncStreamableResult(result, context));
+      }
+
+      const streamableMethod = getProtocolMethod(input, toStreamable);
+      if (streamableMethod !== undefined) {
+        return from(FunctionPrototypeCall(streamableMethod, input));
+      }
+
+      if (input[kValidatedSource]) {
+        return input;
+      }
+
+      if (ArrayIsArray(input)) {
+        if (input.length === 0) {
+          return {
+            __proto__: null,
+            async *[SymbolAsyncIterator]() {
+
+            },
+          };
+        }
+        if (isUint8Array(input[0])) {
+          const allUint8 = ArrayPrototypeEvery(input, isUint8Array);
+          if (allUint8) {
+            const batch = input;
+            return {
+              __proto__: null,
+              async *[SymbolAsyncIterator]() {
+                if (batch.length <= FROM_BATCH_SIZE) {
+                  yield batch;
+                } else {
+                  for (let i = 0; i < batch.length; i += FROM_BATCH_SIZE) {
+                    yield ArrayPrototypeSlice(batch, i, i + FROM_BATCH_SIZE);
+                  }
+                }
+              },
+            };
+          }
+        }
+      }
+
+      if (!isSyncIterable(input) && !isAsyncIterable(input)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'input',
+          ['string', 'ArrayBuffer', 'ArrayBufferView', 'Iterable',
+           'AsyncIterable', 'toStreamable', 'toAsyncStreamable'],
+          input,
+        );
+      }
+
+      return createNormalizationIterator(
+        (context) => normalizeAsyncSource(input, context));
+    }
+
+    module.exports = {
+      arrayBufferViewToUint8Array,
+      from,
+      fromSync,
+      isAsyncIterable,
+      isPrimitiveChunk,
+      isSyncIterable,
+      isUint8ArrayBatch,
+      normalizeAsyncSource,
+      normalizeAsyncValue,
+      normalizeSyncSource,
+      normalizeSyncValue,
+      primitiveToUint8Array,
+    };
+  },
+
+  \"internal/streams/iter/pull\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayBufferIsView,
+      ArrayPrototypePush,
+      ArrayPrototypeSlice,
+      FunctionPrototypeCall,
+      PromisePrototypeThen,
+      PromiseResolve,
+      SymbolAsyncIterator,
+      SymbolIterator,
+      Uint8Array,
+    } = primordials;
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+        ERR_INVALID_STATE,
+        ERR_OUT_OF_RANGE,
+      },
+    } = require('internal/errors');
+    const { lazyDOMException } = require('internal/util');
+    const {
+      isAnyArrayBuffer,
+      isPromise,
+      isUint8Array,
+    } = require('internal/util/types');
+    const {
+      AbortController,
+      AbortSignal,
+      abortSignal,
+    } = require('internal/abort_controller');
+
+    const {
+      arrayBufferViewToUint8Array,
+      from,
+      fromSync,
+      isSyncIterable,
+      isAsyncIterable,
+      isUint8ArrayBatch,
+    } = require('internal/streams/iter/from');
+
+    const {
+      createBatchEntry,
+      isTransformObject,
+      parsePullArgs,
+      snapshotTransform,
+      toUint8Array,
+      validateBatchEntry,
+      validateByteView,
+      yieldAbortable,
+    } = require('internal/streams/iter/utils');
+    const {
+      converters,
+    } = require('internal/streams/iter/webidl');
+
+    const {
+      kValidatedTransform,
+    } = require('internal/streams/iter/types');
+
+    const { markPromiseAsHandled } = internalBinding('util');
+
+    function hasMethod(value, name) {
+      return typeof value?.[name] === 'function';
+    }
+
+    function parsePipeToArgs(args, requiredMethod) {
+      if (args.length === 0) {
+        throw new ERR_INVALID_ARG_VALUE('args', args, 'pipeTo requires a writer argument');
+      }
+
+      let options;
+      let writerIndex = args.length - 1;
+
+      const last = args[args.length - 1];
+      if (snapshotTransform(last) === undefined &&
+          !hasMethod(last, requiredMethod)) {
+        options = last;
+        writerIndex = args.length - 2;
+      }
+
+      if (writerIndex < 0) {
+        throw new ERR_INVALID_ARG_VALUE('args', args, 'pipeTo requires a writer argument');
+      }
+
+      const writer = args[writerIndex];
+      if (!hasMethod(writer, requiredMethod)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          'writer', `object with a ${requiredMethod} method`, writer);
+      }
+
+      const transforms = ArrayPrototypeSlice(args, 0, writerIndex);
+      for (let i = 0; i < transforms.length; i++) {
+        const transform = snapshotTransform(transforms[i]);
+        if (transform === undefined) {
+          throw new ERR_INVALID_ARG_TYPE(
+            `transforms[${i}]`, ['Function', 'Object with transform()'],
+            transforms[i]);
+        }
+        transforms[i] = transform;
+      }
+
+      return {
+        __proto__: null,
+        transforms,
+        writer,
+        options,
+      };
+    }
+
+    function* flattenTransformYieldSync(value) {
+      if (isUint8Array(value)) {
+        yield value;
+        return;
+      }
+      if (typeof value === 'string') {
+        yield toUint8Array(value);
+        return;
+      }
+      if (isAnyArrayBuffer(value)) {
+        yield new Uint8Array(value);
+        return;
+      }
+      if (ArrayBufferIsView(value)) {
+        yield arrayBufferViewToUint8Array(value);
+        return;
+      }
+
+      if (isSyncIterable(value)) {
+        for (const item of value) {
+          yield* flattenTransformYieldSync(item);
+        }
+        return;
+      }
+      throw new ERR_INVALID_ARG_TYPE(
+        'value',
+        ['Uint8Array', 'string', 'ArrayBuffer', 'ArrayBufferView', 'Iterable'],
+        value);
+    }
+
+    async function* flattenTransformYieldAsync(value) {
+      if (isUint8Array(value)) {
+        yield value;
+        return;
+      }
+      if (typeof value === 'string') {
+        yield toUint8Array(value);
+        return;
+      }
+      if (isAnyArrayBuffer(value)) {
+        yield new Uint8Array(value);
+        return;
+      }
+      if (ArrayBufferIsView(value)) {
+        yield arrayBufferViewToUint8Array(value);
+        return;
+      }
+
+      if (isAsyncIterable(value)) {
+        for await (const item of value) {
+          yield* flattenTransformYieldAsync(item);
+        }
+        return;
+      }
+
+      if (isSyncIterable(value)) {
+        for (const item of value) {
+          yield* flattenTransformYieldSync(item);
+        }
+        return;
+      }
+      throw new ERR_INVALID_ARG_TYPE(
+        'value',
+        ['Uint8Array', 'string', 'ArrayBuffer', 'ArrayBufferView',
+         'Iterable', 'AsyncIterable'],
+        value);
+    }
+
+    function* processTransformResultSync(result) {
+      if (result === null) {
+        return;
+      }
+
+      if (isUint8Array(result)) {
+        yield [result];
+        return;
+      }
+
+      if (typeof result === 'string') {
+        yield [toUint8Array(result)];
+        return;
+      }
+
+      if (isAnyArrayBuffer(result)) {
+        yield [new Uint8Array(result)];
+        return;
+      }
+      if (ArrayBufferIsView(result)) {
+        yield [arrayBufferViewToUint8Array(result)];
+        return;
+      }
+
+      if (isUint8ArrayBatch(result)) {
+        if (result.length > 0) {
+          yield result;
+        }
+        return;
+      }
+
+      if (isSyncIterable(result)) {
+        const batch = [];
+        for (const item of result) {
+          for (const chunk of flattenTransformYieldSync(item)) {
+            ArrayPrototypePush(batch, chunk);
+          }
+        }
+        if (batch.length > 0) {
+          yield batch;
+        }
+        return;
+      }
+      throw new ERR_INVALID_ARG_TYPE(
+        'result',
+        ['null', 'Uint8Array', 'string', 'ArrayBuffer',
+         'ArrayBufferView', 'Array', 'Iterable'],
+        result);
+    }
+
+    function appendTransformResultSync(target, result) {
+      if (result === null) {
+        return;
+      }
+      if (isUint8ArrayBatch(result)) {
+        if (result.length > 0) {
+          ArrayPrototypePush(target, result);
+        }
+        return;
+      }
+      if (isUint8Array(result)) {
+        ArrayPrototypePush(target, [result]);
+        return;
+      }
+      if (typeof result === 'string') {
+        ArrayPrototypePush(target, [toUint8Array(result)]);
+        return;
+      }
+      if (isAnyArrayBuffer(result)) {
+        ArrayPrototypePush(target, [new Uint8Array(result)]);
+        return;
+      }
+      if (ArrayBufferIsView(result)) {
+        ArrayPrototypePush(target, [arrayBufferViewToUint8Array(result)]);
+        return;
+      }
+      for (const batch of processTransformResultSync(result)) {
+        ArrayPrototypePush(target, batch);
+      }
+    }
+
+    async function* processTransformResultAsync(result) {
+
+      if (isPromise(result)) {
+        const resolved = await result;
+        yield* processTransformResultAsync(resolved);
+        return;
+      }
+      if (result === null) {
+        return;
+      }
+
+      if (isUint8Array(result)) {
+        yield [result];
+        return;
+      }
+
+      if (typeof result === 'string') {
+        yield [toUint8Array(result)];
+        return;
+      }
+
+      if (isAnyArrayBuffer(result)) {
+        yield [new Uint8Array(result)];
+        return;
+      }
+      if (ArrayBufferIsView(result)) {
+        yield [arrayBufferViewToUint8Array(result)];
+        return;
+      }
+
+      if (isUint8ArrayBatch(result)) {
+        if (result.length > 0) {
+          yield result;
+        }
+        return;
+      }
+
+      if (isAsyncIterable(result)) {
+        const batch = [];
+        for await (const item of result) {
+          if (isUint8Array(item)) {
+            ArrayPrototypePush(batch, item);
+            continue;
+          }
+          for await (const chunk of flattenTransformYieldAsync(item)) {
+            ArrayPrototypePush(batch, chunk);
+          }
+        }
+        if (batch.length > 0) {
+          yield batch;
+        }
+        return;
+      }
+
+      if (isSyncIterable(result)) {
+        const batch = [];
+        for (const item of result) {
+          if (isUint8Array(item)) {
+            ArrayPrototypePush(batch, item);
+            continue;
+          }
+
+          for (const chunk of flattenTransformYieldSync(item)) {
+            ArrayPrototypePush(batch, chunk);
+          }
+        }
+        if (batch.length > 0) {
+          yield batch;
+        }
+        return;
+      }
+      throw new ERR_INVALID_ARG_TYPE(
+        'result',
+        ['null', 'Uint8Array', 'string', 'ArrayBuffer',
+         'ArrayBufferView', 'Array', 'Iterable', 'AsyncIterable', 'Promise'],
+        result);
+    }
+
+    function appendTransformResultAsync(target, result) {
+      if (result === null) {
+        return;
+      }
+      if (isUint8ArrayBatch(result)) {
+        if (result.length > 0) {
+          ArrayPrototypePush(target, result);
+        }
+        return;
+      }
+      if (isUint8Array(result)) {
+        ArrayPrototypePush(target, [result]);
+        return;
+      }
+      if (typeof result === 'string') {
+        ArrayPrototypePush(target, [toUint8Array(result)]);
+        return;
+      }
+      if (isAnyArrayBuffer(result)) {
+        ArrayPrototypePush(target, [new Uint8Array(result)]);
+        return;
+      }
+      if (ArrayBufferIsView(result)) {
+        ArrayPrototypePush(target, [arrayBufferViewToUint8Array(result)]);
+        return;
+      }
+      return appendTransformResultAsyncSlow(target, result);
+    }
+
+    async function appendTransformResultAsyncSlow(target, result) {
+      for await (const batch of processTransformResultAsync(result)) {
+        ArrayPrototypePush(target, batch);
+      }
+    }
+
+    function normalizeTransformResultFast(result) {
+      if (isUint8ArrayBatch(result)) {
+        return result.length === 0 ? null : result;
+      }
+      if (isUint8Array(result)) return [result];
+      if (typeof result === 'string') return [toUint8Array(result)];
+      if (isAnyArrayBuffer(result)) return [new Uint8Array(result)];
+      if (ArrayBufferIsView(result)) return [arrayBufferViewToUint8Array(result)];
+    }
+
+    function* applyFusedStatelessSyncTransforms(source, run) {
+      for (const chunks of source) {
+        let current = chunks;
+        for (let i = 0; i < run.length; i++) {
+          const result = run[i](current);
+          if (result === null) {
+            current = null;
+            break;
+          }
+          if (i === run.length - 1) {
+            current = result;
+            continue;
+          }
+          current = normalizeTransformResultFast(result);
+          if (current === undefined) {
+            const normalized = [];
+            appendTransformResultSync(normalized, result);
+            current = normalized.length === 0 ? null : normalized[0];
+          }
+          if (current === null) break;
+        }
+        if (current === null) continue;
+
+        if (isUint8ArrayBatch(current)) {
+          if (current.length > 0) yield current;
+        } else if (isUint8Array(current)) {
+          yield [current];
+        } else if (typeof current === 'string') {
+          yield [toUint8Array(current)];
+        } else if (isAnyArrayBuffer(current)) {
+          yield [new Uint8Array(current)];
+        } else if (ArrayBufferIsView(current)) {
+          yield [arrayBufferViewToUint8Array(current)];
+        } else {
+          yield* processTransformResultSync(current);
+        }
+      }
+
+      let pending = [];
+      for (let i = 0; i < run.length; i++) {
+        const next = [];
+        for (let j = 0; j < pending.length; j++) {
+          appendTransformResultSync(next, run[i](pending[j]));
+        }
+        appendTransformResultSync(next, run[i](null));
+        pending = next;
+      }
+      for (let i = 0; i < pending.length; i++) {
+        yield pending[i];
+      }
+    }
+
+    function* withFlushSync(source) {
+      yield* source;
+      yield null;
+    }
+
+    function* applyStatefulSyncTransform(source, transform, receiver) {
+      const output = FunctionPrototypeCall(
+        transform, receiver, withFlushSync(source));
+      for (const item of output) {
+        if (item === null) continue;
+        const batch = [];
+        for (const chunk of flattenTransformYieldSync(item)) {
+          ArrayPrototypePush(batch, chunk);
+        }
+        if (batch.length > 0) {
+          yield batch;
+        }
+      }
+    }
+
+    function* createSyncPipeline(source, transforms) {
+      let current = source;
+
+      let statelessRun = [];
+
+      for (let i = 0; i < transforms.length; i++) {
+        const transform = transforms[i];
+        if (isTransformObject(transform)) {
+          if (statelessRun.length > 0) {
+            current = applyFusedStatelessSyncTransforms(current, statelessRun);
+            statelessRun = [];
+          }
+          current = applyStatefulSyncTransform(
+            current, transform.transform, transform.receiver);
+        } else {
+          ArrayPrototypePush(statelessRun, transform);
+        }
+      }
+      if (statelessRun.length > 0) {
+        current = applyFusedStatelessSyncTransforms(current, statelessRun);
+      }
+
+      yield* current;
+    }
+
+    async function* applyFusedStatelessAsyncTransforms(source, run, signal) {
+      for await (const chunks of source) {
+        let current = chunks;
+        for (let i = 0; i < run.length; i++) {
+          let result = run[i](current, { __proto__: null, signal });
+          if (isPromise(result)) result = await result;
+          if (result === null) {
+            current = null;
+            break;
+          }
+          if (i === run.length - 1) {
+            current = result;
+            continue;
+          }
+          current = normalizeTransformResultFast(result);
+          if (current === undefined) {
+            const normalized = [];
+            const pendingResult = appendTransformResultAsync(normalized, result);
+            if (pendingResult !== undefined) await pendingResult;
+            current = normalized.length === 0 ? null : normalized[0];
+          }
+          if (current === null) break;
+        }
+        if (current === null) continue;
+
+        if (isUint8ArrayBatch(current)) {
+          if (current.length > 0) yield current;
+        } else if (isUint8Array(current)) {
+          yield [current];
+        } else if (typeof current === 'string') {
+          yield [toUint8Array(current)];
+        } else if (isAnyArrayBuffer(current)) {
+          yield [new Uint8Array(current)];
+        } else if (ArrayBufferIsView(current)) {
+          yield [arrayBufferViewToUint8Array(current)];
+        } else {
+          yield* processTransformResultAsync(current);
+        }
+      }
+
+      let pending = [];
+      for (let i = 0; i < run.length; i++) {
+        const next = [];
+        for (let j = 0; j < pending.length; j++) {
+          const pendingResult = appendTransformResultAsync(
+            next,
+            run[i](pending[j], { __proto__: null, signal }));
+          if (pendingResult !== undefined) {
+            await pendingResult;
+          }
+        }
+        const flushResult = appendTransformResultAsync(
+          next,
+          run[i](null, { __proto__: null, signal }));
+        if (flushResult !== undefined) {
+          await flushResult;
+        }
+        pending = next;
+      }
+      for (let i = 0; i < pending.length; i++) {
+        yield pending[i];
+      }
+    }
+
+    async function* withFlushAsync(source) {
+      yield* source;
+      yield null;
+    }
+
+    async function* applyStatefulAsyncTransform(
+      source, transform, receiver, options) {
+      const output = FunctionPrototypeCall(
+        transform, receiver, withFlushAsync(source), options);
+      for await (const item of output) {
+        if (item === null) continue;
+
+        if (isUint8ArrayBatch(item)) {
+          if (item.length > 0) {
+            yield item;
+          }
+          continue;
+        }
+
+        if (isUint8Array(item)) {
+          yield [item];
+          continue;
+        }
+
+        const batch = [];
+        for await (const chunk of flattenTransformYieldAsync(item)) {
+          ArrayPrototypePush(batch, chunk);
+        }
+        if (batch.length > 0) {
+          yield batch;
+        }
+      }
+    }
+
+    async function* applyValidatedStatefulAsyncTransform(
+      source, transform, receiver, options) {
+      const output = FunctionPrototypeCall(
+        transform, receiver, source, options);
+      for await (const batch of output) {
+        if (batch.length > 0) {
+          yield batch;
+        }
+      }
+
+      options.signal?.throwIfAborted();
+    }
+
+    async function* createAsyncPipeline(source, transforms, signal) {
+
+      signal?.throwIfAborted();
+
+      if (transforms.length === 0) {
+        yield* yieldAbortable(source, signal);
+        return;
+      }
+
+      const normalized = yieldAbortable(source, signal);
+
+      const controller = new AbortController();
+      let abortHandler;
+      if (signal) {
+        abortHandler = () => {
+          abortSignal(controller.signal, signal.reason);
+        };
+        signal.addEventListener('abort', abortHandler, { __proto__: null, once: true });
+      }
+
+      let completed = false;
+      try {
+
+        let current = normalized;
+        const transformSignal = controller.signal;
+        let statelessRun = [];
+
+        for (let i = 0; i < transforms.length; i++) {
+          const transform = transforms[i];
+          if (isTransformObject(transform)) {
+
+            if (statelessRun.length > 0) {
+              current = applyFusedStatelessAsyncTransforms(current, statelessRun,
+                                                           transformSignal);
+              statelessRun = [];
+            }
+            const opts = { __proto__: null, signal: transformSignal };
+            if (transform[kValidatedTransform]) {
+              current = applyValidatedStatefulAsyncTransform(
+                current, transform.transform, transform.receiver, opts);
+            } else {
+              current = applyStatefulAsyncTransform(
+                current, transform.transform, transform.receiver, opts);
+            }
+          } else {
+            ArrayPrototypePush(statelessRun, transform);
+          }
+        }
+
+        if (statelessRun.length > 0) {
+          current = applyFusedStatelessAsyncTransforms(current, statelessRun,
+                                                       transformSignal);
+        }
+
+        for await (const batch of current) {
+          controller.signal.throwIfAborted();
+          yield batch;
+        }
+
+        controller.signal.throwIfAborted();
+        completed = true;
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          abortSignal(controller.signal, error);
+        }
+        throw error;
+      } finally {
+        if (!completed && !controller.signal.aborted) {
+
+          controller.abort(lazyDOMException('Aborted', 'AbortError'));
+        }
+
+        if (signal && abortHandler) {
+          signal.removeEventListener('abort', abortHandler);
+        }
+      }
+    }
+
+    function pullSync(source, ...transforms) {
+      const normalized = fromSync(source);
+      for (let i = 0; i < transforms.length; i++) {
+        const transform = snapshotTransform(transforms[i]);
+        if (transform === undefined) {
+          throw new ERR_INVALID_ARG_TYPE(
+            `transforms[${i}]`, ['Function', 'Object with transform()'],
+            transforms[i]);
+        }
+        transforms[i] = transform;
+      }
+      return {
+        __proto__: null,
+        *[SymbolIterator]() {
+          yield* createSyncPipeline(normalized, transforms);
+        },
+      };
+    }
+
+    function pull(source, ...args) {
+      const parsed = parsePullArgs(args);
+      const { transforms } = parsed;
+      const options = converters.PullOptions(parsed.options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const { signal } = options;
+      const normalized = from(source);
+      signal?.throwIfAborted();
+
+      return {
+        __proto__: null,
+        [SymbolAsyncIterator]() {
+          const controller = new AbortController();
+          const iteratorSignal = signal === undefined ?
+            controller.signal : AbortSignal.any([signal, controller.signal]);
+
+          async function* pipeline() {
+            yield* createAsyncPipeline(normalized, transforms, iteratorSignal);
+          }
+          const iterator = pipeline();
+
+          return {
+            __proto__: null,
+            next(value) {
+              return iterator.next(value);
+            },
+            return(value) {
+              controller.abort(lazyDOMException('Aborted', 'AbortError'));
+              return iterator.return(value);
+            },
+            throw(error) {
+              abortSignal(controller.signal, error);
+              return iterator.throw(error);
+            },
+            [SymbolAsyncIterator]() {
+              return this;
+            },
+          };
+        },
+      };
+    }
+
+    function pullWithConsumerCleanup(source, transforms, signal) {
+      const sourceIterator = source[SymbolAsyncIterator]();
+      const pipelineSource = {
+        __proto__: null,
+        [SymbolAsyncIterator]() {
+          return sourceIterator;
+        },
+      };
+      let sourceClosed = false;
+      let abortHandler;
+
+      function closeSource(method, value) {
+        if (sourceClosed) return;
+        sourceClosed = true;
+        if (abortHandler !== undefined) {
+          signal.removeEventListener('abort', abortHandler);
+        }
+        const close = sourceIterator[method] ?? sourceIterator.return;
+        if (typeof close === 'function') {
+          const result = FunctionPrototypeCall(close, sourceIterator, value);
+          const cleanup = PromisePrototypeThen(
+            PromiseResolve(result), undefined, undefined);
+          markPromiseAsHandled(cleanup);
+        }
+      }
+
+      if (signal?.aborted) {
+        closeSource('throw', signal.reason);
+        return {
+          __proto__: null,
+
+          async *[SymbolAsyncIterator]() {
+            throw signal.reason;
+          },
+        };
+      }
+
+      const pipeline = signal === undefined ?
+        pull(pipelineSource, ...transforms) :
+        pull(pipelineSource, ...transforms, { __proto__: null, signal });
+
+      if (signal !== undefined) {
+        abortHandler = () => closeSource('throw', signal.reason);
+        signal.addEventListener('abort', abortHandler,
+                                { __proto__: null, once: true });
+        if (signal.aborted) abortHandler();
+      }
+
+      return {
+        __proto__: null,
+        [SymbolAsyncIterator]() {
+          const iterator = pipeline[SymbolAsyncIterator]();
+          return {
+            __proto__: null,
+            next(value) {
+              return PromisePrototypeThen(
+                iterator.next(value),
+                (result) => {
+                  if (result.done) closeSource('return');
+                  return result;
+                },
+                (error) => {
+                  closeSource('throw', error);
+                  throw error;
+                });
+            },
+            return(value) {
+              closeSource('return', value);
+              return iterator.return(value);
+            },
+            throw(error) {
+              closeSource('throw', error);
+              return iterator.throw(error);
+            },
+            [SymbolAsyncIterator]() {
+              return this;
+            },
+          };
+        },
+      };
+    }
+
+    function pipeToSync(source, ...args) {
+      const parsed = parsePipeToArgs(args, 'writeSync');
+      const { transforms, writer } = parsed;
+      const options = converters.PipeToSyncOptions(parsed.options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const hasWritevSync = typeof writer.writevSync === 'function';
+      const endSync = writer.endSync;
+
+      if (!options.preventClose && typeof endSync !== 'function') {
+        throw new ERR_INVALID_ARG_TYPE(
+          'writer.endSync', 'Function', endSync);
+      }
+
+      const normalized = fromSync(source);
+      const pipeline = transforms.length > 0 ?
+        createSyncPipeline(normalized, transforms) :
+        normalized;
+
+      let totalBytes = 0;
+
+      try {
+        for (const batch of pipeline) {
+          const entry = createBatchEntry(batch);
+          if (hasWritevSync && batch.length > 1) {
+            const accepted = writer.writevSync(validateBatchEntry(entry));
+            validateBatchEntry(entry);
+            if (accepted === false) {
+              throw new ERR_OUT_OF_RANGE(
+                'write', 'within byte budget', 'budget exhausted');
+            }
+            totalBytes += entry.byteLength;
+          } else {
+            for (let i = 0; i < entry.views.length; i++) {
+              const view = entry.views[i];
+              const chunk = validateByteView(view);
+              const accepted = writer.writeSync(chunk);
+              validateByteView(view);
+              if (accepted === false) {
+                throw new ERR_OUT_OF_RANGE(
+                  'write', 'within byte budget', 'budget exhausted');
+              }
+              totalBytes += view.byteLength;
+            }
+          }
+        }
+
+        if (!options.preventClose) {
+          if (FunctionPrototypeCall(endSync, writer) < 0) {
+            throw new ERR_INVALID_STATE(
+              'Writer could not be closed synchronously');
+          }
+        }
+      } catch (error) {
+        if (!options.preventFail) {
+          writer.fail?.(error);
+        }
+        throw error;
+      }
+
+      return totalBytes;
+    }
+
+    async function pipeTo(source, ...args) {
+      const parsed = parsePipeToArgs(args, 'write');
+      const { transforms, writer } = parsed;
+      const options = converters.PipeToOptions(parsed.options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const { signal } = options;
+
+      function failWriter(error) {
+        if (!options.preventFail) {
+          writer.fail?.(error);
+        }
+      }
+
+      try {
+        signal?.throwIfAborted();
+      } catch (error) {
+        failWriter(error);
+        throw error;
+      }
+
+      const hasWriteSync = typeof writer.writeSync === 'function';
+      const normalized = from(source);
+
+      let totalBytes = 0;
+      const hasWritev = typeof writer.writev === 'function';
+      const hasWritevSync = typeof writer.writevSync === 'function';
+      const hasEndSync = typeof writer.endSync === 'function';
+
+      async function writeBatchAsyncFallback(entry, startIndex) {
+        for (let i = startIndex; i < entry.views.length; i++) {
+          const view = entry.views[i];
+          if (hasWriteSync) {
+            const chunk = validateByteView(view);
+            if (writer.writeSync(chunk)) {
+              validateByteView(view);
+              totalBytes += view.byteLength;
+              continue;
+            }
+            validateByteView(view);
+          }
+          const result = writer.write(
+            validateByteView(view),
+            signal ? { __proto__: null, signal } : undefined);
+          if (result !== undefined) {
+            await result;
+          }
+          validateByteView(view);
+          totalBytes += view.byteLength;
+        }
+      }
+
+      function writeBatch(batch) {
+        const entry = createBatchEntry(batch);
+        if (hasWritev && batch.length > 1) {
+          if (!hasWritevSync ||
+              !writer.writevSync(validateBatchEntry(entry))) {
+            validateBatchEntry(entry);
+            const opts = signal ? { __proto__: null, signal } : undefined;
+            const writevResult = writer.writev(validateBatchEntry(entry), opts);
+            if (writevResult === undefined) {
+              validateBatchEntry(entry);
+              totalBytes += entry.byteLength;
+              return;
+            }
+            return PromisePrototypeThen(PromiseResolve(writevResult), () => {
+              validateBatchEntry(entry);
+              totalBytes += entry.byteLength;
+            });
+          }
+          validateBatchEntry(entry);
+          totalBytes += entry.byteLength;
+          return;
+        }
+        for (let i = 0; i < entry.views.length; i++) {
+          const view = entry.views[i];
+          const chunk = validateByteView(view);
+          if (!hasWriteSync || !writer.writeSync(chunk)) {
+            if (hasWriteSync) validateByteView(view);
+
+            return writeBatchAsyncFallback(entry, i);
+          }
+          validateByteView(view);
+          totalBytes += view.byteLength;
+        }
+      }
+
+      try {
+        if (transforms.length === 0) {
+
+          if (signal) {
+            for await (const batch of yieldAbortable(normalized, signal)) {
+              signal.throwIfAborted();
+              const p = writeBatch(batch);
+              if (p) await p;
+            }
+          } else {
+            for await (const batch of normalized) {
+              const p = writeBatch(batch);
+              if (p) await p;
+            }
+          }
+        } else {
+          const pipeline = createAsyncPipeline(normalized, transforms, signal);
+
+          if (signal) {
+            for await (const batch of pipeline) {
+              signal.throwIfAborted();
+              const p = writeBatch(batch);
+              if (p) await p;
+            }
+          } else {
+            for await (const batch of pipeline) {
+              const p = writeBatch(batch);
+              if (p) await p;
+            }
+          }
+        }
+
+        if (!options.preventClose) {
+          if (!hasEndSync || writer.endSync() < 0) {
+            await writer.end?.(signal ? { __proto__: null, signal } : undefined);
+          }
+        }
+      } catch (error) {
+        failWriter(error);
+        throw error;
+      }
+
+      return totalBytes;
+    }
+
+    module.exports = {
+      pipeTo,
+      pipeToSync,
+      pull,
+      pullSync,
+      pullWithConsumerCleanup,
+    };
+  },
+
+  \"internal/streams/iter/push\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypePush,
+      PromisePrototypeThen,
+      PromiseReject,
+      PromiseResolve,
+      PromiseWithResolvers,
+      SafeWeakSet,
+      SymbolAsyncDispose,
+      SymbolAsyncIterator,
+      SymbolDispose,
+    } = primordials;
+
+    const {
+      codes: {
+        ERR_INVALID_STATE,
+      },
+    } = require('internal/errors');
+    const {
+      validateInteger,
+    } = require('internal/validators');
+
+    const {
+      drainableProtocol,
+    } = require('internal/streams/iter/types');
+
+    const {
+      kPushDefaultBudget,
+      kResolvedPromise,
+      createBatchEntry,
+      onSignalAbort,
+      toWriterUint8Array,
+      convertChunks,
+      getWriterSignal,
+      parsePullArgs,
+      validateBatchEntry,
+    } = require('internal/streams/iter/utils');
+    const {
+      converters,
+    } = require('internal/streams/iter/webidl');
+
+    const {
+      pullWithConsumerCleanup,
+    } = require('internal/streams/iter/pull');
+
+    const {
+      RingBuffer,
+    } = require('internal/streams/iter/ringbuffer');
+
+    const consumerReturnErrors = new SafeWeakSet();
+
+    function isConsumerReturnError(error) {
+      return consumerReturnErrors.has(error);
+    }
+
+    function raceEndWithSignal(promise, signal) {
+      if (!signal) return promise;
+      if (signal.aborted) return PromiseReject(signal.reason);
+
+      const {
+        promise: signaledPromise,
+        resolve,
+        reject,
+      } = PromiseWithResolvers();
+      const onAbort = () => reject(signal.reason);
+
+      signal.addEventListener('abort', onAbort, {
+        __proto__: null,
+        once: true,
+      });
+      PromisePrototypeThen(
+        promise,
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (reason) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(reason);
+        },
+      );
+      return signaledPromise;
+    }
+
+    class PushQueue {
+
+      #slots = new RingBuffer();
+
+      #pendingWrites = new RingBuffer();
+
+      #pendingReads = new RingBuffer();
+
+      #pendingDrains = [];
+
+      #writerState = 'open';
+
+      #consumerState = 'active';
+
+      #writerError;
+
+      #consumerError;
+
+      #bytesWritten = 0;
+
+      #pendingEnd = null;
+
+      #budget;
+      #backpressure;
+      #signal;
+      #abortHandler;
+
+      #bufferedBytes = 0;
+
+      constructor(options = { __proto__: null }) {
+        options = converters.PushStreamOptions(options, {
+          __proto__: null,
+          context: 'options',
+        });
+        const {
+          budget = kPushDefaultBudget,
+          backpressure = 'strict',
+          signal,
+        } = options;
+        validateInteger(budget, 'options.budget', 16384);
+        this.#budget = budget;
+        this.#backpressure = backpressure;
+        this.#signal = signal;
+        this.#abortHandler = undefined;
+
+        if (this.#signal) {
+          this.#abortHandler = () => {
+            this.fail(this.#signal.reason);
+          };
+          onSignalAbort(this.#signal, this.#abortHandler);
+        }
+      }
+
+      get canWrite() {
+        if (this.#writerState !== 'open' || this.#consumerState !== 'active') {
+          return null;
+        }
+        if (this.#bufferedBytes >= this.#budget) {
+          return false;
+        }
+        return true;
+      }
+
+      get signal() {
+        return this.#signal;
+      }
+
+      canWriteSync() {
+        if (this.#writerState !== 'open') return false;
+        if (this.#consumerState !== 'active') return false;
+        if ((this.#backpressure === 'strict' ||
+              this.#backpressure === 'unbounded') &&
+            this.#bufferedBytes >= this.#budget) {
+          return false;
+        }
+        return true;
+      }
+
+      writeSync(chunks) {
+        if (this.#writerState !== 'open') return false;
+        if (this.#consumerState !== 'active') return false;
+
+        return this.#writeEntry(createBatchEntry(chunks));
+      }
+
+      #writeEntry(entry) {
+        const batchSize = entry.byteLength;
+
+        if (batchSize === 0) return true;
+
+        if (this.#bufferedBytes >= this.#budget) {
+          switch (this.#backpressure) {
+            case 'strict':
+              return false;
+            case 'unbounded':
+              return false;
+            case 'drop-oldest':
+              while (this.#bufferedBytes >= this.#budget &&
+                     this.#slots.length > 0) {
+                const evicted = this.#slots.shift();
+                this.#bufferedBytes -= evicted.byteLength;
+              }
+              break;
+            case 'drop-newest':
+
+              this.#bytesWritten += batchSize;
+              return true;
+          }
+        }
+
+        this.#slots.push(entry);
+        this.#bufferedBytes += batchSize;
+        this.#bytesWritten += batchSize;
+
+        this.#resolvePendingReads();
+
+        if (this.#bufferedBytes < this.#budget) {
+          this.#resolvePendingDrains(true);
+        }
+        return true;
+      }
+
+      async writeAsync(chunks, signal) {
+
+        if (this.#writerState === 'closed') {
+          throw new ERR_INVALID_STATE.TypeError('Writer is closed');
+        }
+        if (this.#writerState === 'closing') {
+          throw new ERR_INVALID_STATE.TypeError('Writer is closing');
+        }
+        if (this.#writerState === 'errored') {
+          throw this.#writerError;
+        }
+        if (this.#consumerState !== 'active') {
+          if (this.#consumerState === 'thrown') throw this.#consumerError;
+          throw new ERR_INVALID_STATE.TypeError('Stream closed by consumer');
+        }
+
+        signal?.throwIfAborted();
+
+        const entry = createBatchEntry(chunks);
+        if (this.#writeEntry(entry)) {
+          return;
+        }
+
+        switch (this.#backpressure) {
+          case 'strict':
+            if (this.#pendingWrites.length >= 1) {
+              throw new ERR_INVALID_STATE.RangeError(
+                'Backpressure violation: too many pending writes. ' +
+                'Await each write() call to respect backpressure.');
+            }
+            return this.#createPendingWrite(entry, signal);
+          case 'unbounded':
+            return this.#createPendingWrite(entry, signal);
+          default:
+            throw new ERR_INVALID_STATE(
+              'Unexpected: writeSync should have handled non-strict policy');
+        }
+      }
+
+      #createPendingWrite(batch, signal) {
+        const { promise, resolve, reject } = PromiseWithResolvers();
+        const entry = { __proto__: null, batch, resolve, reject };
+        this.#pendingWrites.push(entry);
+
+        if (signal) {
+          const onAbort = () => {
+
+            const idx = this.#pendingWrites.indexOf(entry);
+            if (idx !== -1) {
+              this.#pendingWrites.removeAt(idx);
+              this.#resolvePendingReads();
+            }
+            reject(signal.reason);
+          };
+
+          entry.resolve = function() {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          };
+          entry.reject = function(reason) {
+            signal.removeEventListener('abort', onAbort);
+            reject(reason);
+          };
+
+          signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
+        }
+
+        return promise;
+      }
+
+      end() {
+        if (this.#writerState === 'errored') {
+          return -2;
+        }
+        if (this.#writerState === 'closing') {
+          return -3;
+        }
+        if (this.#writerState === 'closed') {
+          return this.#bytesWritten;
+        }
+
+        this.#resolvePendingDrains(false);
+
+        if (this.#slots.length === 0 && this.#pendingWrites.length === 0) {
+          this.#writerState = 'closed';
+          this.#cleanup();
+          this.#resolvePendingReads();
+          return this.#bytesWritten;
+        }
+
+        this.#writerState = 'closing';
+        return -3;
+      }
+
+      endDrained() {
+        if (this.#writerState !== 'closing' ||
+            this.#slots.length > 0 ||
+            this.#pendingWrites.length > 0) {
+          return;
+        }
+        this.#writerState = 'closed';
+        this.#cleanup();
+        if (this.#pendingEnd) {
+          this.#pendingEnd.resolve(this.#bytesWritten);
+          this.#pendingEnd = null;
+        }
+      }
+
+      fail(reason) {
+        if (this.#writerState === 'errored' || this.#writerState === 'closed') {
+          return;
+        }
+
+        const wasClosing = this.#writerState === 'closing';
+        this.#writerState = 'errored';
+        this.#writerError = reason;
+        this.#cleanup();
+        this.#rejectPendingReads(this.#writerError);
+        this.#rejectPendingDrains(this.#writerError);
+        this.#rejectPendingWrites(this.#writerError);
+
+        if (wasClosing) {
+
+          if (this.#pendingEnd) {
+            this.#pendingEnd.reject(this.#writerError);
+            this.#pendingEnd = null;
+          }
+        }
+      }
+
+      get totalBytesWritten() {
+        return this.#bytesWritten;
+      }
+
+      get error() {
+        return this.#writerError;
+      }
+
+      get backpressurePolicy() {
+        return this.#backpressure;
+      }
+
+      get writerState() {
+        return this.#writerState;
+      }
+
+      getPendingEndPromise() {
+        if (this.#pendingEnd === null) {
+          const { promise, resolve, reject } = PromiseWithResolvers();
+          this.#pendingEnd = { __proto__: null, promise, resolve, reject };
+        }
+        return this.#pendingEnd.promise;
+      }
+
+      waitForDrain() {
+        const { promise, resolve, reject } = PromiseWithResolvers();
+        ArrayPrototypePush(this.#pendingDrains, { __proto__: null, resolve, reject });
+        return promise;
+      }
+
+      async read() {
+        if (this.#consumerState === 'returned') {
+          return { __proto__: null, done: true, value: undefined };
+        }
+        if (this.#consumerState === 'thrown') {
+          throw this.#consumerError;
+        }
+
+        if (this.#slots.length > 0) {
+          const result = this.#drain();
+          this.#resolvePendingWrites();
+          return { __proto__: null, done: false, value: result };
+        }
+
+        if (this.#writerState === 'closing') {
+          this.endDrained();
+          return { __proto__: null, done: true, value: undefined };
+        }
+
+        if (this.#writerState === 'closed') {
+          return { __proto__: null, done: true, value: undefined };
+        }
+
+        if (this.#writerState === 'errored') {
+          throw this.#writerError;
+        }
+
+        const { promise, resolve, reject } = PromiseWithResolvers();
+        this.#pendingReads.push({ __proto__: null, resolve, reject });
+        return promise;
+      }
+
+      consumerReturn() {
+        if (this.#consumerState !== 'active') return;
+        this.#consumerState = 'returned';
+        const error = new ERR_INVALID_STATE.TypeError('Stream closed by consumer');
+        consumerReturnErrors.add(error);
+        this.#terminateWriterFromConsumer(error);
+        this.#resolvePendingReads();
+
+        this.#resolvePendingDrains(false);
+      }
+
+      consumerThrow(error) {
+        if (this.#consumerState !== 'active') return;
+        this.#consumerState = 'thrown';
+        this.#consumerError = error;
+        this.#terminateWriterFromConsumer(error);
+        this.#rejectPendingReads(error);
+
+        this.#rejectPendingDrains(error);
+      }
+
+      #drain() {
+        try {
+          if (this.#slots.length === 1) {
+            const result = validateBatchEntry(this.#slots.shift());
+            this.#bufferedBytes = 0;
+            return result;
+          }
+
+          const result = [];
+          for (let i = 0; i < this.#slots.length; i++) {
+            const batch = validateBatchEntry(this.#slots.get(i));
+            for (let j = 0; j < batch.length; j++) {
+              ArrayPrototypePush(result, batch[j]);
+            }
+          }
+          this.#slots.clear();
+          this.#bufferedBytes = 0;
+          return result;
+        } catch (error) {
+          this.#slots.clear();
+          this.#bufferedBytes = 0;
+          this.fail(error);
+          throw error;
+        }
+      }
+
+      #terminateWriterFromConsumer(error) {
+        this.#slots.clear();
+        this.#bufferedBytes = 0;
+        if (this.#writerState === 'open' || this.#writerState === 'closing') {
+          this.#writerState = 'errored';
+          this.#writerError = error;
+        }
+        this.#cleanup();
+        this.#rejectPendingWrites(error);
+        if (this.#pendingEnd) {
+          this.#pendingEnd.reject(error);
+          this.#pendingEnd = null;
+        }
+      }
+
+      #resolvePendingReads() {
+        while (this.#pendingReads.length > 0) {
+          if (this.#consumerState === 'returned') {
+            const pending = this.#pendingReads.shift();
+            pending.resolve({ __proto__: null, done: true, value: undefined });
+          } else if (this.#consumerState === 'thrown') {
+            const pending = this.#pendingReads.shift();
+            pending.reject(this.#consumerError);
+          } else if (this.#slots.length > 0) {
+            const pending = this.#pendingReads.shift();
+            try {
+              const result = this.#drain();
+              this.#resolvePendingWrites();
+              pending.resolve({ __proto__: null, done: false, value: result });
+            } catch (error) {
+              pending.reject(error);
+            }
+          } else if (this.#writerState === 'closing' &&
+                     this.#slots.length === 0 &&
+                     this.#pendingWrites.length === 0) {
+            this.endDrained();
+            const pending = this.#pendingReads.shift();
+            pending.resolve({ __proto__: null, done: true, value: undefined });
+          } else if (this.#writerState === 'closed') {
+            const pending = this.#pendingReads.shift();
+            pending.resolve({ __proto__: null, done: true, value: undefined });
+          } else if (this.#writerState === 'errored') {
+            const pending = this.#pendingReads.shift();
+            pending.reject(this.#writerError);
+          } else {
+            break;
+          }
+        }
+      }
+
+      #resolvePendingWrites() {
+        while (this.#pendingWrites.length > 0 &&
+              this.#bufferedBytes < this.#budget) {
+          const pending = this.#pendingWrites.shift();
+          try {
+            validateBatchEntry(pending.batch);
+            this.#slots.push(pending.batch);
+            this.#bufferedBytes += pending.batch.byteLength;
+            this.#bytesWritten += pending.batch.byteLength;
+            pending.resolve();
+          } catch (error) {
+            pending.reject(error);
+          }
+        }
+
+        if (this.#bufferedBytes < this.#budget) {
+          this.#resolvePendingDrains(true);
+        }
+      }
+
+      #resolvePendingDrains(canWrite) {
+        const drains = this.#pendingDrains;
+        this.#pendingDrains = [];
+        for (let i = 0; i < drains.length; i++) {
+          drains[i].resolve(canWrite);
+        }
+      }
+
+      #rejectPendingDrains(error) {
+        const drains = this.#pendingDrains;
+        this.#pendingDrains = [];
+        for (let i = 0; i < drains.length; i++) {
+          drains[i].reject(error);
+        }
+      }
+
+      #rejectPendingReads(error) {
+        while (this.#pendingReads.length > 0) {
+          this.#pendingReads.shift().reject(error);
+        }
+      }
+
+      #rejectPendingWrites(error) {
+        while (this.#pendingWrites.length > 0) {
+          this.#pendingWrites.shift().reject(error);
+        }
+      }
+
+      #cleanup() {
+        if (this.#signal && this.#abortHandler) {
+          this.#signal.removeEventListener('abort', this.#abortHandler);
+          this.#abortHandler = undefined;
+        }
+      }
+    }
+
+    class PushWriter {
+      #queue;
+
+      constructor(queue) {
+        this.#queue = queue;
+      }
+
+      [drainableProtocol]() {
+        const canWrite = this.canWrite;
+        if (canWrite === null) return null;
+        if (canWrite) return PromiseResolve(true);
+        return this.#queue.waitForDrain();
+      }
+
+      get canWrite() {
+        return this.#queue.canWrite;
+      }
+
+      write(chunk, options) {
+        const bytes = toWriterUint8Array(chunk);
+        const signal = getWriterSignal(options);
+        if (!signal && this.#queue.canWriteSync()) {
+          this.#queue.writeSync([bytes]);
+          return kResolvedPromise;
+        }
+        return this.#queue.writeAsync([bytes], signal);
+      }
+
+      writev(chunks, options) {
+        const bytes = convertChunks(chunks);
+        const signal = getWriterSignal(options);
+        if (!signal && this.#queue.writeSync(bytes)) {
+          return kResolvedPromise;
+        }
+        return this.#queue.writeAsync(bytes, signal);
+      }
+
+      writeSync(chunk) {
+        const bytes = toWriterUint8Array(chunk);
+        return this.#queue.writeSync([bytes]);
+      }
+
+      writevSync(chunks) {
+        const bytes = convertChunks(chunks);
+        return this.#queue.writeSync(bytes);
+      }
+
+      end(options) {
+        const signal = getWriterSignal(options);
+        const state = this.#queue.writerState;
+        if (state === 'errored') return PromiseReject(this.#queue.error);
+        if (state === 'closed') {
+          return PromiseResolve(this.#queue.totalBytesWritten);
+        }
+        if (signal?.aborted) return PromiseReject(signal.reason);
+
+        const result = this.#queue.end();
+        if (result === -2) {
+
+          return PromiseReject(this.#queue.error);
+        }
+        if (result === -3) {
+          return raceEndWithSignal(this.#queue.getPendingEndPromise(), signal);
+        }
+
+        return PromiseResolve(result);
+      }
+
+      endSync() {
+        const result = this.#queue.end();
+        if (result === -2) return -1;
+        if (result === -3) return -1;
+        return result;
+      }
+
+      fail(reason) {
+        this.#queue.fail(reason);
+      }
+
+      [SymbolAsyncDispose]() {
+        const state = this.#queue.writerState;
+        if (state === 'closing') {
+          return this.#queue.getPendingEndPromise();
+        }
+        if (state === 'open') {
+          this.fail();
+        }
+        return PromiseResolve();
+      }
+
+      [SymbolDispose]() {
+        this.fail();
+      }
+    }
+
+    function createReadable(queue) {
+      return {
+        __proto__: null,
+        [SymbolAsyncIterator]() {
+          return {
+            __proto__: null,
+            async next() {
+              return queue.read();
+            },
+            async return() {
+              queue.consumerReturn();
+              return { __proto__: null, done: true, value: undefined };
+            },
+            async throw(error) {
+              queue.consumerThrow(error);
+              throw error;
+            },
+          };
+        },
+      };
+    }
+
+    function parseArgs(args) {
+      const result = parsePullArgs(args);
+
+      if (result.options === undefined) {
+        result.options = { __proto__: null };
+      }
+      return result;
+    }
+
+    function push(...args) {
+      const { transforms, options } = parseArgs(args);
+
+      const queue = new PushQueue(options);
+      const writer = new PushWriter(queue);
+      const rawReadable = createReadable(queue);
+
+      let readable;
+      if (transforms.length > 0) {
+        readable = pullWithConsumerCleanup(
+          rawReadable, transforms, queue.signal);
+      } else {
+        readable = rawReadable;
+      }
+
+      return { __proto__: null, writer, readable };
+    }
+
+    module.exports = {
+      isConsumerReturnError,
+      push,
+    };
+  },
+
+  \"internal/streams/iter/ringbuffer\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      Array,
+    } = primordials;
+
+    class RingBuffer {
+      #backing;
+      #head = 0;
+      #size = 0;
+      #mask;
+
+      constructor(initialCapacity = 16) {
+        this.#mask = initialCapacity - 1;
+        this.#backing = new Array(initialCapacity);
+      }
+
+      get length() {
+        return this.#size;
+      }
+
+      push(item) {
+        if (this.#size > this.#mask) {
+          this.#grow();
+        }
+        this.#backing[(this.#head + this.#size) & this.#mask] = item;
+        this.#size++;
+      }
+
+      unshift(item) {
+        if (this.#size > this.#mask) {
+          this.#grow();
+        }
+        this.#head = (this.#head - 1 + this.#mask + 1) & this.#mask;
+        this.#backing[this.#head] = item;
+        this.#size++;
+      }
+
+      shift() {
+        if (this.#size === 0) return undefined;
+        const item = this.#backing[this.#head];
+        this.#backing[this.#head] = undefined;
+        this.#head = (this.#head + 1) & this.#mask;
+        this.#size--;
+        return item;
+      }
+
+      get(index) {
+        if (index < 0 || index >= this.#size) return undefined;
+        return this.#backing[(this.#head + index) & this.#mask];
+      }
+
+      trimFront(count) {
+        if (count <= 0) return;
+        if (count >= this.#size) {
+          this.clear();
+          return;
+        }
+        for (let i = 0; i < count; i++) {
+          this.#backing[(this.#head + i) & this.#mask] = undefined;
+        }
+        this.#head = (this.#head + count) & this.#mask;
+        this.#size -= count;
+      }
+
+      indexOf(item) {
+        for (let i = 0; i < this.#size; i++) {
+          if (this.#backing[(this.#head + i) & this.#mask] === item) {
+            return i;
+          }
+        }
+        return -1;
+      }
+
+      removeAt(index) {
+        if (index < 0 || index >= this.#size) return;
+        for (let i = index; i < this.#size - 1; i++) {
+          const from = (this.#head + i + 1) & this.#mask;
+          const to = (this.#head + i) & this.#mask;
+          this.#backing[to] = this.#backing[from];
+        }
+        const last = (this.#head + this.#size - 1) & this.#mask;
+        this.#backing[last] = undefined;
+        this.#size--;
+      }
+
+      clear() {
+        for (let i = 0; i < this.#size; i++) {
+          this.#backing[(this.#head + i) & this.#mask] = undefined;
+        }
+        this.#head = 0;
+        this.#size = 0;
+      }
+
+      #grow() {
+        const newCapacity = (this.#mask + 1) * 2;
+        const newBacking = new Array(newCapacity);
+        for (let i = 0; i < this.#size; i++) {
+          newBacking[i] = this.#backing[(this.#head + i) & this.#mask];
+        }
+        this.#backing = newBacking;
+        this.#head = 0;
+        this.#mask = newCapacity - 1;
+      }
+    }
+
+    module.exports = { RingBuffer };
+  },
+
+  \"internal/streams/iter/share\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypePush,
+      FunctionPrototypeCall,
+      ObjectSetPrototypeOf,
+      PromisePrototypeThen,
+      PromiseResolve,
+      PromiseWithResolvers,
+      SafePromiseRace,
+      SafeSet,
+      Symbol,
+      SymbolAsyncIterator,
+      SymbolDispose,
+      SymbolIterator,
+    } = primordials;
+
+    const {
+      shareProtocol,
+      shareSyncProtocol,
+    } = require('internal/streams/iter/types');
+
+    const {
+      from,
+      fromSync,
+      isAsyncIterable,
+      isSyncIterable,
+    } = require('internal/streams/iter/from');
+
+    const {
+      pullSync: pullSyncWithTransforms,
+      pullWithConsumerCleanup,
+    } = require('internal/streams/iter/pull');
+
+    const {
+      kMultiConsumerDefaultBudget,
+      createBatchEntry,
+      getProtocolMethod,
+      getMinCursor,
+      onSignalAbort,
+      parsePullArgs,
+      validateBatchEntry,
+    } = require('internal/streams/iter/utils');
+    const {
+      converters,
+    } = require('internal/streams/iter/webidl');
+
+    const {
+      RingBuffer,
+    } = require('internal/streams/iter/ringbuffer');
+
+    const {
+      codes: {
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_ARG_VALUE,
+        ERR_INVALID_RETURN_VALUE,
+        ERR_OUT_OF_RANGE,
+      },
+    } = require('internal/errors');
+    const {
+      validateInteger,
+    } = require('internal/validators');
+
+    const { markPromiseAsHandled } = internalBinding('util');
+
+    const kNoShareError = Symbol('kNoShareError');
+    const kShareCancelled = Symbol('kShareCancelled');
+    const kSetFactorySignal = Symbol('kSetFactorySignal');
+
+    class ShareImpl {
+      #source;
+      #options;
+      #buffer = new RingBuffer();
+      #bufferStart = 0;
+      #consumers = new SafeSet();
+      #sourceIterator = null;
+      #sourceExhausted = false;
+      #sourceError = kNoShareError;
+      #cancelled = false;
+      #pulling = false;
+      #pullWaiters = [];
+      #cancelPromise;
+      #resolveCancel;
+      #cancelError = kNoShareError;
+      #cachedMinCursor = 0;
+      #cachedMinCursorConsumers = 0;
+      #abortHandler;
+
+      #bufferedBytes = 0;
+
+      constructor(source, options) {
+        this.#source = source;
+        this.#options = options;
+        const { promise, resolve } = PromiseWithResolvers();
+        this.#cancelPromise = promise;
+        this.#resolveCancel = resolve;
+      }
+
+      get consumerCount() {
+        return this.#consumers.size;
+      }
+
+      [kSetFactorySignal](signal) {
+        this.#abortHandler = () => this.cancel(signal.reason);
+        onSignalAbort(signal, this.#abortHandler);
+      }
+
+      pull(...args) {
+        const parsed = parsePullArgs(args);
+        const { transforms } = parsed;
+        const options = converters.PullOptions(parsed.options, {
+          __proto__: null,
+          context: 'options',
+        });
+        const { signal } = options;
+
+        if (signal?.aborted) {
+          return {
+            __proto__: null,
+
+            async *[SymbolAsyncIterator]() {
+              throw signal.reason;
+            },
+          };
+        }
+
+        const rawConsumer = this.#createRawConsumer();
+
+        if (transforms.length > 0 || signal) {
+          return pullWithConsumerCleanup(rawConsumer, transforms, signal);
+        }
+        return rawConsumer;
+      }
+
+      #createRawConsumer() {
+        const state = ObjectSetPrototypeOf({
+          cursor: this.#bufferStart,
+          resolve: null,
+          reject: null,
+          detached: false,
+          error: kNoShareError,
+          pendingNext: PromiseResolve(),
+        }, null);
+
+        this.#consumers.add(state);
+        if (this.#consumers.size === 1) {
+          this.#cachedMinCursor = state.cursor;
+          this.#cachedMinCursorConsumers = 1;
+        } else if (state.cursor === this.#cachedMinCursor) {
+          this.#cachedMinCursorConsumers++;
+        } else {
+          this.#recomputeMinCursor();
+        }
+        const self = this;
+
+        return {
+          __proto__: null,
+          [SymbolAsyncIterator]() {
+            const getNext = async () => {
+
+              for (;;) {
+                if (state.detached) {
+                  if (state.error !== kNoShareError) throw state.error;
+                  return { __proto__: null, done: true, value: undefined };
+                }
+
+                if (self.#cancelled) {
+                  state.detached = true;
+                  state.error = self.#cancelError;
+                  self.#deleteConsumer(state);
+                  if (state.error !== kNoShareError) throw state.error;
+                  return { __proto__: null, done: true, value: undefined };
+                }
+
+                const bufferIndex = state.cursor - self.#bufferStart;
+                if (bufferIndex < self.#buffer.length) {
+                  const chunk = self.#readEntry(self.#buffer.get(bufferIndex));
+                  const cursor = state.cursor;
+                  state.cursor++;
+                  if (cursor === self.#cachedMinCursor &&
+                      --self.#cachedMinCursorConsumers === 0) {
+                    self.#tryTrimBuffer();
+                  }
+                  return { __proto__: null, done: false, value: chunk };
+                }
+
+                if (self.#sourceExhausted) {
+                  state.detached = true;
+                  self.#deleteConsumer(state);
+                  if (self.#sourceError !== kNoShareError) {
+                    state.error = self.#sourceError;
+                    throw state.error;
+                  }
+                  return { __proto__: null, done: true, value: undefined };
+                }
+
+                let shouldBuffer;
+                try {
+                  shouldBuffer = await self.#waitForBufferSpace();
+                } catch (error) {
+                  state.detached = true;
+                  if (self.#deleteConsumer(state)) {
+                    self.#tryTrimBuffer();
+                  }
+                  throw error;
+                }
+                if (shouldBuffer === null) {
+                  state.detached = true;
+                  state.error = self.#cancelError;
+                  self.#deleteConsumer(state);
+                  if (state.error !== kNoShareError) throw state.error;
+                  return { __proto__: null, done: true, value: undefined };
+                }
+
+                await self.#pullFromSource(!shouldBuffer);
+                if (!shouldBuffer) {
+                  await self.#waitForBufferSpaceAfterDrop();
+                }
+              }
+            };
+
+            return {
+              __proto__: null,
+              next() {
+                const next = PromisePrototypeThen(
+                  state.pendingNext,
+                  getNext,
+                  getNext);
+                state.pendingNext = next;
+                markPromiseAsHandled(state.pendingNext);
+                return next;
+              },
+
+              async return() {
+                state.detached = true;
+                state.resolve = null;
+                state.reject = null;
+                if (self.#deleteConsumer(state)) {
+                  self.#tryTrimBuffer();
+                }
+                return { __proto__: null, done: true, value: undefined };
+              },
+
+              async throw() {
+                state.detached = true;
+                state.resolve = null;
+                state.reject = null;
+                if (self.#deleteConsumer(state)) {
+                  self.#tryTrimBuffer();
+                }
+                return { __proto__: null, done: true, value: undefined };
+              },
+            };
+          },
+        };
+      }
+
+      cancel(reason) {
+        if (this.#cancelled) return;
+        const hasReason = arguments.length > 0;
+        this.#cancelled = true;
+
+        if (hasReason) {
+          this.#cancelError = reason;
+        }
+
+        this.#resolveCancel(kShareCancelled);
+        this.#resolveCancel = null;
+
+        try {
+          const returnMethod = this.#sourceIterator?.return;
+          if (typeof returnMethod === 'function') {
+            const cleanup = PromisePrototypeThen(
+              PromiseResolve(FunctionPrototypeCall(
+                returnMethod, this.#sourceIterator)),
+              undefined,
+              undefined);
+            markPromiseAsHandled(cleanup);
+          }
+        } catch {
+
+        }
+
+        for (const consumer of this.#consumers) {
+          consumer.error = this.#cancelError;
+          if (consumer.resolve) {
+            if (hasReason) {
+              consumer.reject?.(reason);
+            } else {
+              consumer.resolve({ __proto__: null, done: true, value: undefined });
+            }
+            consumer.resolve = null;
+            consumer.reject = null;
+          }
+          consumer.detached = true;
+        }
+        this.#consumers.clear();
+        this.#buffer.clear();
+        this.#bufferedBytes = 0;
+        this.#cleanupFactorySignal();
+
+        for (let i = 0; i < this.#pullWaiters.length; i++) {
+          this.#pullWaiters[i]();
+        }
+        this.#pullWaiters = [];
+      }
+
+      [SymbolDispose]() {
+        this.cancel();
+      }
+
+      async #waitForBufferSpace() {
+        while (this.#bufferedBytes >= this.#options.budget) {
+          if (this.#cancelled ||
+              this.#sourceError !== kNoShareError ||
+              this.#sourceExhausted) {
+            return this.#cancelled ? null : true;
+          }
+
+          switch (this.#options.backpressure) {
+            case 'strict':
+              throw new ERR_OUT_OF_RANGE(
+                'buffered bytes', `< ${this.#options.budget}`,
+                this.#bufferedBytes);
+            case 'unbounded': {
+              const { promise, resolve } = PromiseWithResolvers();
+              ArrayPrototypePush(this.#pullWaiters, resolve);
+              await promise;
+              break;
+            }
+            case 'drop-oldest':
+              while (this.#bufferedBytes >= this.#options.budget &&
+                     this.#buffer.length > 0) {
+                const evicted = this.#buffer.shift();
+                this.#bufferedBytes -= evicted.byteLength;
+                this.#bufferStart++;
+              }
+              for (const consumer of this.#consumers) {
+                if (consumer.cursor < this.#bufferStart) {
+                  this.#deleteConsumerFromMin(consumer);
+                  consumer.cursor = this.#bufferStart;
+                }
+              }
+              this.#recomputeMinCursor();
+              return true;
+            case 'drop-newest':
+              return false;
+          }
+        }
+        return true;
+      }
+
+      async #waitForBufferSpaceAfterDrop() {
+        while (this.#bufferedBytes >= this.#options.budget &&
+               !this.#cancelled &&
+               this.#sourceError === kNoShareError &&
+               !this.#sourceExhausted) {
+          const { promise, resolve } = PromiseWithResolvers();
+          ArrayPrototypePush(this.#pullWaiters, resolve);
+          await promise;
+        }
+      }
+
+      #pullFromSource(discard = false) {
+        if (this.#sourceExhausted || this.#cancelled) {
+          return PromiseResolve();
+        }
+
+        if (this.#pulling) {
+          const { promise, resolve } = PromiseWithResolvers();
+          ArrayPrototypePush(this.#pullWaiters, resolve);
+          return promise;
+        }
+
+        this.#pulling = true;
+
+        return (async () => {
+          try {
+            if (!this.#sourceIterator) {
+              if (isAsyncIterable(this.#source)) {
+                this.#sourceIterator =
+                  this.#source[SymbolAsyncIterator]();
+              } else if (isSyncIterable(this.#source)) {
+                const syncIterator =
+                  this.#source[SymbolIterator]();
+                this.#sourceIterator = {
+                  __proto__: null,
+                  async next() {
+                    return syncIterator.next();
+                  },
+                  async return() {
+                    return syncIterator.return?.() ??
+                           { __proto__: null, done: true, value: undefined };
+                  },
+                };
+              } else {
+                throw new ERR_INVALID_ARG_TYPE(
+                  'source', ['AsyncIterable', 'Iterable'], this.#source);
+              }
+            }
+
+            const result = await SafePromiseRace([
+              this.#sourceIterator.next(),
+              this.#cancelPromise,
+            ]);
+
+            if (this.#cancelled || result === kShareCancelled) return;
+
+            if (result.done) {
+              this.#sourceExhausted = true;
+            } else if (!discard) {
+              const entry = createBatchEntry(result.value);
+              this.#buffer.push(entry);
+              this.#bufferedBytes += entry.byteLength;
+            }
+          } catch (error) {
+            this.#sourceError = error;
+            this.#sourceExhausted = true;
+          } finally {
+            if (this.#sourceExhausted && this.#consumers.size === 0) {
+              this.#cleanupFactorySignal();
+            }
+            this.#pulling = false;
+            for (let i = 0; i < this.#pullWaiters.length; i++) {
+              this.#pullWaiters[i]();
+            }
+            this.#pullWaiters = [];
+          }
+        })();
+      }
+
+      #tryTrimBuffer() {
+        if (this.#cachedMinCursorConsumers === 0) {
+          this.#recomputeMinCursor();
+        }
+        const trimCount = this.#cachedMinCursor - this.#bufferStart;
+        if (trimCount > 0) {
+          for (let i = 0; i < trimCount; i++) {
+            const evicted = this.#buffer.get(i);
+            this.#bufferedBytes -= evicted.byteLength;
+          }
+          this.#buffer.trimFront(trimCount);
+          this.#bufferStart = this.#cachedMinCursor;
+          for (let i = 0; i < this.#pullWaiters.length; i++) {
+            this.#pullWaiters[i]();
+          }
+          this.#pullWaiters = [];
+        }
+      }
+
+      #readEntry(entry) {
+        try {
+          return validateBatchEntry(entry);
+        } catch (error) {
+          this.cancel(error);
+          this.#buffer.clear();
+          this.#bufferedBytes = 0;
+          throw error;
+        }
+      }
+
+      #recomputeMinCursor() {
+        const { minCursor, minCursorConsumers } = getMinCursor(
+          this.#consumers, this.#bufferStart + this.#buffer.length);
+        this.#cachedMinCursor = minCursor;
+        this.#cachedMinCursorConsumers = minCursorConsumers;
+      }
+
+      #cleanupFactorySignal() {
+        if (this.#abortHandler !== undefined) {
+          this.#options.signal.removeEventListener('abort', this.#abortHandler);
+          this.#abortHandler = undefined;
+        }
+      }
+
+      #deleteConsumerFromMin(consumer) {
+        if (consumer.cursor === this.#cachedMinCursor) {
+          this.#cachedMinCursorConsumers--;
+          return this.#cachedMinCursorConsumers === 0;
+        }
+        return false;
+      }
+
+      #deleteConsumer(consumer) {
+        if (this.#consumers.delete(consumer)) {
+          const shouldTrimBuffer = this.#deleteConsumerFromMin(consumer);
+          if (this.#sourceExhausted && this.#consumers.size === 0) {
+            this.#cleanupFactorySignal();
+          }
+          return shouldTrimBuffer;
+        }
+        return false;
+      }
+    }
+
+    class SyncShareImpl {
+      #source;
+      #options;
+      #buffer = new RingBuffer();
+      #bufferStart = 0;
+      #consumers = new SafeSet();
+      #sourceIterator = null;
+      #sourceExhausted = false;
+      #sourceError = kNoShareError;
+      #cancelled = false;
+      #cachedMinCursor = 0;
+      #cachedMinCursorConsumers = 0;
+
+      #bufferedBytes = 0;
+
+      constructor(source, options) {
+        this.#source = source;
+        this.#options = options;
+      }
+
+      get consumerCount() {
+        return this.#consumers.size;
+      }
+
+      pull(...transforms) {
+        const rawConsumer = this.#createRawConsumer();
+
+        if (transforms.length > 0) {
+          return pullSyncWithTransforms(rawConsumer, ...transforms);
+        }
+        return rawConsumer;
+      }
+
+      #createRawConsumer() {
+        const state = ObjectSetPrototypeOf({
+          cursor: this.#bufferStart,
+          detached: false,
+          error: kNoShareError,
+        }, null);
+
+        this.#consumers.add(state);
+        if (this.#consumers.size === 1) {
+          this.#cachedMinCursor = state.cursor;
+          this.#cachedMinCursorConsumers = 1;
+        } else if (state.cursor === this.#cachedMinCursor) {
+          this.#cachedMinCursorConsumers++;
+        } else {
+          this.#recomputeMinCursor();
+        }
+        const self = this;
+
+        return {
+          __proto__: null,
+          [SymbolIterator]() {
+            return {
+              __proto__: null,
+              next() {
+                if (state.detached) {
+                  if (state.error !== kNoShareError) throw state.error;
+                  return { __proto__: null, done: true, value: undefined };
+                }
+                if (self.#sourceError !== kNoShareError) {
+                  state.detached = true;
+                  state.error = self.#sourceError;
+                  self.#deleteConsumer(state);
+                  throw state.error;
+                }
+                if (self.#cancelled) {
+                  state.detached = true;
+                  self.#deleteConsumer(state);
+                  return { __proto__: null, done: true, value: undefined };
+                }
+
+                const bufferIndex = state.cursor - self.#bufferStart;
+                if (bufferIndex < self.#buffer.length) {
+                  const chunk = self.#readEntry(self.#buffer.get(bufferIndex));
+                  const cursor = state.cursor;
+                  state.cursor++;
+                  if (cursor === self.#cachedMinCursor &&
+                      --self.#cachedMinCursorConsumers === 0) {
+                    self.#tryTrimBuffer();
+                  }
+                  return { __proto__: null, done: false, value: chunk };
+                }
+
+                if (self.#sourceExhausted) {
+                  state.detached = true;
+                  self.#deleteConsumer(state);
+                  return { __proto__: null, done: true, value: undefined };
+                }
+
+                let dropped = false;
+                if (self.#bufferedBytes >= self.#options.budget) {
+                  switch (self.#options.backpressure) {
+                    case 'strict':
+                      throw new ERR_OUT_OF_RANGE(
+                        'buffered bytes', `< ${self.#options.budget}`,
+                        self.#bufferedBytes);
+                    case 'drop-oldest':
+                      while (self.#bufferedBytes >= self.#options.budget &&
+                             self.#buffer.length > 0) {
+                        const evicted = self.#buffer.shift();
+                        self.#bufferedBytes -= evicted.byteLength;
+                        self.#bufferStart++;
+                      }
+                      for (const consumer of self.#consumers) {
+                        if (consumer.cursor < self.#bufferStart) {
+                          self.#deleteConsumerFromMin(consumer);
+                          consumer.cursor = self.#bufferStart;
+                        }
+                      }
+                      self.#recomputeMinCursor();
+                      break;
+                    case 'drop-newest':
+
+                      self.#pullFromSource(true);
+                      dropped = true;
+                      break;
+                  }
+                }
+
+                if (!dropped) {
+                  self.#pullFromSource();
+                }
+
+                if (self.#sourceError !== kNoShareError) {
+                  state.detached = true;
+                  state.error = self.#sourceError;
+                  self.#deleteConsumer(state);
+                  throw state.error;
+                }
+
+                const newBufferIndex = state.cursor - self.#bufferStart;
+                if (newBufferIndex < self.#buffer.length) {
+                  const chunk = self.#readEntry(self.#buffer.get(newBufferIndex));
+                  const cursor = state.cursor;
+                  state.cursor++;
+                  if (cursor === self.#cachedMinCursor &&
+                      --self.#cachedMinCursorConsumers === 0) {
+                    self.#tryTrimBuffer();
+                  }
+                  return { __proto__: null, done: false, value: chunk };
+                }
+
+                if (self.#sourceExhausted) {
+                  state.detached = true;
+                  self.#deleteConsumer(state);
+                  return { __proto__: null, done: true, value: undefined };
+                }
+
+                return { __proto__: null, done: true, value: undefined };
+              },
+
+              return() {
+                state.detached = true;
+                if (self.#deleteConsumer(state)) {
+                  self.#tryTrimBuffer();
+                }
+                return { __proto__: null, done: true, value: undefined };
+              },
+
+              throw() {
+                state.detached = true;
+                if (self.#deleteConsumer(state)) {
+                  self.#tryTrimBuffer();
+                }
+                return { __proto__: null, done: true, value: undefined };
+              },
+            };
+          },
+        };
+      }
+
+      cancel(reason) {
+        if (this.#cancelled) return;
+        const hasReason = arguments.length > 0;
+        this.#cancelled = true;
+
+        if (hasReason) {
+          this.#sourceError = reason;
+        }
+
+        try {
+          const returnMethod = this.#sourceIterator?.return;
+          if (typeof returnMethod === 'function') {
+            FunctionPrototypeCall(returnMethod, this.#sourceIterator);
+          }
+        } catch {
+
+        }
+
+        for (const consumer of this.#consumers) {
+          if (hasReason) consumer.error = reason;
+          consumer.detached = true;
+        }
+        this.#consumers.clear();
+      }
+
+      [SymbolDispose]() {
+        this.cancel();
+      }
+
+      #pullFromSource(discard = false) {
+        if (this.#sourceExhausted || this.#cancelled) return;
+
+        try {
+          this.#sourceIterator ||= this.#source[SymbolIterator]();
+
+          const result = this.#sourceIterator.next();
+
+          if (result.done) {
+            this.#sourceExhausted = true;
+          } else if (!discard) {
+            const entry = createBatchEntry(result.value);
+            this.#buffer.push(entry);
+            this.#bufferedBytes += entry.byteLength;
+          }
+        } catch (error) {
+          this.#sourceError = error;
+          this.#sourceExhausted = true;
+        }
+      }
+
+      #tryTrimBuffer() {
+        if (this.#cachedMinCursorConsumers === 0) {
+          this.#recomputeMinCursor();
+        }
+        const trimCount = this.#cachedMinCursor - this.#bufferStart;
+        if (trimCount > 0) {
+          for (let i = 0; i < trimCount; i++) {
+            const evicted = this.#buffer.get(i);
+            this.#bufferedBytes -= evicted.byteLength;
+          }
+          this.#buffer.trimFront(trimCount);
+          this.#bufferStart = this.#cachedMinCursor;
+        }
+      }
+
+      #readEntry(entry) {
+        try {
+          return validateBatchEntry(entry);
+        } catch (error) {
+          this.cancel(error);
+          this.#buffer.clear();
+          this.#bufferedBytes = 0;
+          throw error;
+        }
+      }
+
+      #recomputeMinCursor() {
+        const { minCursor, minCursorConsumers } = getMinCursor(
+          this.#consumers, this.#bufferStart + this.#buffer.length);
+        this.#cachedMinCursor = minCursor;
+        this.#cachedMinCursorConsumers = minCursorConsumers;
+      }
+
+      #deleteConsumerFromMin(consumer) {
+        if (consumer.cursor === this.#cachedMinCursor) {
+          this.#cachedMinCursorConsumers--;
+          return this.#cachedMinCursorConsumers === 0;
+        }
+        return false;
+      }
+
+      #deleteConsumer(consumer) {
+        if (this.#consumers.delete(consumer)) {
+          return this.#deleteConsumerFromMin(consumer);
+        }
+        return false;
+      }
+    }
+
+    function share(source, options = { __proto__: null }) {
+
+      const normalized = from(source);
+      options = converters.ShareOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const {
+        budget = kMultiConsumerDefaultBudget,
+        backpressure = 'strict',
+        signal,
+      } = options;
+      validateInteger(budget, 'options.budget', 16384);
+
+      const opts = {
+        __proto__: null,
+        budget,
+        backpressure,
+        signal,
+      };
+
+      const shareImpl = new ShareImpl(normalized, opts);
+
+      if (signal) {
+        shareImpl[kSetFactorySignal](signal);
+      }
+
+      return shareImpl;
+    }
+
+    function shareSync(source, options = { __proto__: null }) {
+
+      const normalized = fromSync(source);
+      options = converters.ShareSyncOptions(options, {
+        __proto__: null,
+        context: 'options',
+      });
+      const {
+        budget = kMultiConsumerDefaultBudget,
+        backpressure = 'strict',
+      } = options;
+      validateInteger(budget, 'options.budget', 16384);
+      if (backpressure === 'unbounded') {
+        throw new ERR_INVALID_ARG_VALUE(
+          'options.backpressure', backpressure,
+          'unbounded is not supported by shareSync()');
+      }
+
+      const opts = {
+        __proto__: null,
+        budget,
+        backpressure,
+      };
+
+      return new SyncShareImpl(normalized, opts);
+    }
+
+    const Share = {
+      __proto__: null,
+      from(input, options) {
+        const protocol = getProtocolMethod(input, shareProtocol);
+        if (protocol !== undefined) {
+          const result = FunctionPrototypeCall(protocol, input, options);
+          if (result === null || typeof result !== 'object') {
+            throw new ERR_INVALID_RETURN_VALUE(
+              'an object', '[Symbol.for(\\'Stream.shareProtocol\\')]', result);
+          }
+          return result;
+        }
+        if (isAsyncIterable(input) || isSyncIterable(input)) {
+          return share(input, options);
+        }
+        throw new ERR_INVALID_ARG_TYPE(
+          'input', ['Shareable', 'AsyncIterable', 'Iterable'], input);
+      },
+    };
+
+    const SyncShare = {
+      __proto__: null,
+      fromSync(input, options) {
+        const protocol = getProtocolMethod(input, shareSyncProtocol);
+        if (protocol !== undefined) {
+          const result = FunctionPrototypeCall(protocol, input, options);
+          if (result === null || typeof result !== 'object') {
+            throw new ERR_INVALID_RETURN_VALUE(
+              'an object', '[Symbol.for(\\'Stream.shareSyncProtocol\\')]', result);
+          }
+          return result;
+        }
+        if (isSyncIterable(input)) {
+          return shareSync(input, options);
+        }
+        throw new ERR_INVALID_ARG_TYPE(
+          'input', ['SyncShareable', 'Iterable'], input);
+      },
+    };
+
+    module.exports = {
+      Share,
+      SyncShare,
+      share,
+      shareSync,
+    };
+  },
+
+  \"internal/streams/iter/types\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      Symbol,
+      SymbolFor,
+    } = primordials;
+
+    const toStreamable = SymbolFor('Stream.toStreamable');
+
+    const toAsyncStreamable = SymbolFor('Stream.toAsyncStreamable');
+
+    const broadcastProtocol = SymbolFor('Stream.broadcastProtocol');
+
+    const shareProtocol = SymbolFor('Stream.shareProtocol');
+
+    const shareSyncProtocol = SymbolFor('Stream.shareSyncProtocol');
+
+    const drainableProtocol = SymbolFor('Stream.drainableProtocol');
+
+    const kValidatedTransform = Symbol('kValidatedTransform');
+
+    const kValidatedSource = Symbol('kValidatedSource');
+
+    module.exports = {
+      broadcastProtocol,
+      drainableProtocol,
+      kValidatedSource,
+      kValidatedTransform,
+      shareProtocol,
+      shareSyncProtocol,
+      toAsyncStreamable,
+      toStreamable,
+    };
+  },
+
+  \"internal/streams/iter/utils\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      Array,
+      ArrayBufferPrototypeGetByteLength,
+      ArrayBufferPrototypeGetDetached,
+      ArrayPrototypeSlice,
+      PromiseResolve,
+      PromiseWithResolvers,
+      SafePromisePrototypeFinally,
+      SafePromiseRace,
+      SafeWeakSet,
+      SymbolAsyncIterator,
+      TypedArrayPrototypeGetBuffer,
+      TypedArrayPrototypeGetByteLength,
+      TypedArrayPrototypeGetByteOffset,
+      TypedArrayPrototypeSet,
+      Uint8Array,
+    } = primordials;
+
+    const {
+      markPromiseAsHandled,
+    } = internalBinding('util');
+
+    const { TextEncoder } = require('internal/encoding');
+    const {
+      codes: {
+        ERR_INVALID_ARG_TYPE,
+        ERR_INVALID_STATE,
+      },
+    } = require('internal/errors');
+
+    const { isSharedArrayBuffer, isUint8Array } = require('internal/util/types');
+
+    const {
+      validateOneOf,
+    } = require('internal/validators');
+    const {
+      converters,
+    } = require('internal/streams/iter/webidl');
+    const {
+      kValidatedTransform,
+    } = require('internal/streams/iter/types');
+
+    const kResolvedPromise = PromiseResolve();
+
+    const encoder = new TextEncoder();
+
+    const kPushDefaultBudget = 16384;
+
+    const kMultiConsumerDefaultBudget = 65536;
+
+    function onSignalAbort(signal, handler) {
+      if (signal.aborted) {
+        handler();
+      } else {
+        signal.addEventListener('abort', handler, { __proto__: null, once: true });
+      }
+    }
+
+    function getOnAbort(reject, signal) {
+      return () => reject(signal.reason);
+    }
+
+    function abortableNext(iterator, signal) {
+      if (signal === undefined) {
+        return iterator.next();
+      }
+
+      signal.throwIfAborted();
+
+      const next = iterator.next();
+      const { promise, reject } = PromiseWithResolvers();
+      const onAbort = getOnAbort(reject, signal);
+      signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
+      if (signal.aborted) {
+        onAbort();
+      }
+
+      return SafePromisePrototypeFinally(SafePromiseRace([next, promise]), () => {
+        signal.removeEventListener('abort', onAbort);
+      });
+    }
+
+    function yieldAbortable(source, signal) {
+      if (signal === undefined) {
+        return source;
+      }
+
+      return {
+        __proto__: null,
+        async *[SymbolAsyncIterator]() {
+          const iterator = source[SymbolAsyncIterator]();
+          let completed = false;
+          let aborted = false;
+
+          try {
+            while (true) {
+              const { done, value } = await abortableNext(iterator, signal);
+              if (done) {
+                completed = true;
+                return;
+              }
+              signal.throwIfAborted();
+              yield value;
+            }
+          } catch (error) {
+            aborted = signal.aborted;
+            throw error;
+          } finally {
+            if (!completed && typeof iterator.return === 'function') {
+              const result = iterator.return();
+              if (aborted) {
+
+                markPromiseAsHandled(PromiseResolve(result));
+              } else {
+                await result;
+              }
+            }
+          }
+        },
+      };
+    }
+
+    function getMinCursor(consumers, fallback) {
+      let minCursor = fallback;
+      let minCursorConsumers = 0;
+      for (const consumer of consumers) {
+        if (consumer.cursor < minCursor) {
+          minCursor = consumer.cursor;
+          minCursorConsumers = 1;
+        } else if (consumer.cursor === minCursor) {
+          minCursorConsumers++;
+        }
+      }
+      return { __proto__: null, minCursor, minCursorConsumers };
+    }
+
+    function toUint8Array(chunk) {
+      if (typeof chunk === 'string') {
+        return encoder.encode(chunk);
+      }
+      if (!isUint8Array(chunk)) {
+        throw new ERR_INVALID_ARG_TYPE('chunk', ['string', 'Uint8Array'], chunk);
+      }
+      return chunk;
+    }
+
+    function snapshotByteView(value) {
+      const buffer = TypedArrayPrototypeGetBuffer(value);
+      const sharedBufferView = isSharedArrayBuffer(buffer) ?
+        new Uint8Array(buffer) : undefined;
+      return {
+        __proto__: null,
+        value,
+        buffer,
+        bufferByteLength: sharedBufferView === undefined ?
+          ArrayBufferPrototypeGetByteLength(buffer) :
+          TypedArrayPrototypeGetByteLength(sharedBufferView),
+        byteLength: TypedArrayPrototypeGetByteLength(value),
+        byteOffset: TypedArrayPrototypeGetByteOffset(value),
+        detached: sharedBufferView === undefined &&
+          ArrayBufferPrototypeGetDetached(buffer),
+        sharedBufferView,
+      };
+    }
+
+    function validateByteView(snapshot) {
+      const {
+        value,
+        buffer,
+        bufferByteLength,
+        byteLength,
+        byteOffset,
+        detached,
+        sharedBufferView,
+      } = snapshot;
+      const currentBufferByteLength = sharedBufferView === undefined ?
+        ArrayBufferPrototypeGetByteLength(buffer) :
+        TypedArrayPrototypeGetByteLength(sharedBufferView);
+      const currentDetached = sharedBufferView === undefined &&
+        ArrayBufferPrototypeGetDetached(buffer);
+
+      if (TypedArrayPrototypeGetBuffer(value) !== buffer ||
+          currentBufferByteLength !== bufferByteLength ||
+          TypedArrayPrototypeGetByteLength(value) !== byteLength ||
+          TypedArrayPrototypeGetByteOffset(value) !== byteOffset ||
+          currentDetached !== detached) {
+        throw new ERR_INVALID_STATE.TypeError(
+          'Byte view was resized or detached after being accepted');
+      }
+      return value;
+    }
+
+    function createBatchEntry(chunks) {
+      const views = new Array(chunks.length);
+      let byteLength = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        const view = snapshotByteView(chunks[i]);
+        views[i] = view;
+        byteLength += view.byteLength;
+      }
+      return { __proto__: null, views, byteLength };
+    }
+
+    function validateBatchEntry(entry) {
+      const chunks = new Array(entry.views.length);
+      for (let i = 0; i < entry.views.length; i++) {
+        chunks[i] = validateByteView(entry.views[i]);
+      }
+      return chunks;
+    }
+
+    function copyBytes(chunk) {
+      const copy = new Uint8Array(TypedArrayPrototypeGetByteLength(chunk));
+      TypedArrayPrototypeSet(copy, chunk);
+      return copy;
+    }
+
+    function concatBytes(chunks) {
+
+      if (chunks.length === 0) {
+        return new Uint8Array(0);
+      }
+
+      if (chunks.length === 1) {
+        const chunk = chunks[0];
+
+        if (TypedArrayPrototypeGetByteOffset(chunk) === 0) {
+          const buf = TypedArrayPrototypeGetBuffer(chunk);
+          if (
+            !isSharedArrayBuffer(buf) &&
+            TypedArrayPrototypeGetByteLength(chunk) ===
+              ArrayBufferPrototypeGetByteLength(buf)
+          ) {
+            return chunk;
+          }
+        }
+        return copyBytes(chunk);
+      }
+
+      let totalByteLength = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        totalByteLength += TypedArrayPrototypeGetByteLength(chunks[i]);
+      }
+      const concatenated = new Uint8Array(totalByteLength);
+      let offset = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        TypedArrayPrototypeSet(concatenated, chunks[i], offset);
+        offset += TypedArrayPrototypeGetByteLength(chunks[i]);
+      }
+      return concatenated;
+    }
+
+    function convertChunks(chunks) {
+      chunks = converters.WriterChunkSequence(chunks, {
+        __proto__: null,
+        context: 'chunks',
+      });
+      const len = chunks.length;
+      const result = new Array(len);
+      for (let i = 0; i < len; i++) {
+        result[i] = toUint8Array(chunks[i]);
+      }
+      return result;
+    }
+
+    function getWriterSignal(options) {
+      return converters.WriteOptions(options, {
+        __proto__: null,
+        context: 'options',
+      }).signal;
+    }
+
+    function toWriterUint8Array(chunk) {
+      return toUint8Array(converters.WriterChunk(chunk, {
+        __proto__: null,
+        context: 'chunk',
+      }));
+    }
+
+    function getProtocolMethod(value, symbol) {
+      if (value === null || typeof value !== 'object' || !(symbol in value)) {
+        return undefined;
+      }
+      const method = value[symbol];
+      return typeof method === 'function' ? method : undefined;
+    }
+
+    function hasProtocol(value, symbol) {
+      return getProtocolMethod(value, symbol) !== undefined;
+    }
+
+    const transformRecords = new SafeWeakSet();
+
+    function snapshotTransform(value) {
+      if (typeof value === 'function') return value;
+      if (transformRecords.has(value)) return value;
+
+      const transform = value?.transform;
+      if (typeof transform !== 'function') return undefined;
+
+      const record = {
+        __proto__: null,
+        transform,
+        receiver: value,
+        [kValidatedTransform]: value[kValidatedTransform],
+      };
+      transformRecords.add(record);
+      return record;
+    }
+
+    function isTransformObject(value) {
+      return transformRecords.has(value) || typeof value?.transform === 'function';
+    }
+
+    function isTransform(value) {
+      return typeof value === 'function' || isTransformObject(value);
+    }
+
+    function parsePullArgs(args) {
+      if (args.length === 0) {
+        return { __proto__: null, transforms: [], options: undefined };
+      }
+
+      let transforms;
+      let options;
+      const last = args[args.length - 1];
+      const lastTransform = snapshotTransform(last);
+      if (lastTransform === undefined) {
+        transforms = ArrayPrototypeSlice(args, 0, -1);
+        options = last;
+      } else {
+        transforms = ArrayPrototypeSlice(args);
+        transforms[transforms.length - 1] = lastTransform;
+        options = undefined;
+      }
+
+      for (let i = 0; i < transforms.length; i++) {
+        const transform = snapshotTransform(transforms[i]);
+        if (transform === undefined) {
+          throw new ERR_INVALID_ARG_TYPE(
+            `transforms[${i}]`, ['Function', 'Object with transform()'],
+            transforms[i]);
+        }
+        transforms[i] = transform;
+      }
+
+      return { __proto__: null, transforms, options };
+    }
+
+    function validateBackpressure(value) {
+      validateOneOf(value, 'options.backpressure', [
+        'strict',
+        'unbounded',
+        'drop-oldest',
+        'drop-newest',
+      ]);
+    }
+
+    module.exports = {
+      kMultiConsumerDefaultBudget,
+      kPushDefaultBudget,
+      kResolvedPromise,
+      concatBytes,
+      convertChunks,
+      createBatchEntry,
+      getProtocolMethod,
+      getWriterSignal,
+      getMinCursor,
+      hasProtocol,
+      isTransform,
+      isTransformObject,
+      onSignalAbort,
+      parsePullArgs,
+      snapshotTransform,
+      toUint8Array,
+      toWriterUint8Array,
+      validateBackpressure,
+      validateBatchEntry,
+      validateByteView,
+      yieldAbortable,
+    };
+  },
+
+  \"internal/streams/iter/webidl\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      converters: baseConverters,
+      convertToInt,
+      createDictionaryConverter,
+      createEnumConverter,
+      createSequenceConverter,
+    } = require('internal/webidl');
+
+    require('internal/abort_controller');
+    const { isUint8Array } = require('internal/util/types');
+
+    const converters = { __proto__: null };
+
+    function unsignedLongLong(value, options) {
+      return convertToInt(value, 64, 'unsigned', options);
+    }
+
+    function enforceRangeUnsignedLongLong(value, options = { __proto__: null }) {
+      return convertToInt(value, 64, 'unsigned', {
+        __proto__: null,
+        prefix: options.prefix,
+        context: options.context,
+        code: options.code,
+        enforceRange: true,
+      });
+    }
+
+    function allowStreamBufferOptions(options) {
+      return {
+        __proto__: null,
+        prefix: options.prefix,
+        context: options.context,
+        code: options.code,
+        allowShared: true,
+        allowResizable: true,
+      };
+    }
+
+    converters.AbortSignal = baseConverters.AbortSignal;
+    converters.BackpressurePolicy = createEnumConverter('BackpressurePolicy', [
+      'strict',
+      'unbounded',
+      'drop-oldest',
+      'drop-newest',
+    ]);
+    converters.unsignedLongLong = unsignedLongLong;
+    converters.enforceRangeUnsignedLongLong = enforceRangeUnsignedLongLong;
+    converters.WriterChunk = (value, options = { __proto__: null }) => {
+      if (isUint8Array(value)) {
+        return baseConverters.Uint8Array(
+          value, allowStreamBufferOptions(options));
+      }
+      return baseConverters.USVString(value, options);
+    };
+    converters.WriterChunkSequence = createSequenceConverter(
+      converters.WriterChunk);
+
+    const signalMember = {
+      __proto__: null,
+      key: 'signal',
+      converter: converters.AbortSignal,
+    };
+    const budgetMember = {
+      __proto__: null,
+      key: 'budget',
+      converter: converters.unsignedLongLong,
+    };
+    const backpressureMember = {
+      __proto__: null,
+      key: 'backpressure',
+      converter: converters.BackpressurePolicy,
+      defaultValue: () => 'strict',
+    };
+    const limitMember = {
+      __proto__: null,
+      key: 'limit',
+      converter: converters.enforceRangeUnsignedLongLong,
+    };
+
+    converters.WriteOptions = createDictionaryConverter('WriteOptions', [
+      signalMember,
+    ]);
+    converters.PushStreamOptions = createDictionaryConverter(
+      'PushStreamOptions', [budgetMember, backpressureMember, signalMember]);
+    converters.PullOptions = createDictionaryConverter('PullOptions', [
+      signalMember,
+    ]);
+    converters.PipeToOptions = createDictionaryConverter('PipeToOptions', [
+      {
+        __proto__: null,
+        key: 'preventClose',
+        converter: baseConverters.boolean,
+        defaultValue: () => false,
+      },
+      {
+        __proto__: null,
+        key: 'preventFail',
+        converter: baseConverters.boolean,
+        defaultValue: () => false,
+      },
+      signalMember,
+    ]);
+    converters.PipeToSyncOptions = createDictionaryConverter(
+      'PipeToSyncOptions', [
+        {
+          __proto__: null,
+          key: 'preventClose',
+          converter: baseConverters.boolean,
+          defaultValue: () => false,
+        },
+        {
+          __proto__: null,
+          key: 'preventFail',
+          converter: baseConverters.boolean,
+          defaultValue: () => false,
+        },
+      ]);
+    converters.ConsumeOptions = createDictionaryConverter('ConsumeOptions', [
+      limitMember,
+      signalMember,
+    ]);
+    converters.ConsumeSyncOptions = createDictionaryConverter(
+      'ConsumeSyncOptions', [limitMember]);
+    const encodingMember = {
+      __proto__: null,
+      key: 'encoding',
+      converter: baseConverters.DOMString,
+      defaultValue: () => 'utf-8',
+    };
+    converters.TextConsumeOptions = createDictionaryConverter(
+      'TextConsumeOptions', [
+        [limitMember, signalMember],
+        [encodingMember],
+      ]);
+    converters.TextConsumeSyncOptions = createDictionaryConverter(
+      'TextConsumeSyncOptions', [
+        [limitMember],
+        [encodingMember],
+      ]);
+    converters.MergeOptions = createDictionaryConverter('MergeOptions', [
+      signalMember,
+    ]);
+    converters.BroadcastOptions = createDictionaryConverter(
+      'BroadcastOptions', [budgetMember, backpressureMember, signalMember]);
+    converters.ShareOptions = createDictionaryConverter(
+      'ShareOptions', [budgetMember, backpressureMember, signalMember]);
+    converters.ShareSyncOptions = createDictionaryConverter(
+      'ShareSyncOptions', [budgetMember, backpressureMember]);
+    converters.DuplexDirectionOptions = createDictionaryConverter(
+      'DuplexDirectionOptions', [
+        budgetMember,
+        {
+          __proto__: null,
+          key: 'backpressure',
+          converter: converters.BackpressurePolicy,
+        },
+      ]);
+    converters.DuplexOptions = createDictionaryConverter('DuplexOptions', [
+      {
+        __proto__: null,
+        key: 'a',
+        converter: converters.DuplexDirectionOptions,
+      },
+      {
+        __proto__: null,
+        key: 'b',
+        converter: converters.DuplexDirectionOptions,
+      },
+      budgetMember,
+      backpressureMember,
+      signalMember,
+    ]);
+
+    module.exports = { converters };
+  },
+
+  \"stream/iter\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ObjectFreeze,
+    } = primordials;
+
+    const { emitExperimentalWarning } = require('internal/util');
+    emitExperimentalWarning('stream/iter');
+
+    const {
+      toStreamable,
+      toAsyncStreamable,
+      broadcastProtocol,
+      shareProtocol,
+      shareSyncProtocol,
+      drainableProtocol,
+    } = require('internal/streams/iter/types');
+
+    const { push } = require('internal/streams/iter/push');
+    const { duplex } = require('internal/streams/iter/duplex');
+    const { from, fromSync } = require('internal/streams/iter/from');
+
+    const {
+      pull,
+      pullSync,
+      pipeTo,
+      pipeToSync,
+    } = require('internal/streams/iter/pull');
+
+    const {
+      bytes,
+      bytesSync,
+      text,
+      textSync,
+      arrayBuffer,
+      arrayBufferSync,
+      array,
+      arraySync,
+      tap,
+      tapSync,
+      merge,
+      ondrain,
+    } = require('internal/streams/iter/consumers');
+
+    const {
+      fromReadable,
+      fromWritable,
+      toReadable,
+      toReadableSync,
+      toWritable,
+    } = require('internal/streams/iter/classic');
+
+    const { broadcast, Broadcast } = require('internal/streams/iter/broadcast');
+    const {
+      share,
+      shareSync,
+      Share,
+      SyncShare,
+    } = require('internal/streams/iter/share');
+
+    const Stream = ObjectFreeze({
+
+      push,
+      duplex,
+      from,
+      fromSync,
+
+      pull,
+      pullSync,
+
+      pipeTo,
+      pipeToSync,
+
+      bytes,
+      text,
+      arrayBuffer,
+      array,
+
+      bytesSync,
+      textSync,
+      arrayBufferSync,
+      arraySync,
+
+      merge,
+
+      broadcast,
+
+      share,
+      shareSync,
+
+      tap,
+      tapSync,
+
+      ondrain,
+
+      toStreamable,
+      toAsyncStreamable,
+      broadcastProtocol,
+      shareProtocol,
+      shareSyncProtocol,
+      drainableProtocol,
+    });
+
+    module.exports = {
+
+      Stream,
+
+      toStreamable,
+      toAsyncStreamable,
+      broadcastProtocol,
+      shareProtocol,
+      shareSyncProtocol,
+      drainableProtocol,
+
+      push,
+      duplex,
+      from,
+      fromSync,
+
+      pull,
+      pullSync,
+      pipeTo,
+      pipeToSync,
+
+      bytes,
+      text,
+      arrayBuffer,
+      array,
+
+      bytesSync,
+      textSync,
+      arrayBufferSync,
+      arraySync,
+
+      merge,
+
+      broadcast,
+      Broadcast,
+      share,
+      shareSync,
+      Share,
+      SyncShare,
+
+      tap,
+      tapSync,
+      ondrain,
+
+      fromReadable,
+      fromWritable,
+      toReadable,
+      toReadableSync,
+      toWritable,
+    };
+  },
+});
+
+module.exports = load(\"stream/iter\");
+"
+}
+
+pub fn zlib_iter() -> String {
+  "\"use strict\";
+
+// node's node:zlib/iter, which is only there with --experimental-stream-iter
+
+const internal = require(\"spark:internal\");
+// it drives the same handles
+require(\"node:zlib\");
+
+const load = internal.port(require, {
+  \"internal/streams/iter/transform\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayPrototypeMap,
+      ArrayPrototypePush,
+      ArrayPrototypeShift,
+      FunctionPrototypeCall,
+      MathMax,
+      NumberIsNaN,
+      ObjectEntries,
+      ObjectKeys,
+      PromisePrototypeThen,
+      PromiseResolve,
+      PromiseWithResolvers,
+      StringPrototypeStartsWith,
+      SymbolAsyncIterator,
+      TypedArrayPrototypeFill,
+      TypedArrayPrototypeGetByteLength,
+      TypedArrayPrototypeSlice,
+      Uint32Array,
+    } = primordials;
+
+    const { Buffer } = require('buffer');
+    const {
+      codes: {
+        ERR_BROTLI_INVALID_PARAM,
+        ERR_INVALID_ARG_TYPE,
+        ERR_OUT_OF_RANGE,
+        ERR_ZSTD_INVALID_PARAM,
+      },
+      genericNodeError,
+    } = require('internal/errors');
+    const { isArrayBufferView, isAnyArrayBuffer } = require('internal/util/types');
+    const { kValidatedTransform } = require('internal/streams/iter/types');
+    const {
+      checkRangesOrGetDefault,
+      kValidateObjectAllowArray,
+      validateFiniteNumber,
+      validateObject,
+    } = require('internal/validators');
+    const binding = internalBinding('zlib');
+    const { markPromiseAsHandled } = internalBinding('util');
+    const constants = internalBinding('constants').zlib;
+
+    const {
+
+      DEFLATE, INFLATE, GZIP, GUNZIP,
+      BROTLI_ENCODE, BROTLI_DECODE,
+      ZSTD_COMPRESS, ZSTD_DECOMPRESS,
+
+      Z_NO_FLUSH, Z_FINISH,
+
+      Z_DEFAULT_WINDOWBITS,
+      Z_DEFAULT_STRATEGY,
+
+      BROTLI_OPERATION_PROCESS, BROTLI_OPERATION_FINISH,
+
+      Z_MIN_CHUNK, Z_MIN_WINDOWBITS, Z_MAX_WINDOWBITS,
+      Z_MIN_LEVEL, Z_MAX_LEVEL,
+      Z_MIN_MEMLEVEL, Z_MAX_MEMLEVEL,
+      Z_FIXED,
+
+      ZSTD_e_continue, ZSTD_e_end,
+    } = constants;
+
+    const DEFAULT_OUTPUT_SIZE = 64 * 1024;
+
+    const BATCH_HWM = DEFAULT_OUTPUT_SIZE;
+
+    const kEmpty = Buffer.alloc(0);
+
+    function validateChunkSize(options) {
+      let chunkSize = options.chunkSize;
+      if (!validateFiniteNumber(chunkSize, 'options.chunkSize')) {
+        chunkSize = DEFAULT_OUTPUT_SIZE;
+      } else if (chunkSize < Z_MIN_CHUNK) {
+        throw new ERR_OUT_OF_RANGE('options.chunkSize',
+                                   `>= ${Z_MIN_CHUNK}`, chunkSize);
+      }
+      return chunkSize;
+    }
+
+    function validateDictionary(dictionary) {
+      if (dictionary === undefined) return undefined;
+      if (isArrayBufferView(dictionary)) return dictionary;
+      if (isAnyArrayBuffer(dictionary)) return Buffer.from(dictionary);
+      throw new ERR_INVALID_ARG_TYPE(
+        'options.dictionary',
+        ['Buffer', 'TypedArray', 'DataView', 'ArrayBuffer'],
+        dictionary);
+    }
+
+    function validateParams(params, maxParam, errClass) {
+      if (params === undefined) return;
+      validateObject(params, 'options.params', kValidateObjectAllowArray);
+      const keys = ObjectKeys(params);
+      for (let i = 0; i < keys.length; i++) {
+        const origKey = keys[i];
+        const key = +origKey;
+        if (NumberIsNaN(key) || key < 0 || key > maxParam) {
+          throw new errClass(origKey);
+        }
+        const value = params[origKey];
+        if (typeof value !== 'number' && typeof value !== 'boolean') {
+          throw new ERR_INVALID_ARG_TYPE('options.params[key]', 'number', value);
+        }
+      }
+    }
+
+    const kMaxBrotliParam = MathMax(
+      ...ArrayPrototypeMap(
+        ObjectEntries(constants),
+        ({ 0: key, 1: value }) =>
+          (StringPrototypeStartsWith(key, 'BROTLI_PARAM_') ? value : 0),
+      ),
+    );
+    const brotliInitParamsArray = new Uint32Array(kMaxBrotliParam + 1);
+
+    const kMaxZstdCParam = MathMax(
+      ...ArrayPrototypeMap(
+        ObjectKeys(constants),
+        (key) => (StringPrototypeStartsWith(key, 'ZSTD_c_') ? constants[key] : 0),
+      ),
+    );
+    const zstdInitCParamsArray = new Uint32Array(kMaxZstdCParam + 1);
+
+    const kMaxZstdDParam = MathMax(
+      ...ArrayPrototypeMap(
+        ObjectKeys(constants),
+        (key) => (StringPrototypeStartsWith(key, 'ZSTD_d_') ? constants[key] : 0),
+      ),
+    );
+    const zstdInitDParamsArray = new Uint32Array(kMaxZstdDParam + 1);
+
+    function createZlibHandle(mode, options, processCallback, onError) {
+
+      const chunkSize = validateChunkSize(options);
+      const windowBits = checkRangesOrGetDefault(
+        options.windowBits, 'options.windowBits',
+        Z_MIN_WINDOWBITS, Z_MAX_WINDOWBITS, Z_DEFAULT_WINDOWBITS);
+
+      const level = checkRangesOrGetDefault(
+        options.level, 'options.level',
+        Z_MIN_LEVEL, Z_MAX_LEVEL, 4);
+
+      const memLevel = checkRangesOrGetDefault(
+        options.memLevel, 'options.memLevel',
+        Z_MIN_MEMLEVEL, Z_MAX_MEMLEVEL, 9);
+      const strategy = checkRangesOrGetDefault(
+        options.strategy, 'options.strategy',
+        Z_DEFAULT_STRATEGY, Z_FIXED, Z_DEFAULT_STRATEGY);
+      const dictionary = validateDictionary(options.dictionary);
+
+      const handle = new binding.Zlib(mode);
+      const writeState = new Uint32Array(2);
+
+      handle.onerror = onError;
+      handle.init(
+        windowBits, level, memLevel, strategy,
+        writeState, processCallback, dictionary,
+      );
+
+      return { __proto__: null, handle, writeState, chunkSize };
+    }
+
+    function createBrotliHandle(mode, options, processCallback, onError) {
+
+      const chunkSize = validateChunkSize(options);
+      const dictionary = validateDictionary(options.dictionary);
+      validateParams(options.params, kMaxBrotliParam, ERR_BROTLI_INVALID_PARAM);
+
+      const handle = mode === BROTLI_ENCODE ?
+        new binding.BrotliEncoder(mode) : new binding.BrotliDecoder(mode);
+      const writeState = new Uint32Array(2);
+
+      TypedArrayPrototypeFill(brotliInitParamsArray, -1);
+
+      if (mode === BROTLI_ENCODE) {
+        brotliInitParamsArray[constants.BROTLI_PARAM_QUALITY] = 6;
+        brotliInitParamsArray[constants.BROTLI_PARAM_LGWIN] = 20;
+      }
+      if (options.params) {
+
+        const params = options.params;
+        const keys = ObjectKeys(params);
+        for (let i = 0; i < keys.length; i++) {
+          const key = +keys[i];
+          brotliInitParamsArray[key] = params[keys[i]];
+        }
+      }
+
+      handle.onerror = onError;
+      handle.init(
+        brotliInitParamsArray,
+        writeState,
+        processCallback,
+        dictionary,
+      );
+
+      return { __proto__: null, handle, writeState, chunkSize };
+    }
+
+    function createZstdHandle(mode, options, processCallback, onError) {
+      const isCompress = mode === ZSTD_COMPRESS;
+
+      const chunkSize = validateChunkSize(options);
+      const dictionary = validateDictionary(options.dictionary);
+      const maxParam = isCompress ? kMaxZstdCParam : kMaxZstdDParam;
+      validateParams(options.params, maxParam, ERR_ZSTD_INVALID_PARAM);
+
+      const pledgedSrcSize = options.pledgedSrcSize;
+
+      const handle = isCompress ?
+        new binding.ZstdCompress() : new binding.ZstdDecompress();
+      const writeState = new Uint32Array(2);
+
+      const initArray = isCompress ? zstdInitCParamsArray : zstdInitDParamsArray;
+      TypedArrayPrototypeFill(initArray, -1);
+      if (options.params) {
+        const params = options.params;
+        const keys = ObjectKeys(params);
+        for (let i = 0; i < keys.length; i++) {
+          const key = +keys[i];
+          initArray[key] = params[keys[i]];
+        }
+      }
+
+      handle.onerror = onError;
+      handle.init(
+        initArray,
+        pledgedSrcSize,
+        writeState,
+        processCallback,
+        dictionary,
+      );
+
+      return { __proto__: null, handle, writeState, chunkSize };
+    }
+
+    function makeZlibTransform(createHandleFn, processFlag, finishFlag) {
+      return {
+        __proto__: null,
+        [kValidatedTransform]: true,
+        transform: async function*(source, options) {
+          const { signal } = options;
+
+          signal?.throwIfAborted();
+
+          let outBuf;
+          let outOffset = 0;
+          let chunkSize;
+          let pending = [];
+          let pendingBytes = 0;
+
+          let resolveWrite, rejectWrite;
+          let writeInput, writeFlush;
+          let writeInOff, writeAvailIn, writeAvailOutBefore;
+
+          function onWriteComplete() {
+            const availOut = writeState[0];
+            const availInAfter = writeState[1];
+            const have = writeAvailOutBefore - availOut;
+            const bufferExhausted = availOut === 0 || outOffset + have >= chunkSize;
+
+            if (have > 0) {
+              if (bufferExhausted && outOffset === 0) {
+
+                ArrayPrototypePush(pending, outBuf);
+              } else if (bufferExhausted) {
+
+                ArrayPrototypePush(pending,
+                                   outBuf.subarray(outOffset, outOffset + have));
+              } else {
+
+                ArrayPrototypePush(pending,
+                                   TypedArrayPrototypeSlice(outBuf,
+                                                            outOffset,
+                                                            outOffset + have));
+              }
+              pendingBytes += have;
+              outOffset += have;
+            }
+
+            if (bufferExhausted) {
+              outBuf = Buffer.allocUnsafe(chunkSize);
+              outOffset = 0;
+            }
+
+            if (availOut === 0) {
+
+              if (!resolveWrite) return;
+
+              const consumed = writeAvailIn - availInAfter;
+              writeInOff += consumed;
+              writeAvailIn = availInAfter;
+              writeAvailOutBefore = chunkSize - outOffset;
+
+              if (pendingBytes >= BATCH_HWM) {
+                const resolve = resolveWrite;
+                resolveWrite = undefined;
+                rejectWrite = undefined;
+                resolve(false);
+                return;
+              }
+
+              handle.write(writeFlush,
+                           writeInput, writeInOff, writeAvailIn,
+                           outBuf, outOffset, writeAvailOutBefore);
+              return;
+            }
+
+            handle.buffer = null;
+            const resolve = resolveWrite;
+            resolveWrite = undefined;
+            rejectWrite = undefined;
+            if (resolve) resolve(true);
+          }
+
+          function onError(message, errno, code) {
+            const error = genericNodeError(message, { __proto__: null, errno, code });
+            error.errno = errno;
+            error.code = code;
+            const reject = rejectWrite;
+            resolveWrite = undefined;
+            rejectWrite = undefined;
+            if (reject) reject(error);
+          }
+
+          const result = createHandleFn(onWriteComplete, onError);
+          const handle = result.handle;
+          const writeState = result.writeState;
+          chunkSize = result.chunkSize;
+          outBuf = Buffer.allocUnsafe(chunkSize);
+
+          const onAbort = () => {
+            const reject = rejectWrite;
+            resolveWrite = undefined;
+            rejectWrite = undefined;
+            if (reject) {
+              reject(signal.reason);
+            }
+          };
+          signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
+
+          function continueInputAsync() {
+            const { promise, resolve, reject } = PromiseWithResolvers();
+            resolveWrite = resolve;
+            rejectWrite = reject;
+            writeAvailOutBefore = chunkSize - outOffset;
+
+            handle.write(writeFlush,
+                         writeInput, writeInOff, writeAvailIn,
+                         outBuf, outOffset, writeAvailOutBefore);
+            return promise;
+          }
+
+          function processInputAsync(input, flushFlag) {
+            writeInput = input;
+            writeFlush = flushFlag;
+            writeInOff = 0;
+            writeAvailIn = TypedArrayPrototypeGetByteLength(input);
+
+            handle.buffer = input;
+            return continueInputAsync();
+          }
+
+          function drainBatch() {
+            if (pendingBytes <= BATCH_HWM) {
+
+              const batch = pending;
+              pending = [];
+              pendingBytes = 0;
+              return batch;
+            }
+            const batch = [];
+            let batchBytes = 0;
+            while (pending.length > 0 && batchBytes < BATCH_HWM) {
+              const buf = ArrayPrototypeShift(pending);
+              ArrayPrototypePush(batch, buf);
+              const len = TypedArrayPrototypeGetByteLength(buf);
+              batchBytes += len;
+              pendingBytes -= len;
+            }
+            return batch;
+          }
+
+          async function* processInputBatches(input, flushFlag) {
+            let complete = await processInputAsync(input, flushFlag);
+            while (!complete) {
+              while (pendingBytes >= BATCH_HWM) {
+                yield drainBatch();
+              }
+              signal?.throwIfAborted();
+              complete = await continueInputAsync();
+            }
+          }
+
+          let finalized = false;
+
+          const iter = source[SymbolAsyncIterator]();
+          const nextMethod = iter.next;
+          let returnMethod;
+          try {
+            returnMethod = iter.return;
+          } catch {
+
+          }
+
+          function readNext() {
+            const result = PromisePrototypeThen(
+              PromiseResolve(FunctionPrototypeCall(nextMethod, iter)),
+              undefined,
+              undefined);
+            markPromiseAsHandled(result);
+            return result;
+          }
+
+          try {
+
+            let nextResult = readNext();
+
+            while (true) {
+              const { value: chunks, done } = await nextResult;
+              if (done) break;
+
+              signal?.throwIfAborted();
+
+              if (chunks === null) {
+
+                if (!finalized) {
+                  finalized = true;
+                  for await (const batch of
+                    processInputBatches(kEmpty, finishFlag)) {
+                    yield batch;
+                  }
+                  while (pending.length > 0) {
+                    yield drainBatch();
+                  }
+                }
+                nextResult = readNext();
+                continue;
+              }
+
+              nextResult = readNext();
+
+              for (let i = 0; i < chunks.length; i++) {
+                for await (const batch of
+                  processInputBatches(chunks[i], processFlag)) {
+                  yield batch;
+                }
+              }
+
+              if (pendingBytes >= BATCH_HWM) {
+                while (pending.length > 0 && pendingBytes >= BATCH_HWM) {
+                  yield drainBatch();
+                }
+              }
+              if (pending.length > 0) {
+                yield drainBatch();
+              }
+            }
+
+            if (!finalized && !signal.aborted) {
+              finalized = true;
+              for await (const batch of
+                processInputBatches(kEmpty, finishFlag)) {
+                yield batch;
+              }
+              while (pending.length > 0) {
+                yield drainBatch();
+              }
+            }
+          } finally {
+            signal.removeEventListener('abort', onAbort);
+            handle.close();
+
+            if (typeof returnMethod === 'function') {
+              try {
+                const returned = FunctionPrototypeCall(returnMethod, iter);
+                const cleanup = PromisePrototypeThen(
+                  PromiseResolve(returned), undefined, undefined);
+                markPromiseAsHandled(cleanup);
+              } catch {
+
+              }
+            }
+          }
+        },
+      };
+    }
+
+    function makeZlibTransformSync(createHandleFn, processFlag, finishFlag) {
+      return {
+        __proto__: null,
+        transform: function*(source) {
+
+          let error = null;
+          function onError(message, errno, code) {
+            error = genericNodeError(message, { __proto__: null, errno, code });
+            error.errno = errno;
+            error.code = code;
+          }
+
+          const result = createHandleFn(() => {}, onError);
+          const handle = result.handle;
+          const writeState = result.writeState;
+          const chunkSize = result.chunkSize;
+          let outBuf = Buffer.allocUnsafe(chunkSize);
+          let outOffset = 0;
+          let pending = [];
+          let pendingBytes = 0;
+
+          function processSyncInput(input, flushFlag) {
+            let inOff = 0;
+            let availIn = TypedArrayPrototypeGetByteLength(input);
+            let availOutBefore = chunkSize - outOffset;
+
+            handle.writeSync(flushFlag,
+                             input, inOff, availIn,
+                             outBuf, outOffset, availOutBefore);
+            if (error) throw error;
+
+            while (true) {
+              const availOut = writeState[0];
+              const availInAfter = writeState[1];
+              const have = availOutBefore - availOut;
+              const bufferExhausted = availOut === 0 ||
+                                      outOffset + have >= chunkSize;
+
+              if (have > 0) {
+                if (bufferExhausted && outOffset === 0) {
+
+                  ArrayPrototypePush(pending, outBuf);
+                } else if (bufferExhausted) {
+
+                  ArrayPrototypePush(pending,
+                                     outBuf.subarray(outOffset, outOffset + have));
+                } else {
+
+                  ArrayPrototypePush(pending,
+                                     TypedArrayPrototypeSlice(outBuf,
+                                                              outOffset,
+                                                              outOffset + have));
+                }
+                pendingBytes += have;
+                outOffset += have;
+              }
+
+              if (bufferExhausted) {
+                outBuf = Buffer.allocUnsafe(chunkSize);
+                outOffset = 0;
+              }
+
+              if (availOut === 0) {
+
+                const consumed = availIn - availInAfter;
+                inOff += consumed;
+                availIn = availInAfter;
+                availOutBefore = chunkSize - outOffset;
+
+                handle.writeSync(flushFlag,
+                                 input, inOff, availIn,
+                                 outBuf, outOffset, availOutBefore);
+                if (error) throw error;
+                continue;
+              }
+
+              break;
+            }
+          }
+
+          function drainBatch() {
+            if (pendingBytes <= BATCH_HWM) {
+              const batch = pending;
+              pending = [];
+              pendingBytes = 0;
+              return batch;
+            }
+            const batch = [];
+            let batchBytes = 0;
+            while (pending.length > 0 && batchBytes < BATCH_HWM) {
+              const buf = ArrayPrototypeShift(pending);
+              const len = TypedArrayPrototypeGetByteLength(buf);
+              ArrayPrototypePush(batch, buf);
+              batchBytes += len;
+              pendingBytes -= len;
+            }
+            return batch;
+          }
+
+          try {
+            for (const batch of source) {
+              if (batch === null) {
+
+                processSyncInput(Buffer.alloc(0), finishFlag);
+                while (pending.length > 0) {
+                  yield drainBatch();
+                }
+                continue;
+              }
+
+              for (let i = 0; i < batch.length; i++) {
+                processSyncInput(batch[i], processFlag);
+              }
+
+              if (pendingBytes >= BATCH_HWM) {
+                while (pending.length > 0 && pendingBytes >= BATCH_HWM) {
+                  yield drainBatch();
+                }
+              }
+              if (pending.length > 0) {
+                yield drainBatch();
+              }
+            }
+          } finally {
+            handle.close();
+          }
+        },
+      };
+    }
+
+    const kNullPrototype = { __proto__: null };
+
+    function compressGzip(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createZlibHandle(GZIP, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function compressDeflate(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createZlibHandle(DEFLATE, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function compressBrotli(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createBrotliHandle(BROTLI_ENCODE, options, cb, onErr),
+        BROTLI_OPERATION_PROCESS, BROTLI_OPERATION_FINISH,
+      );
+    }
+
+    function compressZstd(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createZstdHandle(ZSTD_COMPRESS, options, cb, onErr),
+        ZSTD_e_continue, ZSTD_e_end,
+      );
+    }
+
+    function decompressGzip(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createZlibHandle(GUNZIP, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function decompressDeflate(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createZlibHandle(INFLATE, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function decompressBrotli(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createBrotliHandle(BROTLI_DECODE, options, cb, onErr),
+        BROTLI_OPERATION_PROCESS, BROTLI_OPERATION_FINISH,
+      );
+    }
+
+    function decompressZstd(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransform(
+        (cb, onErr) => createZstdHandle(ZSTD_DECOMPRESS, options, cb, onErr),
+        ZSTD_e_continue, ZSTD_e_end,
+      );
+    }
+
+    function compressGzipSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createZlibHandle(GZIP, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function compressDeflateSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createZlibHandle(DEFLATE, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function compressBrotliSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createBrotliHandle(BROTLI_ENCODE, options, cb, onErr),
+        BROTLI_OPERATION_PROCESS, BROTLI_OPERATION_FINISH,
+      );
+    }
+
+    function compressZstdSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createZstdHandle(ZSTD_COMPRESS, options, cb, onErr),
+        ZSTD_e_continue, ZSTD_e_end,
+      );
+    }
+
+    function decompressGzipSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createZlibHandle(GUNZIP, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function decompressDeflateSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createZlibHandle(INFLATE, options, cb, onErr),
+        Z_NO_FLUSH, Z_FINISH,
+      );
+    }
+
+    function decompressBrotliSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createBrotliHandle(BROTLI_DECODE, options, cb, onErr),
+        BROTLI_OPERATION_PROCESS, BROTLI_OPERATION_FINISH,
+      );
+    }
+
+    function decompressZstdSync(options = kNullPrototype) {
+      validateObject(options, 'options');
+      return makeZlibTransformSync(
+        (cb, onErr) => createZstdHandle(ZSTD_DECOMPRESS, options, cb, onErr),
+        ZSTD_e_continue, ZSTD_e_end,
+      );
+    }
+
+    module.exports = {
+      compressBrotli,
+      compressBrotliSync,
+      compressDeflate,
+      compressDeflateSync,
+      compressGzip,
+      compressGzipSync,
+      compressZstd,
+      compressZstdSync,
+      decompressBrotli,
+      decompressBrotliSync,
+      decompressDeflate,
+      decompressDeflateSync,
+      decompressGzip,
+      decompressGzipSync,
+      decompressZstd,
+      decompressZstdSync,
+    };
+  },
+
+  \"zlib/iter\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const { emitExperimentalWarning } = require('internal/util');
+    emitExperimentalWarning('zlib/iter');
+
+    const {
+      compressGzip,
+      compressGzipSync,
+      compressDeflate,
+      compressDeflateSync,
+      compressBrotli,
+      compressBrotliSync,
+      compressZstd,
+      compressZstdSync,
+      decompressGzip,
+      decompressGzipSync,
+      decompressDeflate,
+      decompressDeflateSync,
+      decompressBrotli,
+      decompressBrotliSync,
+      decompressZstd,
+      decompressZstdSync,
+    } = require('internal/streams/iter/transform');
+
+    module.exports = {
+
+      compressGzip,
+      compressDeflate,
+      compressBrotli,
+      compressZstd,
+
+      compressGzipSync,
+      compressDeflateSync,
+      compressBrotliSync,
+      compressZstdSync,
+
+      decompressGzip,
+      decompressDeflate,
+      decompressBrotli,
+      decompressZstd,
+
+      decompressGzipSync,
+      decompressDeflateSync,
+      decompressBrotliSync,
+      decompressZstdSync,
+    };
+  },
+});
+
+module.exports = load(\"zlib/iter\");
 "
 }
 
@@ -62161,10 +71369,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -66618,10 +75823,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error(\"no module \" + name + \" in this port\");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
@@ -69508,6 +78710,13 @@ const schemeOnly = new Set([
   \"vfs\",
 ]);
 
+// modules that are only there when an option asks for them
+const gated = {
+  __proto__: null,
+  \"stream/iter\": \"--experimental-stream-iter\",
+  \"zlib/iter\": \"--experimental-stream-iter\",
+};
+
 const bare = (name) => (name.startsWith(\"node:\") ? name.slice(5) : name);
 
 // node's own files are only in here once a test has asked for one
@@ -69652,6 +78861,8 @@ const homes = {
   \"node:querystring\": [\"internal/querystring\"],
   \"node:readline\": [\"internal/readline\"],
   \"node:stream\": [\"internal/streams\"],
+  \"node:stream/iter\": [\"internal/streams/iter\"],
+  \"node:zlib/iter\": [\"internal/streams/iter/transform\"],
   \"node:stream/web\": [\"internal/webstreams\"],
   \"node:test\": [\"internal/test_runner\", \"internal/error_serdes\", \"internal/watch_mode\"],
   \"node:timers\": [\"internal/timers\", \"internal/linkedlist\", \"internal/priority_queue\"],
@@ -69665,9 +78876,7 @@ const homes = {
 };
 
 internal.addLoader(
-  (id) => {
-    throw new Error(\"no module \" + id + \" here\");
-  },
+  () => undefined,
   (id) => {
     if (id !== \"internal/bootstrap/realm\") throw new Error(\"no module \" + id + \" here\");
     return { BuiltinModule, internalBinding: internal.internalBinding };
@@ -76916,8 +86125,14 @@ import.meta.done();
 const loader = load(\"internal/modules/cjs/loader\");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding(\"util\");
-loader.initializeCJS();
-load(\"internal/modules/esm/utils\").initializeESM(false);
+const { initializeESM } = load(\"internal/modules/esm/utils\");
+loop.atStart(() => {
+  for (const id in gated) {
+    if (!getOptionValue(gated[id])) BuiltinModule.map.delete(id);
+  }
+  loader.initializeCJS();
+  initializeESM(false);
+});
 const { runEntryPointWithESMLoader } = load(\"internal/modules/run_main\");
 
 // runs a program whose source the embedder has already read
@@ -77063,13 +86278,13 @@ loop.runMain = () => {
 
 // only says whether a file is valid
 function check(file) {
-  const found = Module._findPath(file, null, true) || file;
+  const found = Module._resolveFilename(file);
   const source = fs.readFileSync(found, \"utf8\");
   const isModule = found.endsWith(\".mjs\")
     || (found.endsWith(\".js\") && nearestPackage(found)?.[2] === \"module\")
     || compiler.containsModuleSyntax(source);
   if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
-  else wraps.compileFunction(source, found, parameters);
+  else loader.wrapSafe(found, source, undefined, \"commonjs\");
 }
 
 const packages = load(\"internal/modules/package_json_reader\");
@@ -94083,6 +103298,7 @@ const load = internal.port(require, {
     const {
       Serializer,
       Deserializer,
+      setUsualViews,
     } = internalBinding('serdes');
     const {
       namespace: startupSnapshot,
@@ -94429,6 +103645,9 @@ const load = internal.port(require, {
                         byteLength / BYTES_PER_ELEMENT);
       }
     }
+
+    setUsualViews(DefaultSerializer.prototype._writeHostObject,
+                  DefaultDeserializer.prototype._readHostObject);
 
     function serialize(value) {
       const ser = new DefaultSerializer();
@@ -94974,7 +104193,7 @@ const internal = require(\"spark:internal\");
 const { Buffer } = require(\"node:buffer\");
 const { described } = require(\"spark:structured_clone\");
 
-const { kind, tracksLength } = native;
+const { kind, tracksLength, plainBytes, plainValue } = native;
 
 const VERSION = 15;
 const code = (letter) => letter.charCodeAt(0);
@@ -95046,6 +104265,13 @@ const double = new Float64Array(1);
 const doubleBytes = new Uint8Array(double.buffer);
 const asBytes = (view) => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
 
+// what the engine is to do with typed arrays in plain data: leave them to the
+// serializer, or write them as node's own does, or as messages between processes have them
+const engineViews = { none: -1, usual: 0, message: 1 };
+// how node's own serializer and deserializer do it
+const usual = { write: undefined, read: undefined };
+const bufferPrototype = Buffer.prototype;
+
 class Writer {
   parts = [];
   bytes = [];
@@ -95053,9 +104279,36 @@ class Writer {
   ids = new Map();
   transfers = new Map();
   hostViews = false;
+  views = engineViews.none;
+  written = undefined;
 
   constructor(owner) {
     this.owner = owner;
+  }
+
+  // the same bytes as value() gives. The engine writes the first value if all of it is
+  // plain data, and its objects count as known only when there is a second one
+  all(value) {
+    if (this.written !== undefined) {
+      for (const [id, object] of this.written.entries()) this.ids.set(object, id);
+      this.written = undefined;
+    }
+    if (this.ids.size === 0 && this.transfers.size === 0) {
+      let { views } = this;
+      if (this.hostViews && this.owner._writeHostObject === usual.write) views = engineViews.usual;
+      // what says which views are a Buffer
+      if (bufferPrototype.constructor !== Buffer) views = engineViews.none;
+      const written = plainBytes(
+        value, this.size, views, bufferPrototype,
+        ...internal.hostKinds.map((Kind) => Kind.prototype),
+      );
+      if (written !== undefined) {
+        this.raw(Buffer.from(written[0]));
+        this.written = written[1];
+        return;
+      }
+    }
+    this.value(value);
   }
 
   byte(value) {
@@ -95242,7 +104495,7 @@ class Writer {
       if (!Object.hasOwn(object, key)) continue;
       const value = object[key];
       const index = Number(key);
-      if (index >= 0 && index < 2 ** 32 - 1 && String(index) === key) this.number(index);
+      if (index >>> 0 === index && index < 2 ** 32 - 1 && String(index) === key) this.number(index);
       else this.string(key);
       this.value(value);
       written++;
@@ -95339,10 +104592,28 @@ class Reader {
   version = 0;
   objects = [];
   transfers = new Map();
+  views = engineViews.none;
+  started = false;
 
   constructor(owner, view) {
     this.owner = owner;
     this.bytes = Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  }
+
+  // the same as value(), by the engine where it is the first and plain data
+  all() {
+    if (!this.started && this.transfers.size === 0 && this.version >= 13) {
+      const views = this.owner._readHostObject === usual.read ? engineViews.usual : this.views;
+      const read = plainValue(this.bytes, this.at, views, bufferPrototype);
+      if (read !== undefined) {
+        this.started = true;
+        this.at = this.bytes.length - read[1];
+        this.objects = read[2];
+        return read[0];
+      }
+    }
+    this.started = true;
+    return this.value();
   }
 
   header() {
@@ -95404,7 +104675,7 @@ class Reader {
   bigint() {
     const bits = this.varint();
     let value = 0n;
-    const start = this.skip(Math.floor(bits / 2) & ~7);
+    const start = this.skip(Math.floor(bits / 2));
     for (let i = this.at - 1; i >= start; i--) value = (value << 8n) | BigInt(this.bytes[i]);
     return bits % 2 === 1 ? -value : value;
   }
@@ -95560,6 +104831,7 @@ class Reader {
     for (; !this.nextIs(end); read++) {
       const key = this.value();
       if (typeof key !== \"string\" && typeof key !== \"number\") throw broken();
+      if (Object.hasOwn(object, key)) throw broken();
       const value = this.value();
       Object.defineProperty(object, key, {
         value, writable: true, enumerable: true, configurable: true,
@@ -95678,7 +104950,7 @@ methods(Serializer, {
     writer.varint(VERSION);
   },
   writeValue(value) {
-    of(writers, this).value(value);
+    of(writers, this).all(value);
     return true;
   },
   releaseBuffer() {
@@ -95728,7 +105000,7 @@ methods(Deserializer, {
     return true;
   },
   readValue() {
-    return of(readers, this).value();
+    return of(readers, this).all();
   },
   getWireFormatVersion() {
     return of(readers, this).version;
@@ -95754,7 +105026,11 @@ methods(Deserializer, {
   },
 });
 
-internal.addBinding(\"serdes\", () => ({ Serializer, Deserializer }));
+internal.addBinding(\"serdes\", () => ({
+  Serializer,
+  Deserializer,
+  setUsualViews: (write, read) => Object.assign(usual, { write, read }),
+}));
 
 // a message between child processes is its length in four bytes, then its value.
 // A view is a 0, its kind's place in this list, its length and its bytes, and
@@ -95785,10 +105061,11 @@ function serialize(message) {
     },
   });
   writer.hostViews = true;
+  writer.views = engineViews.message;
   writer.raw(Buffer.alloc(4));
   writer.byte(tags.version);
   writer.varint(VERSION);
-  writer.value(message);
+  writer.all(message);
   const bytes = writer.release();
   bytes.writeUInt32BE(bytes.length - 4);
   return bytes;
@@ -95807,7 +105084,7 @@ function deserialize(bytes) {
     },
   }, bytes);
   reader.header();
-  return reader.value();
+  return reader.all();
 }
 
 module.exports = { Serializer, Deserializer, serialize, deserialize };
@@ -98452,7 +107729,6 @@ pub fn constants() -> String {
 const { os, fs, crypto } = require(\"spark:internal\").internalBinding(\"constants\");
 
 module.exports = Object.freeze({
-  __proto__: null,
   ...os.dlopen,
   ...os.errno,
   ...os.priority,
@@ -105905,13 +115181,17 @@ class LibuvStreamWrap extends HandleWrap {
   }
   // sends an open socket along with some bytes
   pass(req, bytes, handle) {
-    streamBaseState[kBytesWritten] = bytes.byteLength;
+    const size = bytes.byteLength;
+    streamBaseState[kBytesWritten] = size;
     streamBaseState[kLastWriteWasAsync] = 0;
     streamBaseState[kLastWriteErr] = 0;
     if (this.fd < 0) return UV_EBADF;
+    let taken = 0;
     if (this.sending === undefined) {
-      const { status } = attempt(\"pass\", this.fd, bytes, handle.fd, 0);
-      if (status !== errnoOf(\"ETIMEDOUT\")) return status;
+      const { answer, status } = attempt(\"pass\", this.fd, bytes, handle.fd, 0);
+      if (status !== 0) return status;
+      taken = answer;
+      if (taken === size) return 0;
     }
     streamBaseState[kLastWriteWasAsync] = 1;
     this.queue((done) => {
@@ -105919,7 +115199,9 @@ class LibuvStreamWrap extends HandleWrap {
         done();
         req.oncomplete(status, this, undefined);
       };
-      request(req.frame, finish, \"pass\", this.fd, bytes, handle.fd, -1);
+      // the socket went with the first of the bytes
+      if (taken > 0) request(req.frame, finish, \"send\", this.fd, bytes.subarray(taken));
+      else request(req.frame, finish, \"pass\", this.fd, bytes, handle.fd, -1);
     });
     return 0;
   }
@@ -107028,7 +116310,7 @@ const setId = (object, id) => ids.set(object, id);
 // the objects that node:vm made contexts of, with each one's realm
 const contexts = new WeakMap();
 // and who is asked when code in a realm imports something and has no origin
-const contextIds = new Map();
+const contextIds = new WeakMap();
 const main = { realm: native.realm(), ownJobs: false };
 let importDynamically;
 let fillMeta;
@@ -107120,6 +116402,8 @@ class ModuleWrap {
   #meta;
   #namespace;
   #source;
+  // what an import of its source gets
+  #sourceObject;
   #waiting;
   #context;
   // as in the spec
@@ -107475,8 +116759,13 @@ class ModuleWrap {
     native.setExport(namespace, name, value);
   }
 
+  setModuleSourceObject(object) {
+    this.#sourceObject = object;
+  }
+
   getModuleSourceObject() {
-    throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+    if (this.#sourceObject === undefined) throw new codes.ERR_SOURCE_PHASE_NOT_DEFINED(this.url);
+    return this.#sourceObject;
   }
 }
 

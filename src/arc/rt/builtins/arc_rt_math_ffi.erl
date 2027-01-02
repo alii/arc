@@ -6,8 +6,6 @@
 -include("../arc_rt_layout.hrl").
 -compile({inline, [whole/2, imul/2]}).
 
--define(IS_INT(V), is_integer(V)).
--define(IS_NUM(V), is_number(V)).
 -define(PI, 3.141592653589793).
 %% every larger float is whole, and no longer an integer here
 -define(MAY_BE_ROUNDED(X), is_float(X), X =< 9007199254740991.0, X >= -9007199254740991.0).
@@ -313,12 +311,26 @@ math_min(A, B) when ?IS_NUM(A), ?IS_NUM(B) ->
 math_min(_, _) -> miss.
 
 largest(_, miss) -> miss;
-largest([B | Rest], A) when ?IS_NUM(A), ?IS_NUM(B), A > B -> largest(Rest, A);
+largest([B, C, D, E | Rest], A)
+  when ?IS_INT(A), ?IS_INT(B), ?IS_INT(C), ?IS_INT(D), ?IS_INT(E),
+       A >= B, A >= C, A >= D, A >= E ->
+    largest(Rest, A);
+largest([B | Rest], A) when ?IS_NUM(A), ?IS_NUM(B), A =/= B ->
+    if A > B -> largest(Rest, A); A < B -> largest(Rest, B);
+       true -> largest(Rest, math_max(A, B))
+    end;
 largest([B | Rest], A) -> largest(Rest, math_max(A, B));
 largest([], A) -> A.
 
 smallest(_, miss) -> miss;
-smallest([B | Rest], A) when ?IS_NUM(A), ?IS_NUM(B), A < B -> smallest(Rest, A);
+smallest([B, C, D, E | Rest], A)
+  when ?IS_INT(A), ?IS_INT(B), ?IS_INT(C), ?IS_INT(D), ?IS_INT(E),
+       A =< B, A =< C, A =< D, A =< E ->
+    smallest(Rest, A);
+smallest([B | Rest], A) when ?IS_NUM(A), ?IS_NUM(B), A =/= B ->
+    if A < B -> smallest(Rest, A); A > B -> smallest(Rest, B);
+       true -> smallest(Rest, math_min(A, B))
+    end;
 smallest([B | Rest], A) -> smallest(Rest, math_min(A, B));
 smallest([], A) -> A.
 

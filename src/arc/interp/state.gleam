@@ -6,7 +6,7 @@ import arc/interp/kernel
 import arc/rt/bytecode.{type Code, type FuncTemplate, type TryFrame}
 import arc/rt/call.{type Completion}
 import arc/rt/gc as rt_gc
-import arc/rt/types.{type Agent, type Handle, type JsVal, Handle}
+import arc/rt/types.{type Agent, type Handle, type JsVal, type Unit}
 import arc/rt/val as rt_val
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -25,7 +25,7 @@ pub type State {
 pub type Frame {
   Frame(
     func: FuncTemplate,
-    unit_id: Int,
+    unit: Unit,
     return_to: ReturnTo,
     // what rt_gc.began said as the run did
     began: Int,
@@ -33,9 +33,6 @@ pub type Frame {
     depth: Int,
     try_stack: List(TryFrame),
     call_args: List(JsVal),
-    eval_env: Option(Handle),
-    // the id of the realm the frame runs in
-    realm: Int,
   )
 }
 
@@ -49,7 +46,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
   )
   // threaded code to go on with, in a function that has no registers
   SavedThread(
@@ -57,7 +54,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     code: TupleArray(Code),
     next: Code,
   )
@@ -67,7 +64,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     code: TupleArray(Code),
     r0: JsVal,
     r1: JsVal,
@@ -80,7 +77,7 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     code: TupleArray(Code),
     r0: JsVal,
     r1: JsVal,
@@ -98,11 +95,29 @@ pub type ReturnTo {
     pc: Int,
     stack: List(JsVal),
     locals: TupleArray(JsVal),
-    constructor_this: Option(JsVal),
+    expects: Expects,
     cont: fn(JsVal, State) -> Result(State, StepExit),
     // filled in by the threaded code the op was run from
     resume: Option(Resumption),
   )
+}
+
+// what the caller makes of the value a frame ends with
+pub type Expects {
+  AnyValue
+  // §10.2.2: this, unless the value is an object
+  Instance(this: JsVal)
+  // the frame is the body of a generator, and the caller takes one step of it. On
+  // a yield the caller goes on as after any call, and otherwise as `site` has it
+  StepOf(generator: Handle, wants: StepWants, site: Code)
+}
+
+pub type StepWants {
+  // the value, for a loop with its iterator on top of the stack, which a step
+  // that isn't a yield replaces by undefined
+  LoopValue
+  BareValue
+  IterResultObject
 }
 
 // where threaded code goes on after an op, and the registers it held
@@ -129,7 +144,7 @@ pub fn with_agent(state: State, agent: Agent) -> State {
 pub fn frame_roots(state: State) -> List(Handle) {
   let State(agent: _, pc: _, stack:, locals:, frame:) = state
   let acc = push_frame_roots([], frame, stack, locals)
-  push_caller_roots(acc, frame.return_to) |> list.map(Handle)
+  push_caller_roots(acc, frame.return_to)
 }
 
 /// the units of the frames that run now
@@ -138,7 +153,7 @@ pub fn running_units(state: State) -> List(Int) {
 }
 
 fn push_units(acc: List(Int), frame: Frame) -> List(Int) {
-  let acc = [frame.unit_id, ..acc]
+  let acc = [frame.unit.id, ..acc]
   case frame.return_to {
     Outermost | Direct -> acc
     SavedFrame(caller:, ..)
@@ -150,54 +165,43 @@ fn push_units(acc: List(Int), frame: Frame) -> List(Int) {
 }
 
 fn push_frame_roots(
-  acc: List(Int),
+  acc: List(Handle),
   frame: Frame,
   stack: List(JsVal),
   locals: TupleArray(JsVal),
-) -> List(Int) {
+) -> List(Handle) {
   let Frame(
     func: _,
-    unit_id: _,
+    unit: _,
     return_to: _,
     began: _,
     depth: _,
     try_stack: _,
     call_args:,
-    eval_env:,
-    realm: _,
   ) = frame
   acc
   |> rt_gc.push_refs(stack, _)
   |> rt_gc.push_refs(locals, _)
   |> rt_gc.push_refs(call_args, _)
-  |> push_optional_handle(eval_env)
 }
 
-fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
+fn push_caller_roots(acc: List(Handle), saved: ReturnTo) -> List(Handle) {
   case saved {
     Outermost | Direct -> acc
-    SavedFrame(caller:, pc: _, stack:, locals:, constructor_this:) ->
+    SavedFrame(caller:, pc: _, stack:, locals:, expects:) ->
       push_frame_roots(acc, caller, stack, locals)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
-    SavedThread(
-      caller:,
-      pc: _,
-      stack:,
-      locals:,
-      constructor_this:,
-      next: _,
-      code: _,
-    ) ->
+    SavedThread(caller:, pc: _, stack:, locals:, expects:, next: _, code: _) ->
       push_frame_roots(acc, caller, stack, locals)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
     SavedRegs(
       caller:,
       pc: _,
       stack:,
       locals:,
-      constructor_this:,
+      expects:,
       next: _,
       code: _,
       r0:,
@@ -207,14 +211,14 @@ fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
     ) ->
       kernel.flush_few_registers(locals, caller.func.regs, r0, r1, r2, r3)
       |> push_frame_roots(acc, caller, stack, _)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
     SavedAllRegs(
       caller:,
       pc: _,
       stack:,
       locals:,
-      constructor_this:,
+      expects:,
       next: _,
       code: _,
       r0:,
@@ -240,20 +244,12 @@ fn push_caller_roots(acc: List(Int), saved: ReturnTo) -> List(Int) {
         r7,
       )
       |> push_frame_roots(acc, caller, stack, _)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> push_caller_roots(caller.return_to)
-    SavedCont(
-      caller:,
-      pc: _,
-      stack:,
-      locals:,
-      constructor_this:,
-      cont:,
-      resume:,
-    ) ->
+    SavedCont(caller:, pc: _, stack:, locals:, expects:, cont:, resume:) ->
       resumed_locals(locals, caller, resume)
       |> push_frame_roots(acc, caller, stack, _)
-      |> push_optional_val(constructor_this)
+      |> push_expected_roots(expects)
       |> rt_gc.push_refs(cont, _)
       |> push_caller_roots(caller.return_to)
   }
@@ -293,17 +289,11 @@ fn resumed_locals(
   }
 }
 
-fn push_optional_val(acc: List(Int), ov: Option(JsVal)) -> List(Int) {
-  case ov {
-    Some(v) -> rt_gc.push_refs(v, acc)
-    None -> acc
-  }
-}
-
-fn push_optional_handle(acc: List(Int), oh: Option(Handle)) -> List(Int) {
-  case oh {
-    Some(h) -> [h.id, ..acc]
-    None -> acc
+fn push_expected_roots(acc: List(Handle), expects: Expects) -> List(Handle) {
+  case expects {
+    AnyValue -> acc
+    Instance(this:) -> rt_gc.push_refs(this, acc)
+    StepOf(generator:, wants: _, site: _) -> [generator, ..acc]
   }
 }
 
@@ -314,7 +304,11 @@ pub type Outcome {
 
 pub type SuspendKind {
   Yield
+  // the same with the result of another iterator, see StepHandOn
+  HandOn
   Await
+  // and yields what that came to
+  AwaitToYield
 }
 
 pub type VmError {
@@ -340,7 +334,8 @@ pub fn vm_error_message(err: VmError) -> String {
 fn suspend_kind_name(kind: SuspendKind) -> String {
   case kind {
     Yield -> "yield"
-    Await -> "await"
+    HandOn -> "yield*"
+    Await | AwaitToYield -> "await"
   }
 }
 
@@ -353,6 +348,7 @@ pub type StepExit {
 
 pub type YieldKind {
   DelegateYield
+  DelegateHandOn
   AsyncDelegateResume(next_pc: Int)
 }
 
