@@ -20,16 +20,11 @@ to_text(Id) when is_integer(Id) ->
     <<N:Bits>>;
 to_text(Text) -> Text.
 
-sorted([]) -> [];
-sorted([_] = Ids) -> Ids;
-sorted(Ids) ->
-    case lists:any(fun is_binary/1, Ids) of
-        false -> lists:sort(Ids);
-        true ->
-            [Id || {_, Id} <- lists:sort([{to_text(Id), Id} || Id <- Ids])]
-    end.
+%% the numbers come first
+sorted(Ids) -> lists:sort(Ids).
 
 distinct(Ids) -> lists:usort(Ids).
 
-is_arguments(<<"arguments">>) -> true;
-is_arguments(_) -> false.
+%% comparing the size first is much quicker
+is_arguments(Id) when is_integer(Id) -> false;
+is_arguments(Text) -> byte_size(Text) =:= 9 andalso Text =:= <<"arguments">>.

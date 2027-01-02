@@ -77,7 +77,7 @@ pub type Facts {
   Facts(
     is_arrow: Bool,
     is_derived_constructor: Bool,
-    // the outer names it uses, each once
+    // the outer names it uses, each once and in order
     free: List(NameId),
     // its own names that are written in a try statement they are declared
     // outside of
@@ -224,7 +224,7 @@ pub fn forget_inside(
   scope_builder.leave_for_later(
     builder,
     before:,
-    free: name_id.sorted(facts.free),
+    free: facts.free,
     writes: closed.writes,
     lexical_refs: facts.lexical_refs,
     packed_at:,
@@ -1243,7 +1243,6 @@ fn lay_out_whole(
     True -> dict.keys(view.visible) |> name_id.sorted
     False ->
       list.filter(facts.free, dict.has_key(view.visible, _))
-      |> name_id.sorted
       |> list.append(list.map(view.holders, fn(holder) { holder.variable }))
   }
   let captured = {

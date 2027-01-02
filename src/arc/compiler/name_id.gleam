@@ -11,11 +11,11 @@ pub fn of(name: String) -> NameId
 @external(erlang, "arc_compiler_name_ffi", "to_text")
 pub fn text(id: NameId) -> String
 
-/// in the order of the texts
+/// in the one order that lists of names are kept in
 @external(erlang, "arc_compiler_name_ffi", "sorted")
 pub fn sorted(ids: List(NameId)) -> List(NameId)
 
-/// each once, in no useful order
+/// each once, and sorted
 @external(erlang, "arc_compiler_name_ffi", "distinct")
 pub fn distinct(ids: List(NameId)) -> List(NameId)
 
