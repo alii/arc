@@ -516,35 +516,18 @@ fn get_source(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn source_string(pattern: String) -> String {
   case pattern {
     "" -> "(?:)"
-    p -> {
-      let bytes = bit_array.from_string(p)
-      case needs_escape(bytes, False) {
-        True -> escape_pattern(bytes, False, "")
+    p ->
+      case needs_escape(p, False) {
+        True -> escape_pattern(bit_array.from_string(p), False, "")
         False -> p
       }
-    }
   }
 }
 
 // whether a literal couldn't hold the pattern as it is, for a line terminator or for
 // a slash that has no backslash and is in no class
-fn needs_escape(chars: BitArray, in_class: Bool) -> Bool {
-  case chars {
-    <<"\\\\":utf8, rest:bits>>
-    | <<"\\/":utf8, rest:bits>>
-    | <<"\\[":utf8, rest:bits>>
-    | <<"\\]":utf8, rest:bits>> -> needs_escape(rest, in_class)
-    <<"/":utf8, _:bits>> if !in_class -> True
-    <<"\n":utf8, _:bits>>
-    | <<"\r":utf8, _:bits>>
-    | <<"\u{2028}":utf8, _:bits>>
-    | <<"\u{2029}":utf8, _:bits>> -> True
-    <<"[":utf8, rest:bits>> -> needs_escape(rest, True)
-    <<"]":utf8, rest:bits>> -> needs_escape(rest, False)
-    <<_, rest:bits>> -> needs_escape(rest, in_class)
-    _ -> False
-  }
-}
+@external(erlang, "arc_rt_regexp_ffi", "needs_escape")
+fn needs_escape(pattern: String, in_class: Bool) -> Bool
 
 fn escape_pattern(chars: BitArray, in_class: Bool, acc: String) -> String {
   case chars {

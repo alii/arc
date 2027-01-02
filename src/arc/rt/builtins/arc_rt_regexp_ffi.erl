@@ -1,9 +1,10 @@
 %% what regexp.gleam does once or more for every match
 -module(arc_rt_regexp_ffi).
--export([test/3, exec/3, string_method/5, plain/3, run/6, find_plain/5, find/4, offset/2,
-         exec_answer/4, next_match/3]).
+-export([test/3, exec/3, string_method/5, replaced_by/5, plain/3, run/6, find_plain/5, find/4,
+         offset/2, exec_answer/4, next_match/3]).
 -export([exec_result/5, captures/2, captures/3, by_name/2]).
 -export([replace_spans/4, fill_spans/4, spliced/5]).
+-export([needs_escape/2]).
 -compile({inline, [spliced/5, replacer/1, plain_cell/3, first/3, statics/3, offset/2, text/1,
                    index_at/2, slice/3]}).
 
@@ -72,6 +73,20 @@ string_method(string_prototype_match_all, St, S, Regexp,
         false -> not_plain
     end;
 string_method(_, _, _, _, _, _, _) -> not_plain.
+
+%% replace or replaceAll with the function Fn, for a caller that is prepared for code to run
+replaced_by(Method, St, S, Regexp, Fn) ->
+    case plain_cell(itself_and_symbols, St, arena_get(Regexp, element(?AGENT_CELLS, St))) of
+        {plain, ?COMPILED_REGEXP(_, _, _, Global, _, _) = Compiled, LastIndex}
+          when Global; Method =:= string_prototype_replace ->
+            case 'arc@rt@call':try_prepare_call(St, Fn, undefined) of
+                {?SOME, Call} ->
+                    ?REGEXP_SYMBOL:replace_plain(St, Regexp, Compiled, LastIndex, S,
+                                                 {function, Call});
+                ?NONE -> not_plain
+            end;
+        _ -> not_plain
+    end.
 
 %% whether what a method of a plain regexp has work on a copy is a plain one too
 makes_regexps(St) ->
@@ -373,3 +388,19 @@ fill([Segment | Left], Text, {Start, Length} = Whole, Groups, Spans, Segments, M
     end;
 fill([], Text, {Start, Length}, _, Spans, Segments, Most, Acc) ->
     fill_spans(Text, Spans, Segments, Most, Start + Length, Acc).
+
+%% for regexp.gleam, which says what needs it
+-define(AS_IS(C), (C > $] andalso C < 16#E2 orelse
+                   C < $[ andalso C =/= $/ andalso C =/= $\n andalso C =/= $\r)).
+needs_escape(<<A, B, C, D, Rest/binary>>, InClass)
+  when ?AS_IS(A), ?AS_IS(B), ?AS_IS(C), ?AS_IS(D) -> needs_escape(Rest, InClass);
+needs_escape(<<C, Rest/binary>>, InClass) when ?AS_IS(C) -> needs_escape(Rest, InClass);
+needs_escape(<<$\\, C, Rest/binary>>, InClass) when C =:= $\\; C =:= $/; C =:= $[; C =:= $] ->
+    needs_escape(Rest, InClass);
+needs_escape(<<C, _/binary>>, _) when C =:= $\n; C =:= $\r -> true;
+needs_escape(<<C/utf8, _/binary>>, _) when C =:= 16#2028; C =:= 16#2029 -> true;
+needs_escape(<<$/, _/binary>>, false) -> true;
+needs_escape(<<$[, Rest/binary>>, _) -> needs_escape(Rest, true);
+needs_escape(<<$], Rest/binary>>, _) -> needs_escape(Rest, false);
+needs_escape(<<_, Rest/binary>>, InClass) -> needs_escape(Rest, InClass);
+needs_escape(<<>>, _) -> false.
