@@ -2,6 +2,7 @@ import arc/bytecode/binop
 import arc/bytecode/opcode
 import arc/internal/bytes
 import arc/parser/ast
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/types.{
   type JsNum, type JsVal, JFloat, JInt, JNegInf, JPosInf, KBig, KBool, KNull,
@@ -47,7 +48,7 @@ fn literal(value: JsVal) -> ast.Expression {
     KBig(n) if n < 0 ->
       ast.UnaryExpression(0, ast.Negate, ast.BigIntLiteral(0, -n))
     KBig(n) -> ast.BigIntLiteral(0, n)
-    KStr(text) -> ast.StringLiteral(0, text)
+    KStr(_) -> ast.StringLiteral(0, js_string.wtf8(value))
     KBool(value) -> ast.BooleanLiteral(0, value)
     KNull -> ast.NullLiteral(0)
     // not the name, which code can give another meaning
