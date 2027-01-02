@@ -4842,22 +4842,44 @@ fn parse_new_expression(
       use #(p3, meta) <- result.try(parse_new_target(advance(p2), pos_of(p)))
       parse_call_chain(p3, meta)
     }
-    New -> {
-      use #(p3, inner) <- result.try(parse_new_expression(p2))
-      parse_call_chain(p3, inner)
-    }
     _ -> {
-      let start = pos_of(p)
-      use #(p3, callee_base) <- result.try(parse_primary_expression(p2))
-      let #(p4, callee) = parse_member_chain(p3, callee_base)
-      case peek(p4) {
-        // §13.3: tagged template binds tighter than new
-        TemplateLiteral | TemplateHead -> {
-          use #(p5, tagged) <- result.try(parse_member_templates(p4, callee))
-          finish_new(p5, start, tagged)
-        }
-        _ -> finish_new(p4, start, callee)
+      use #(p3, callee) <- result.try(parse_new_callee(p2))
+      let has_arguments = peek(p3) == LeftParen
+      use #(p4, made) <- result.try(finish_new(p3, pos_of(p), callee))
+      case has_arguments {
+        True -> parse_call_chain(p4, made)
+        False -> Ok(#(p4, made))
       }
+    }
+  }
+}
+
+/// §13.3 MemberExpression. In `new new X(1)(2)` the first arguments are those of the
+/// inner new, and the next ones don't call what it makes but are for the outer one
+fn parse_new_callee(
+  p: Parser,
+) -> Result(#(Parser, ast.Expression), ParseError) {
+  use #(p2, base) <- result.try(case peek(p) {
+    New -> parse_new_in_new(p)
+    _ -> parse_primary_expression(p)
+  })
+  let #(p3, callee) = parse_member_chain(p2, base)
+  case peek(p3) {
+    // §13.3: tagged template binds tighter than new
+    TemplateLiteral | TemplateHead -> parse_member_templates(p3, callee)
+    _ -> Ok(#(p3, callee))
+  }
+}
+
+fn parse_new_in_new(
+  p: Parser,
+) -> Result(#(Parser, ast.Expression), ParseError) {
+  let p2 = advance(p)
+  case peek(p2) {
+    Dot -> parse_new_target(advance(p2), pos_of(p))
+    _ -> {
+      use #(p3, callee) <- result.try(parse_new_callee(p2))
+      finish_new(p3, pos_of(p), callee)
     }
   }
 }
@@ -4899,7 +4921,7 @@ fn finish_new(
       use #(p2, args) <- result.try(parse_arguments(p))
       let new_expr =
         ast.NewExpression(callee:, arguments: args, span: span_from(start, p2))
-      parse_call_chain(Parser(..p2, last_expr_assignable: False), new_expr)
+      Ok(#(Parser(..p2, last_expr_assignable: False), new_expr))
     }
     _ ->
       Ok(#(

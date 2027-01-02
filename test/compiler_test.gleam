@@ -5717,6 +5717,35 @@ pub fn class_field_init_new_target_undefined_test() -> Nil {
   )
 }
 
+/// §13.3 the arguments after an inner new are its own, and the next ones those of the
+/// outer new
+pub fn new_of_new_test() -> Nil {
+  assert_normal(
+    "function Made(b) { this.b = b }
+     function X(a) { return a === 'f' ? Made : a ? { Y: Made, tag: () => Made } : this }
+     const not = (make) => { try { make() } catch (e) { return e.name } };
+     [
+       (new new X('f')(1)).b, new new X('f')(2).b, (new new X('f')).constructor === Made,
+       new new X(1).Y(3).b, new new X(1).tag`t`(4).b, typeof new new X(1).Y,
+       not(() => new new X), not(() => new new X(1)), not(() => new new RegExp),
+       not(() => new Function('new new X(1) = 1')),
+     ].join()",
+    KStr("1,2,true,3,4,object,TypeError,TypeError,TypeError,SyntaxError"),
+  )
+}
+
+pub fn new_of_new_target_test() -> Nil {
+  assert_normal(
+    "class K {
+       constructor(deep) { this.deep = deep; if (deep) this.in = new new.target(deep - 1); if (deep === 1) this.of = new new.target.Of(7).v }
+     }
+     K.Of = class { constructor(v) { this.v = v } };
+     class L extends K {}
+     JSON.stringify(new L(2)) + (new L(1).in instanceof L)",
+    KStr("{\"deep\":2,\"in\":{\"deep\":1,\"in\":{\"deep\":0},\"of\":7}}true"),
+  )
+}
+
 pub fn new_target_basic_test() -> Nil {
   assert_normal_number(
     "let r;
