@@ -58,15 +58,9 @@ pub fn deserialize_rejects_foreign_term_test() {
   assert result == Error(MalformedBinary)
 }
 
-pub fn deserialize_rejects_wrong_version_test() {
-  let result: Result(engine.Engine(Nil), _) =
-    engine.deserialize(<<"arc-engine":utf8, 999_999:32, 131, 106>>)
-  assert result == Error(IncompatibleSnapshot)
-}
-
 pub fn deserialize_rejects_corrupt_payload_behind_header_test() {
   let result: Result(engine.Engine(Nil), _) =
-    engine.deserialize(<<"arc-engine":utf8, 4:32, 1, 2, 3>>)
+    engine.deserialize(<<"arc-engine":utf8, 4:128, 1, 2, 3>>)
   assert result == Error(IncompatibleSnapshot)
 }
 

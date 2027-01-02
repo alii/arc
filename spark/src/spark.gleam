@@ -189,11 +189,16 @@ fn pack(functions: List(JsVal)) -> BitArray
 fn unpack(data: BitArray) -> List(JsVal)
 
 /// a Compiled as bytes, which `load` reads back much faster than `compile`
-/// makes a new one
+/// makes a new one. `build` is what the host tells builds of spark and arc apart
+/// by
 pub fn save(
   compiled: Compiled(host),
+  build build: BitArray,
 ) -> Result(BitArray, snapshot.SnapshotError) {
-  use image <- result.map(engine.serialize_with_builtins(compiled.engine))
+  use image <- result.map(engine.serialize_with_builtins(
+    compiled.engine,
+    build:,
+  ))
   let factories =
     list.filter_map(shipped_sources, fn(shipped) {
       dict.get(compiled.factories, shipped.1)
@@ -202,16 +207,19 @@ pub fn save(
   <<bit_array.byte_size(functions):32, functions:bits, image:bits>>
 }
 
-/// `data` has to come from `save` in the very same build of spark and arc. As
-/// with any erlang term, never load what someone else could have written
+/// `data` has to come from `save` in the very same build of spark and arc, which
+/// only `build` shows. As with any erlang term, never load what someone else
+/// could have written
 pub fn load(
   data: BitArray,
+  build build: BitArray,
 ) -> Result(Compiled(host), snapshot.DeserializeError) {
   let assert <<size:32, functions:bytes-size(size), image:bits>> = data
   let assert [bootstrap, ..factories] = unpack(functions)
   use engine <- result.map(engine.deserialize_with_builtins(
     image,
     host_hooks.none(),
+    build:,
   ))
   let factories =
     list.map2(shipped_sources, factories, fn(shipped, factory) {

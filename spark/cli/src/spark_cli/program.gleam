@@ -96,12 +96,12 @@ pub fn compiled() -> Compiled(Nil) {
       let assert Ok(compiled) = spark.compile(blank_engine())
       compiled
     },
-    fn(compiled) {
-      let assert Ok(data) = spark.save(compiled)
+    fn(compiled, build) {
+      let assert Ok(data) = spark.save(compiled, build:)
       data
     },
-    fn(data) {
-      let assert Ok(compiled) = spark.load(data)
+    fn(data, build) {
+      let assert Ok(compiled) = spark.load(data, build:)
       compiled
     },
   )
@@ -114,8 +114,8 @@ fn in_a_process_of_its_own(work: fn() -> a) -> a
 @external(erlang, "spark_cli_ffi", "compiled_js")
 fn compiled_js(
   compile: fn() -> Compiled(Nil),
-  save: fn(Compiled(Nil)) -> BitArray,
-  load: fn(BitArray) -> Compiled(Nil),
+  save: fn(Compiled(Nil), BitArray) -> BitArray,
+  load: fn(BitArray, BitArray) -> Compiled(Nil),
 ) -> Compiled(Nil)
 
 fn finish(rt: Runtime(Nil), running: Running) -> Nil {

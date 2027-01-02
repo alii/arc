@@ -161,12 +161,25 @@ pub fn a_loaded_engine_grows_and_collects_test() {
   assert seen == "'1,2,31,2,3'"
 }
 
-pub fn an_engine_saved_over_other_builtins_is_refused_test() {
-  let assert <<"arc-engine":utf8, version:32, print:128, rest:bits>> =
-    saved(started("var n = 1; n"))
-  let other = <<"arc-engine":utf8, version:32, { print + 1 }:128, rest:bits>>
-  let result: Result(Engine(Nil), _) = engine.deserialize(other)
-  assert result == Error(IncompatibleSnapshot)
+pub fn an_engine_saved_by_another_build_is_refused_test() {
+  let eng = started("var n = 1; n")
+  assert refused(engine.deserialize(from_another_build(saved(eng))))
+  assert refused(
+    engine.deserialize_with_builtins(
+      saved_with_builtins(eng),
+      rt_helpers.quiet_hooks(),
+      build: <<"another":utf8>>,
+    ),
+  )
+}
+
+fn from_another_build(image: BitArray) -> BitArray {
+  let assert <<"arc-engine":utf8, print:128, rest:bits>> = image
+  <<"arc-engine":utf8, { print + 1 }:128, rest:bits>>
+}
+
+fn refused(loaded: Result(Engine(Nil), snapshot.DeserializeError)) -> Bool {
+  loaded == Error(IncompatibleSnapshot)
 }
 
 @external(erlang, "rt_helpers_ffi", "in_another_process")
@@ -204,8 +217,16 @@ pub fn a_shared_engine_can_be_saved_test() {
 }
 
 fn saved_with_builtins(eng: Engine(Nil)) -> BitArray {
-  let assert Ok(data) = engine.serialize_with_builtins(eng)
+  let assert Ok(data) =
+    engine.serialize_with_builtins(eng, build: snapshot.this_build())
   data
+}
+
+fn with_builtins(
+  data: BitArray,
+) -> Result(Engine(Nil), snapshot.DeserializeError) {
+  let build = snapshot.this_build()
+  engine.deserialize_with_builtins(data, rt_helpers.quiet_hooks(), build:)
 }
 
 pub fn an_engine_saved_with_its_builtins_works_the_same_test() {
@@ -221,9 +242,7 @@ pub fn an_engine_saved_with_its_builtins_works_the_same_test() {
     "[a.bump(), seen.get(a), [1, 2].last(), typeof ''.trim, s === Symbol.for('mine'),
       [3, 1, 2].sort() instanceof Array, JSON.stringify({ d: new Date(0) }), /b+/.exec('abbc')[0],
       (() => { try { null.x } catch (e) { return e instanceof TypeError } })()].join()"
-  let hooks = rt_helpers.quiet_hooks()
-  let assert Ok(back) =
-    engine.deserialize_with_builtins(saved_with_builtins(eng), hooks)
+  let assert Ok(back) = with_builtins(saved_with_builtins(eng))
   let #(seen, back) = run(back, after)
   assert seen == run(eng, after).0
   let #(seen, _) = run(engine.collect_garbage(back), after)
@@ -242,22 +261,14 @@ pub fn many_functions_come_back_test() {
   let all =
     "var sum = 0; for (let i = 0; i < 700; i++) sum += globalThis['f' + i](1)(); sum"
   assert same_after_saving(functions, all) == "245350"
-  let assert Ok(back) =
-    engine.deserialize_with_builtins(
-      saved_with_builtins(started(functions)),
-      rt_helpers.quiet_hooks(),
-    )
+  let assert Ok(back) = with_builtins(saved_with_builtins(started(functions)))
   assert run(back, all).0 == "245350"
 }
 
 pub fn an_engine_saved_with_or_without_builtins_loads_only_as_that_test() {
   let eng = started("var n = 1; n")
-  let without: Result(Engine(Nil), _) =
-    engine.deserialize(saved_with_builtins(eng))
-  assert without == Error(IncompatibleSnapshot)
-  let with: Result(Engine(Nil), _) =
-    engine.deserialize_with_builtins(saved(eng), rt_helpers.quiet_hooks())
-  assert with == Error(IncompatibleSnapshot)
+  assert refused(engine.deserialize(saved_with_builtins(eng)))
+  assert refused(with_builtins(saved(eng)))
 }
 
 pub fn a_saved_engine_cut_short_is_refused_test() {
