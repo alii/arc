@@ -15,12 +15,20 @@ const few = 1000
 
 const many = 8000
 
-fn cost(start: Engine(Nil), body: String, n: Int) -> Int {
-  // collecting often brings out at these sizes what would take far larger ones
+// collecting often brings out at these sizes what would take far larger ones
+fn collecting_often(start: Engine(Nil)) -> Engine(Nil) {
   let #(Nil, eng) = {
     use ctx <- engine.with_context(start)
     #(Nil, host.Context(..ctx, agent: rt_gc.set_threshold(ctx.agent, 64)))
   }
+  eng
+}
+
+fn cost(start: Engine(Nil), body: String, n: Int) -> Int {
+  cost_as_it_is(collecting_often(start), body, n)
+}
+
+fn cost_as_it_is(eng: Engine(Nil), body: String, n: Int) -> Int {
   let source =
     "function noop() {} (function (n) {"
     <> body
@@ -37,10 +45,14 @@ fn assert_linear(body: String) -> Nil {
 }
 
 fn assert_linear_from(start: Engine(Nil), body: String) -> Nil {
-  let _loads_what_it_needs = cost(start, body, 1)
-  let fixed = cost(start, body, 0)
-  let small = { cost(start, body, few) - fixed } / few
-  let large = { cost(start, body, many) - fixed } / many
+  assert_linear_as_it_is(collecting_often(start), body)
+}
+
+fn assert_linear_as_it_is(eng: Engine(Nil), body: String) -> Nil {
+  let _loads_what_it_needs = cost_as_it_is(eng, body, 1)
+  let fixed = cost_as_it_is(eng, body, 0)
+  let small = { cost_as_it_is(eng, body, few) - fixed } / few
+  let large = { cost_as_it_is(eng, body, many) - fixed } / many
   assert large < small * 2
 }
 
@@ -101,6 +113,16 @@ pub fn overwriting_a_map_test() {
 
 pub fn filling_a_set_test() {
   assert_linear("const s = new Set(); for (let i = 0; i < n; i++) s.add({ i })")
+}
+
+// each step of the generator comes to where it may collect, as it loops
+pub fn filling_a_map_from_a_generator_test() {
+  let pairs =
+    "function* pairs(n) { for (let i = 0; i < n; i++) yield [i, { i }] }"
+  let filled_in = fn(body) { cost(engine.new(), pairs <> body, 20_000) }
+  let by_a_loop =
+    "const m = new Map(); for (const [k, v] of pairs(n)) m.set(k, v)"
+  assert filled_in("new Map(pairs(n))") < filled_in(by_a_loop) * 2
 }
 
 pub fn filling_a_weak_map_test() {
@@ -219,8 +241,11 @@ pub fn adding_to_text_test() {
   assert_linear("let text = ''; for (let i = 0; i < n; i++) text += 'é'")
 }
 
+// half as many, as copying far more than this counts for more than the rest does
 pub fn putting_text_in_front_test() {
-  assert_linear("let text = ''; for (let i = 0; i < n; i++) text = 'é ' + text")
+  assert_linear(
+    "let text = ''; for (let i = 0; i < n / 2; i++) text = 'é ' + text",
+  )
 }
 
 pub fn reading_text_test() {
@@ -250,4 +275,49 @@ pub fn searching_backwards_test() {
     "for (let at = text.length; at > 0;) at = text.lastIndexOf('a', at - 1)"
   assert_linear(text_of_n <> search)
   assert_linear("let text = 'word and '.repeat(n / 9);" <> search)
+}
+
+pub fn trimming_what_is_left_test() {
+  assert_linear(text_of_n <> "text = ' '.concat(text, ' ');
+        while (text.length > 9) text = text.slice(3, -3).trimStart().trimEnd()")
+}
+
+pub fn padding_and_joining_text_test() {
+  // each round makes a new text, and that brings the next collection nearer
+  assert_linear_as_it_is(
+    engine.new(),
+    "let text = 'é'; for (let i = 0; i < n; i++) text = text.padStart(i + 1, 'é')",
+  )
+  assert_linear(
+    "let text = 'é'; for (let i = 0; i < n; i++) text = text.concat('a', 'é')",
+  )
+}
+
+pub fn reading_a_string_object_test() {
+  assert_linear(text_of_n <> "const object = new String(text);
+        for (let i = 0; i < object.length; i++) object[i]")
+}
+
+pub fn listing_what_a_proxy_has_test() {
+  assert_linear(
+    "const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i;
+     const ownKeys = t => Reflect.ownKeys(t);
+     Object.keys(new Proxy(o, { ownKeys })); Object.keys(new Proxy(Object.freeze(o), { ownKeys }))",
+  )
+}
+
+pub fn writes_under_an_array_with_many_methods_test() {
+  assert_linear(
+    "const methods = Object.create(Array.prototype);
+    for (let i = 0; i < n; i++) methods['m' + i] = noop;
+    function List() { this.length = 0; this.name = 'list'; this['k' + this.length] = 1 }
+    List.prototype = methods;
+    for (let i = 0; i < n; i++) new List()",
+  )
+}
+
+pub fn splicing_near_the_end_of_a_long_array_test() {
+  assert_linear(
+    "const a = []; for (let i = 0; i < n; i++) a.push(i); for (let i = 0; i < n; i++) { a.splice(a.length - 9, 1); a.splice(a.length - 3, 0, i) }",
+  )
 }

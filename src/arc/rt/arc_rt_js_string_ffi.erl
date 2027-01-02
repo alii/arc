@@ -10,20 +10,25 @@
 %% TODO(Deviation): indexes by codepoint, js wants utf-16 code units
 -module(arc_rt_js_string_ffi).
 -export([from_text/1, from_text_of/3, text/1, length/1, is_str/1,
-         codepoint_at/2, char_at/2, substring/3, concat/2, concat_loose/2,
+         codepoint_at/2, codepoint_at/3, char_at/2, char_at/3, substring/3,
+         concat/2, concat_loose/2,
          index_of/3, last_index_of/3, byte_offset/2, index_at/2, byte_slice/3,
-         chars/1, from_ascii_codes/1, split/3, normalize/2, compare/2]).
+         char/1, chars/1, char_array/1, from_char_codes/1, split/3, normalize/2, compare/2,
+         trim/1, trim_start/1, trim_end/1]).
 -compile({no_auto_import, [length/1]}).
 
 -include("arc_rt_layout.hrl").
 
--compile({inline, [place/2, mark/2, whole/1, indexed/4]}).
+-compile({inline, [place/2, mark/2, whole/1, indexed/4, next_mark/1]}).
 
 -define(STRIDE, ?UNINDEXED_LEN).
 -define(STRIDE_BITS, 5).
 -define(MARK_BYTES, 4).
 %% bytes of ascii at the start that are worth a wider index
 -define(LONG_ASCII, 64).
+%% the most bytes that are split with a list of all the pieces
+-define(AT_ONCE, 65536).
+-define(FEW_PIECES, 16).
 %% a slice up to this long gets an index of its own, a longer one shares
 -define(OWN_INDEX, 256).
 -define(ASCII_HI_MASK, 16#80808080808080).
@@ -36,6 +41,8 @@ from_text(Bin) when is_binary(Bin) ->
 
 %% every character of Bin is one of A's or of B's
 from_text_of(Bin, A, B) when is_binary(A), is_binary(B) -> Bin;
+from_text_of(Bin, Bin, _) -> Bin;
+from_text_of(Bin, {?STR_TAG, Bin, _, _} = A, _) -> A;
 from_text_of(Bin, _, _) -> from_text(Bin).
 
 %% text that isn't all ascii, where the first Ascii bytes are
@@ -151,7 +158,31 @@ skip(<<_, R/binary>>, N, Off) -> skip(R, N - 1, Off + 1).
 
 %% the text from a byte offset, both ends on a boundary
 byte_slice(B, Off, Size) when is_binary(B) -> ?PIECE(B, Off, Size);
-byte_slice({?STR_TAG, B, _, _}, Off, Size) -> from_text(binary:part(B, Off, Size)).
+byte_slice({?STR_TAG, B, _, _} = S, 0, Size) when Size =:= byte_size(B) -> S;
+byte_slice({?STR_TAG, B, _, _}, Off, Size) when Size =< ?OWN_INDEX ->
+    from_text(?PIECE(B, Off, Size));
+byte_slice({?STR_TAG, B, _, Index} = S, Off, Size) ->
+    Part = ?PIECE(B, Off, Size),
+    Start = index_at(S, Off),
+    case index_at(S, Off + Size) - Start of
+        Size -> Part;
+        N -> {?STR_TAG, Part, N, sliced(Index, Start, Off, N)}
+    end.
+
+trim(B) when is_binary(B) -> arc_rt_utf8_ffi:trim_js_ws(B);
+trim({?STR_TAG, B, _, _} = S) ->
+    From = arc_rt_utf8_ffi:trim_leading_js_ws(B),
+    Kept = arc_rt_utf8_ffi:trim_trailing_js_ws(From),
+    byte_slice(S, byte_size(B) - byte_size(From), byte_size(Kept)).
+
+trim_start(B) when is_binary(B) -> arc_rt_utf8_ffi:trim_leading_js_ws(B);
+trim_start({?STR_TAG, B, _, _} = S) ->
+    Size = byte_size(arc_rt_utf8_ffi:trim_leading_js_ws(B)),
+    byte_slice(S, byte_size(B) - Size, Size).
+
+trim_end(B) when is_binary(B) -> arc_rt_utf8_ffi:trim_trailing_js_ws(B);
+trim_end({?STR_TAG, B, _, _} = S) ->
+    byte_slice(S, 0, byte_size(arc_rt_utf8_ffi:trim_trailing_js_ws(B))).
 
 %% codepoint index of byte offset Off, Off on a boundary
 index_at(B, Off) when is_binary(B) -> Off;
@@ -203,17 +234,24 @@ count(_, 0, N) -> N;
 count(<<C, R/binary>>, Size, N) when C band 16#C0 =:= 16#80 -> count(R, Size - 1, N);
 count(<<_, R/binary>>, Size, N) -> count(R, Size - 1, N + 1).
 
-codepoint_at(B, I) when is_binary(B) ->
+codepoint_at(S, I) ->
+    case codepoint_at(S, I, ?NONE) of
+        ?NONE -> ?NONE;
+        C -> {?SOME, C}
+    end.
+
+%% Otherwise is for an index past either end
+codepoint_at(B, I, Otherwise) when is_binary(B) ->
     case B of
-        <<_:I/binary, C, _/binary>> -> {?SOME, C};
-        _ -> ?NONE
+        <<_:I/binary, C, _/binary>> -> C;
+        _ -> Otherwise
     end;
-codepoint_at({?STR_TAG, B, Len, Index}, I) when I >= 0, I < Len ->
+codepoint_at({?STR_TAG, B, Len, Index}, I, _) when I >= 0, I < Len ->
     Place = place(Index, I),
     Base = ?PLACE_BASE(Place),
     <<_:Base/binary, R/binary>> = B,
-    {?SOME, codepoint_after(R, ?PLACE_AFTER(Place))};
-codepoint_at(_, _) -> ?NONE.
+    codepoint_after(R, ?PLACE_AFTER(Place));
+codepoint_at(_, _, Otherwise) -> Otherwise.
 
 codepoint_after(<<W1:56, W2:56, W3:56, W4:56, R/binary>>, N) when N >= 28 ->
     codepoint_after(R, N - ?STARTS(W1, W2, W3, W4));
@@ -226,9 +264,15 @@ codepoint_after(<<C/utf8, _/binary>>, 0) -> C;
 codepoint_after(<<_, R/binary>>, N) -> codepoint_after(R, N - 1).
 
 char_at(S, I) ->
-    case codepoint_at(S, I) of
-        {?SOME, C} -> {?SOME, char(C)};
-        ?NONE -> ?NONE
+    case char_at(S, I, ?NONE) of
+        ?NONE -> ?NONE;
+        Char -> {?SOME, Char}
+    end.
+
+char_at(S, I, Otherwise) ->
+    case codepoint_at(S, I, -1) of
+        -1 -> Otherwise;
+        C -> char(C)
     end.
 
 char(C) when C < 16#80 -> ?ASCII_CHAR(C);
@@ -241,23 +285,95 @@ chars(<<A, B, C, D, R/binary>>) when (A bor B bor C bor D) < 16#80 ->
 chars(<<C/utf8, R/binary>>) -> [char(C) | chars(R)];
 chars(<<>>) -> [].
 
-from_ascii_codes([C]) when is_integer(C), C >= 0, C < 16#80 -> {?SOME, ?ASCII_CHAR(C)};
-from_ascii_codes(Codes) ->
-    case lists:all(fun(C) -> is_integer(C) andalso C >= 0 andalso C < 16#80 end, Codes) of
-        true -> {?SOME, list_to_binary(Codes)};
-        false -> ?NONE
+%% §22.1.2.1 the string of some utf-16 code units, or miss if they aren't all
+%% integers. Half a surrogate pair becomes U+FFFD
+from_char_codes(Codes) ->
+    case all_ascii(Codes) of
+        true -> list_to_binary(Codes);
+        false -> from_units(Codes, <<>>)
     end.
 
-%% the first Lim pieces between occurrences of the text Sep
+all_ascii([C | Codes]) when ?IS_INT(C), C >= 0, C < 16#80 -> all_ascii(Codes);
+all_ascii(Codes) -> Codes =:= [].
+
+from_units([C | Codes], Acc) when ?IS_INT(C) ->
+    case C band 16#FFFF of
+        High when High >= 16#D800, High < 16#DC00 -> pair(High, Codes, Acc);
+        Low when Low >= 16#DC00, Low < 16#E000 -> from_units(Codes, <<Acc/binary, 16#FFFD/utf8>>);
+        Unit -> from_units(Codes, <<Acc/binary, Unit/utf8>>)
+    end;
+from_units([], Acc) -> from_text(?SETTLED(Acc));
+from_units(_, _) -> miss.
+
+pair(High, [C | Codes], Acc) when ?IS_INT(C), (C band 16#FC00) =:= 16#DC00 ->
+    Low = C band 16#3FF,
+    from_units(Codes, <<Acc/binary, (16#10000 + ((High band 16#3FF) bsl 10) + Low)/utf8>>);
+pair(_, Codes, Acc) -> from_units(Codes, <<Acc/binary, 16#FFFD/utf8>>).
+
+%% the first Lim pieces between occurrences of the text Sep, as a tree array
 split(S, <<>>, Lim) ->
     B = text(S),
-    chars(case byte_size(B) > Lim of
+    Chars = case byte_size(B) > Lim of
         true -> arc_rt_utf8_ffi:slice(B, 0, Lim);
         false -> B
-    end);
-split(S, Sep, Lim) when is_binary(S) -> arc_rt_utf8_ffi:split(S, Sep, Lim);
-split({?STR_TAG, B, _, _}, Sep, Lim) ->
-    [from_text(Part) || Part <- arc_rt_utf8_ffi:split(B, Sep, Lim)].
+    end,
+    char_array(Chars);
+split(S, Sep, Lim) when is_binary(S), (byte_size(S) =< ?AT_ONCE orelse Lim =< ?FEW_PIECES) ->
+    arc_tree_array_ffi:from_list(arc_rt_utf8_ffi:split(S, Sep, Lim));
+split(S, Sep, Lim) when is_binary(S) -> split_long(S, fun(Parts) -> Parts end, Sep, Lim);
+split({?STR_TAG, B, _, _} = S, Sep, Lim) ->
+    Strings = fun([Whole]) when Whole =:= B -> [S];
+                 (Parts) -> [from_text(Part) || Part <- Parts]
+              end,
+    case byte_size(B) =< ?AT_ONCE orelse Lim =< ?FEW_PIECES of
+        true -> arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)));
+        false -> split_long(B, Strings, Sep, Lim)
+    end.
+
+%% never has all the pieces in a list, which takes about as much memory as they do
+split_long(B, Strings, Sep, Lim) ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            Pieces = arc_tree_array_ffi:from_parts(
+                       fun(done) -> done;
+                          (State) ->
+                              {Parts, State1} = arc_rt_utf8_ffi:next_parts(State),
+                              {Strings(Parts), State1}
+                       end, {B, Sep, 0, 0, Lim}),
+            case arc_tree_array_ffi:size(Pieces) of
+                1 -> arc_tree_array_ffi:from_list(Strings([B]));
+                %% so that they don't keep the whole text
+                Few when Few =< ?FEW_PIECES ->
+                    Own = [own(Piece) || Piece <- arc_tree_array_ffi:to_list(Pieces)],
+                    arc_tree_array_ffi:from_list(Own);
+                _ -> Pieces
+            end;
+        %% atomvm has no binary:matches
+        _ -> arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)))
+    end.
+
+own(S) when is_binary(S) -> arc_bytes_ffi:own(S);
+own({?STR_TAG, B, Len, Index}) -> {?STR_TAG, arc_bytes_ffi:own(B), Len, Index}.
+
+%% the characters as a TreeArray
+char_array({?STR_TAG, B, _, _}) -> char_array(B);
+char_array(B) when byte_size(B) > ?AT_ONCE ->
+    arc_tree_array_ffi:from_parts(fun some_chars/1, B);
+char_array(B) -> arc_tree_array_ffi:from_list(chars(B)).
+
+some_chars(<<>>) -> done;
+some_chars(B) when byte_size(B) =< ?AT_ONCE -> {chars(B), <<>>};
+some_chars(B) ->
+    At = char_start(B, ?AT_ONCE),
+    <<Some:At/binary, Rest/binary>> = B,
+    {chars(Some), Rest}.
+
+%% the last place up to At where a character begins
+char_start(B, At) ->
+    case B of
+        <<_:At/binary, C, _/binary>> when C band 16#C0 =:= 16#80 -> char_start(B, At - 1);
+        _ -> At
+    end.
 
 %% no form changes ascii
 normalize(S, _) when is_binary(S) -> S;
@@ -270,9 +386,32 @@ normalize({?STR_TAG, B, _, _}, <<"NFD">>) -> from_text(unicode:characters_to_nfd
 normalize({?STR_TAG, B, _, _}, <<"NFKC">>) -> from_text(unicode:characters_to_nfkc_binary(B));
 normalize({?STR_TAG, B, _, _}, <<"NFKD">>) -> from_text(unicode:characters_to_nfkd_binary(B)).
 
-%% the first character that nfc can move or join to another is U+0300, whose
-%% lead byte is 0xCC
+%% the first character that nfc can change, move or join to the one before is
+%% U+0300, whose lead byte is 16#CC
+-define(MAY_BE_PAST_CB(W),
+        (((W) bsr 5) band ((W) bsr 4)
+         band (((W) bsr 3) bor ((W) bsr 2) bor (((W) bsr 1) band (W)))
+         band 16#04040404040404)).
+
+%% whether text is its own nfc for sure. Past that come the greek, cyrillic, kana,
+%% han and hangul it leaves alone, some punctuation and the emoji
+is_composed(<<W1:56, W2:56, R/binary>>)
+    when ?MAY_BE_PAST_CB(W1) =:= 0, ?MAY_BE_PAST_CB(W2) =:= 0 ->
+    is_composed(R);
 is_composed(<<C, R/binary>>) when C < 16#CC -> is_composed(R);
+is_composed(<<C1, C2, R/binary>>)
+    when C1 >= 16#CF, C1 =< 16#D1; C1 =:= 16#CE, C2 =/= 16#87 ->
+    is_composed(R);
+is_composed(<<C1, C2, C3, R/binary>>)
+    when C1 >= 16#E4, C1 =< 16#E9; C1 =:= 16#EB; C1 =:= 16#EC;
+         C1 =:= 16#EA, C2 >= 16#B0; C1 =:= 16#ED, C2 < 16#9E;
+         C1 =:= 16#E3, C2 =:= 16#80, C3 < 16#AA; C1 =:= 16#E3, C2 =:= 16#82, C3 < 16#99;
+         C1 =:= 16#E3, C2 =/= 16#80, C2 =/= 16#82;
+         C1 =:= 16#E2, C2 =:= 16#80, C3 >= 16#82; C1 =:= 16#E2, C2 =:= 16#82;
+         C1 =:= 16#E2, C2 >= 16#94, C2 =< 16#9F;
+         C1 =:= 16#EF, C2 >= 16#BC; C1 =:= 16#EF, C2 =:= 16#B8, C3 =:= 16#8F ->
+    is_composed(R);
+is_composed(<<16#F0, 16#9F, _:16, R/binary>>) -> is_composed(R);
 is_composed(<<>>) -> true;
 is_composed(_) -> false.
 
@@ -288,10 +427,18 @@ order(_, _) -> 0.
 %% caller clamps: 0 =< Start, 0 =< N, Start + N =< len
 substring(_, _, N) when N =< 0 -> <<>>;
 substring(B, Start, N) when is_binary(B) -> ?PIECE(B, Start, N);
+substring({?STR_TAG, _, N, _} = S, 0, N) -> S;
+substring({?STR_TAG, B, _, _} = S, Start, N) when N =< ?STRIDE ->
+    From = byte_offset(S, Start),
+    <<_:From/binary, R/binary>> = B,
+    case skip(R, N, 0) of
+        N -> ?PIECE(B, From, N);
+        Size -> {?STR_TAG, ?PIECE(B, From, Size), N, 0}
+    end;
 substring({?STR_TAG, B, _, Index} = S, Start, N) ->
     From = byte_offset(S, Start),
     Size = byte_offset(S, Start + N) - From,
-    Part = binary:part(B, From, Size),
+    Part = ?PIECE(B, From, Size),
     if
         Size =:= N -> Part;
         N =< ?OWN_INDEX -> tag(Part, 0);
@@ -307,28 +454,36 @@ sliced(Index, Start, From, N) ->
     First1 = First - Start + Before * ?STRIDE,
     Count = (N - First1) bsr ?STRIDE_BITS + 1,
     {Ascii1, First1, Base - From,
-     binary:part(Marks, Before * ?MARK_BYTES, Count * ?MARK_BYTES)}.
+     ?PIECE(Marks, (Before * ?MARK_BYTES), (Count * ?MARK_BYTES))}.
 
 whole(Marks) when is_binary(Marks) -> {0, 0, 0, Marks};
 whole(Ascii) when is_integer(Ascii) -> {Ascii, Ascii, 0, <<Ascii:32>>};
 whole(Index) -> Index.
 
 concat(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
+concat(<<>>, B) -> B;
+concat(A, <<>>) -> A;
 concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A) ->
     LA = byte_size(A),
     {?STR_TAG, ?JOINED(A, TB), LA + LB, case LA + LB =< ?STRIDE of
         true -> 0;
         false -> after_ascii(LA, Index)
     end};
-concat({?STR_TAG, TA, LA, Index}, B) ->
-    TB = text(B),
-    LB = length(B),
+concat({?STR_TAG, TA, LA, Index}, B) when is_binary(B) ->
+    added(TA, LA, Index, B, byte_size(B));
+concat({?STR_TAG, TA, LA, Index}, {?STR_TAG, TB, LB, IndexB})
+  when LA < LB, LA + LB > ?STRIDE, not is_integer(IndexB) ->
     Text = ?JOINED(TA, TB),
-    {?STR_TAG, Text, LA + LB, case LA + LB =< ?STRIDE of
-        true -> 0;
-        false when LA < LB, not is_binary(B), not is_integer(element(4, B)) ->
-            before(Index, TA, LA, element(4, B), Text);
-        false -> extended(Index, TA, LA, TB, LB)
+    {?STR_TAG, Text, LA + LB, before(Index, TA, LA, IndexB, Text)};
+concat({?STR_TAG, TA, LA, Index}, {?STR_TAG, TB, LB, _}) -> added(TA, LA, Index, TB, LB).
+
+added(TA, LA, Index, TB, LB) ->
+    Text = ?JOINED(TA, TB),
+    Len = LA + LB,
+    {?STR_TAG, Text, Len, case next_mark(Index) of
+        _ when Len =< ?STRIDE -> 0;
+        Next when Next > Len -> Index;
+        Next -> extended(Index, TA, LA, TB, Next)
     end}.
 
 after_ascii(N, Ascii) when is_integer(Ascii) -> N + Ascii;
@@ -336,16 +491,12 @@ after_ascii(N, Index) ->
     {Ascii, First, Base, Marks} = whole(Index),
     {N + Ascii, N + First, N + Base, Marks}.
 
-%% A's index with marks for B added
-extended(Index, TA, LA, TB, LB) ->
-    case next_mark(Index) of
-        Next when Next > LA + LB -> Index;
-        Next ->
-            {Ascii, First, Base, Marks} = whole(Index),
-            {_, More} = marks(TB, Next - LA, byte_size(TA) - Base, []),
-            Packed = pack(More),
-            indexed(Ascii, First, Base, ?JOINED(Marks, Packed))
-    end.
+%% A's index with marks for B added, the first of which is for codepoint Next
+extended(Index, TA, LA, TB, Next) ->
+    {Ascii, First, Base, Marks} = whole(Index),
+    {_, More} = marks(TB, Next - LA, byte_size(TA) - Base, []),
+    Packed = pack(More),
+    indexed(Ascii, First, Base, ?JOINED(Marks, Packed)).
 
 %% the first codepoint that has no mark yet
 next_mark(Ascii) when is_integer(Ascii) -> Ascii + ?STRIDE;
@@ -375,20 +526,20 @@ before(IndexA, TA, LA, IndexB, Text) ->
             {Ascii, First, Base, ?JOINED(Packed, Marks)}
     end.
 
-%% codepoint index of the text Needle at or after cp From
-index_of(_, <<>>, From) -> {?SOME, From};
+%% codepoint index of the text Needle at or after cp From, or -1
+index_of(_, <<>>, From) -> From;
 index_of(Hay, Needle, From) ->
     case arc_rt_utf8_ffi:find(text(Hay), Needle, byte_offset(Hay, From)) of
-        nomatch -> ?NONE;
-        At -> {?SOME, index_at(Hay, At)}
+        nomatch -> -1;
+        At -> index_at(Hay, At)
     end.
 
 %% the same for the last one at cp From or before
-last_index_of(_, <<>>, From) -> {?SOME, From};
+last_index_of(_, <<>>, From) -> From;
 last_index_of(Hay, Needle, From) ->
     case arc_rt_utf8_ffi:find_last(text(Hay), Needle, byte_offset(Hay, From)) of
-        nomatch -> ?NONE;
-        At -> {?SOME, index_at(Hay, At)}
+        nomatch -> -1;
+        At -> index_at(Hay, At)
     end.
 
 %% either side may be a plain utf8 binary that was never checked

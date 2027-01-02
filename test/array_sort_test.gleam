@@ -24,6 +24,29 @@ pub fn a_comparator_sorts_any_length_and_keeps_ties_in_order_test() {
     == "'0'"
 }
 
+pub fn long_arrays_of_numbers_sort_like_short_ones_test() {
+  // more than 32,768 numbers are sorted outside the heap. A function that can't be
+  // followed gets called instead, for a second opinion
+  assert eval_string(
+      "var seed = 3, next = n => (seed = (seed * 16807) % 2147483647) % n, wrong = [];
+      var count = 0, up = (x, y) => (count++, x - y), down = (x, y) => (count++, y - x);
+      var kinds = [() => next(1e6) / 4 - 1e5, () => next(7) * 2 ** 52, i => -i];
+      kinds.forEach((kind, k) => {
+        var a = Array.from({ length: 32770 + k * 999 }, (_, i) => kind(i));
+        var all = a.toSorted((x, y) => x - y), back = a.toSorted((x, y) => y - x);
+        var b = k ? all : a.toSorted(up), c = k ? all.toReversed() : a.toSorted(down);
+        var sum = a.reduce((x, y) => x + y), before = a.slice(0, 9).join();
+        if (!all.every((v, i) => Object.is(v, b[i]) && (i === 0 || all[i - 1] <= v))) wrong.push(k, 'up');
+        if (!back.every((v, i) => v === c[i])) wrong.push(k, 'down');
+        if (all.length !== a.length || Math.abs(all.reduce((x, y) => x + y) - sum) > 1e-3 * Math.abs(sum)) wrong.push(k, 'sum');
+        if (a.slice(0, 9).join() !== before || a.sort((x, y) => x < y ? 1 : -1) !== a || !a.every((v, i) => v === back[i])) wrong.push(k, 'in place');
+        a.push(5); if (a.at(-1) !== 5 || a[32768] !== back[32768]) wrong.push(k, 'push');
+      });
+      wrong.join() + (count > 0)",
+    )
+    == "'true'"
+}
+
 pub fn without_a_comparator_everything_sorts_by_its_text_test() {
   assert eval_string(
       "var a = [10, 9, undefined, 'b', , 1, null, 'B', -1, , { toString: () => '95' }, true];

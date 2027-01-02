@@ -1,0 +1,17 @@
+const out = [], note = (name, x) => out.push(name + '=' + String(x));
+const fails = (name, f) => { try { note(name, f()); } catch (e) { note(name, e.name); } };
+const o = { a: 1, b: 2, 3: 'c' }; note('delete', [delete o.a, delete o.zz, delete o[3], Object.keys(o), 'a' in o, 'b' in o, 3 in o]);
+fails('undefined', () => delete undefined.x); fails('null', () => delete null[1]); note('primitive', [delete (5).x, delete 'abc'.x, delete true[1], delete Symbol.iterator.x]);
+note('text', [delete 'abc'[9], delete 'abc'[0], delete 'abc'.length]);
+fails('strict text', () => { 'use strict'; return delete 'abc'[0]; }); fails('strict frozen', () => { 'use strict'; return delete Object.freeze({ q: 1 }).q; }); note('frozen', delete Object.freeze({ q: 1 }).q);
+fails('strict missing', () => { 'use strict'; return delete Object.freeze({}).q; });
+const l = [1, 2, 3]; note('list', [delete l[1], delete l[9], delete l.length, l.length, 1 in l, 2 in l, 9 in l, 'length' in l, 'map' in l]); fails('strict length', () => { 'use strict'; return delete l.length; });
+const t = new Uint8Array(2); note('bytes', [delete t[5], delete t[0], 0 in t, 2 in t, -1 in t, '-0' in t, 'x' in t, 'fill' in t]); fails('strict bytes', () => { 'use strict'; return delete t[0]; });
+const f = function () {}; note('function', [delete f.name, 'name' in f, f.name, delete f.prototype, 'call' in f]);
+class S { static x = 1; static m() {} } note('class', [delete S.x, S.x, delete S.prototype, delete S.m, typeof S.m]);
+note('inherited', ['toString' in {}, 'toString' in Object.create(null), 'a' in Object.create({ a: undefined })]);
+for (const v of [1, 'x', null, undefined, true, 1n]) fails('in ' + String(v), () => 'x' in v); const y = Symbol('y'); note('symbol', [y in { [y]: 1 }, delete { [y]: 1 }[y]]);
+const p = new Proxy({ a: 1 }, { has: (t, k) => k === 'yes', deleteProperty: (t, k) => k === 'a' }); note('proxy', ['yes' in p, 'a' in p, delete p.a, delete p.b]); fails('strict proxy', () => { 'use strict'; return delete p.b; });
+const big = {}; for (let i = 0; i < 50; i++) big['k' + i] = i; for (let i = 0; i < 50; i += 2) delete big['k' + i]; note('big', [Object.keys(big).length, big.k1, big.k2, 'k2' in big, 'k3' in big]);
+const key = { toString() { out.push('asked'); return 'b'; } }; note('key', [key in o, delete o[key], key in o]); fails('super', () => ({ m() { return delete super.x; } }).m());
+console.log(out.join('\n'));
