@@ -1785,6 +1785,8 @@ entry(owned, N, Arity, 3) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, 
 -define(A2, X, Y).
 -define(A3, X, Y, Z).
 -define(A4, X, Y, Z, W).
+-define(A5, ?A4, P).
+-define(A6, ?A5, Q).
 -define(THIS_0_1, This, ?A1).
 -define(THIS_0_2, This, ?A2).
 -define(THIS_0_3, This, ?A3).
@@ -1794,6 +1796,10 @@ entry(owned, N, Arity, 3) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, 
 -define(THIS_1_2, ?E1, This, ?A2).
 -define(THIS_1_3, ?E1, This, ?A3).
 -define(THIS_1_4, ?E1, This, ?A4).
+-define(THIS_0_5, This, ?A5).
+-define(THIS_0_6, This, ?A6).
+-define(THIS_1_5, ?E1, This, ?A5).
+-define(THIS_1_6, ?E1, This, ?A6).
 -define(THIS_2_0, ?E2, This).
 -define(THIS_2_1, ?E2, This, ?A1).
 -define(THIS_2_2, ?E2, This, ?A2).
@@ -1803,6 +1809,8 @@ entry(owned, N, Arity, 3) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, 
 -define(NOTHING_1_2, ?E1, ?A2).
 -define(NOTHING_1_3, ?E1, ?A3).
 -define(NOTHING_1_4, ?E1, ?A4).
+-define(NOTHING_1_5, ?E1, ?A5).
+-define(NOTHING_1_6, ?E1, ?A6).
 -define(NOTHING_2_1, ?E2, ?A1).
 -define(NOTHING_2_2, ?E2, ?A2).
 -define(NOTHING_2_3, ?E2, ?A3).
@@ -1881,6 +1889,10 @@ entry(nothing, 0, 0, Count) when Count < 8 ->
 ?ENTRIES(this, 1, 2, {?E1}, [?A2 | _], ?THIS_1_2);
 ?ENTRIES(this, 1, 3, {?E1}, [?A3 | _], ?THIS_1_3);
 ?ENTRIES(this, 1, 4, {?E1}, [?A4 | _], ?THIS_1_4);
+?ENTRIES(this, 0, 5, _, [?A5 | _], ?THIS_0_5);
+?ENTRIES(this, 0, 6, _, [?A6 | _], ?THIS_0_6);
+?ENTRIES(this, 1, 5, {?E1}, [?A5 | _], ?THIS_1_5);
+?ENTRIES(this, 1, 6, {?E1}, [?A6 | _], ?THIS_1_6);
 ?ENTRIES(this, 2, 0, {?E2}, _, ?THIS_2_0);
 ?ENTRIES(this, 2, 1, {?E2}, [?A1 | _], ?THIS_2_1);
 ?ENTRIES(this, 2, 2, {?E2}, [?A2 | _], ?THIS_2_2);
@@ -1890,6 +1902,10 @@ entry(nothing, 0, 0, Count) when Count < 8 ->
 ?ENTRIES(nothing, 0, 2, _, [?A2 | _], ?A2);
 ?ENTRIES(nothing, 0, 3, _, [?A3 | _], ?A3);
 ?ENTRIES(nothing, 0, 4, _, [?A4 | _], ?A4);
+?ENTRIES(nothing, 0, 5, _, [?A5 | _], ?A5);
+?ENTRIES(nothing, 0, 6, _, [?A6 | _], ?A6);
+?ENTRIES(nothing, 1, 5, {?E1}, [?A5 | _], ?NOTHING_1_5);
+?ENTRIES(nothing, 1, 6, {?E1}, [?A6 | _], ?NOTHING_1_6);
 ?ENTRIES(nothing, 1, 0, {?E1}, _, ?E1);
 ?ENTRIES(nothing, 1, 1, {?E1}, [?A1 | _], ?NOTHING_1_1);
 ?ENTRIES(nothing, 1, 2, {?E1}, [?A2 | _], ?NOTHING_1_2);
@@ -1912,7 +1928,30 @@ entry(nothing, 0, 0, Count) when Count < 8 ->
 ?OWNED_ENTRIES(2, 1, {?E2}, [?A1 | _], ?OWNED_2_1);
 ?OWNED_ENTRIES(2, 2, {?E2}, [?A2 | _], ?OWNED_2_2);
 ?OWNED_ENTRIES(2, 3, {?E2}, [?A3 | _], ?OWNED_2_3);
+%% any other number of them
+entry(this, N, Arity, Extra) when Extra >= 0 ->
+    Unset = lists:duplicate(Extra, ?U),
+    fun(This, Args, F, Env, A, ?NEAR, C, _, _, _, Start) ->
+        ?START(list_to_tuple(captured(Env, N, [This | given(Args, Arity, Unset)])))
+    end;
+entry(nothing, N, Arity, Extra) when Extra >= 0 ->
+    Unset = lists:duplicate(Extra, ?U),
+    fun(This, Args, F, Env, A, ?NEAR, C, _, _, _, Start) ->
+        ?START(list_to_tuple(captured(Env, N, given(Args, Arity, Unset))))
+    end;
 entry(_, _, _, _) -> fun entry_general/14.
+
+%% one for each of Arity parameters
+given([V1, V2, V3, V4 | Args], Arity, Unset) when Arity >= 4 ->
+    [V1, V2, V3, V4 | given(Args, Arity - 4, Unset)];
+given(_, 0, Unset) -> Unset;
+given([V | Args], Arity, Unset) -> [V | given(Args, Arity - 1, Unset)];
+given([], Arity, Unset) -> [?U | given([], Arity - 1, Unset)].
+
+captured(_, 0, Locals) -> Locals;
+captured({?E1}, _, Locals) -> [?E1 | Locals];
+captured({?E2}, _, Locals) -> [?E2 | Locals];
+captured(Env, _, Locals) -> tuple_to_list(Env) ++ Locals.
 
 entry_general(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
     #func_template{arity = Arity, local_count = Count, lexical = Lexical} = F#frame.func,
