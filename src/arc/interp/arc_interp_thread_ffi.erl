@@ -1080,6 +1080,7 @@ edges(Op, Pc) ->
         {cmp_local_const_jump, _, _, _, Yes, No} -> {0, [Yes, No], []};
         {cmp_jump, _, Yes, No} -> {0, [Yes, No], []};
         {cmp_const_jump, _, _, Yes, No} -> {0, [Yes, No], []};
+        {switch_on, Cases, To} -> {0, [To | maps:values(Cases)], []};
         {gosub, To} -> {0, [To], [Pc + 1]};
         {push_try, Catch, {finally, Finally}} -> {1, [], [Catch, Finally]};
         {push_try, Catch, _} -> {1, [], [Catch]};
@@ -1187,6 +1188,7 @@ wants(Op) ->
         unary_op -> c;
         cmp_jump -> c;
         cmp_const_jump -> c;
+        switch_on -> c;
         bin_op_const -> c;
         bin_op_local -> c;
         bin_op_local_field -> c;
@@ -1885,6 +1887,9 @@ taking({cmp_jump, Op, Yes, No}, Pc, X) ->
     ?ARITH:compare(Op, stack, none, none, from(Yes, e, X), from(No, e, X), Pc);
 taking({cmp_const_jump, V, Op, Yes, No}, Pc, X) ->
     ?ARITH:compare(Op, const, none, compared(V), from(Yes, e, X), from(No, e, X), Pc);
+taking({switch_on, Cases, To}, _, X) ->
+    Targets = maps:map(fun(_, At) -> from(At, e, X) end, Cases),
+    ?ARITH:switch_on(Targets, from(To, e, X));
 taking({jump_if_false, To}, Pc, X) -> ?ARITH:branch(?ON(e), from(To, e, X));
 taking({jump_if_true, To}, Pc, X) -> ?ARITH:branch(from(To, e, X), ?ON(e));
 taking({jump_if_false_or_pop, To}, Pc, X) -> ?ARITH:branch(?ON(e), from(To, c, X));

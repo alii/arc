@@ -3,6 +3,7 @@ import arc/bytecode/key.{type PropertyKey}
 import arc/compiler/scope.{type Holder, type VisibleName, VisibleName}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -280,6 +281,8 @@ pub type Op {
   CmpJump(kind: binop.BinOp, then: Pc, otherwise: Pc)
   // [left] -> []
   CmpConstJump(value: JsVal, kind: binop.BinOp, then: Pc, otherwise: Pc)
+  // a switch whose cases are all constants: [val] -> []
+  SwitchOn(cases: Dict(JsVal, Pc), otherwise: Pc)
   GetLocalField(index: Int, key: PropertyKey)
   // [] -> [val, obj]
   GetLocalFieldKeep(index: Int, key: PropertyKey)
@@ -471,6 +474,7 @@ pub type IrOp {
   )
   IrCmpJump(kind: binop.BinOp, label: LabelId, when: Bool)
   IrCmpConstJump(value: JsVal, kind: binop.BinOp, label: LabelId, when: Bool)
+  IrSwitchOn(cases: Dict(JsVal, LabelId), otherwise: LabelId)
   IrIncLocalJump(index: Int, label: LabelId)
   IrJumpIfLocal(index: Int, label: LabelId, when: Bool)
   IrIncLocalCmpConstJump(

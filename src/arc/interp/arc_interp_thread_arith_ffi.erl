@@ -1,7 +1,7 @@
 %% threaded code for arithmetic, comparisons and the branches on them
 -module(arc_interp_thread_arith_ffi).
 -export([binop/6, fuses_put/1, binop_put/6, append/5, compare/7, step/6, step_compare/8,
-         of_type/4, branch/2, branch_local/4, unary/3]).
+         of_type/4, branch/2, branch_local/4, switch_on/2, unary/3]).
 
 -include("arc_interp_thread.hrl").
 
@@ -726,6 +726,47 @@ step_compare_general(T, St, ?ENV, Yes, No, P, I, By, Old, Op, Form, Right) ->
 %% T stays, for a target that wants it
 branch(Yes, No) when ?IS_OP(Yes), ?IS_OP(No) ->
     ?FN -> ?TRUTHY(T, branch_general(T, St, ?ENV, Yes, No, T)) end.
+
+%% goes to the one of Targets that is for T. Texts are looked up by their size first, as
+%% comparing two is the dear part
+switch_on(Targets, No) ->
+    {Texts, Others} = maps:fold(fun(Key, N, {Texts, Others}) ->
+        case text(Key) of
+            none -> {Texts, Others#{Key => N}};
+            Text ->
+                Size = byte_size(Text),
+                Alike = maps:get(Size, Texts, #{}),
+                {Texts#{Size => Alike#{Text => N}}, Others}
+        end
+    end, {#{}, #{}}, Targets),
+    switch_on(Texts, Others, No).
+
+switch_on(Texts, Others, No) when ?IS_OP(No) ->
+    fun(T, St, ?ENV) when is_binary(T) ->
+           case Texts of
+               #{byte_size(T) := #{T := N}} -> ?GO(N, T, St);
+               _ -> ?GO(No, T, St)
+           end;
+       (T, St, ?ENV) ->
+           case Others of
+               #{T := N} -> ?GO(N, T, St);
+               _ when is_float(T); is_tuple(T) -> switch_general(T, St, ?ENV, Texts, Others, No);
+               _ -> ?GO(No, T, St)
+           end
+    end.
+
+switch_general(T, St, ?ENV, Texts, Others, No) ->
+    N = case text(T) of
+        none when is_float(T), abs(T) =< ?MAX_SAFE_INT, trunc(T) == T ->
+            maps:get(trunc(T), Others, No);
+        none -> No;
+        Text -> maps:get(Text, maps:get(byte_size(Text), Texts, #{}), No)
+    end,
+    ?GO(N, T, St).
+
+text(V) when is_binary(V) -> V;
+text({?STR_TAG, Text, _, _}) -> Text;
+text(_) -> none.
 
 branch_local(I, Yes, No, P) when ?IS_OP(Yes), ?IS_OP(No) ->
     ?BY_REGISTER(I, Here, ?OP(begin
