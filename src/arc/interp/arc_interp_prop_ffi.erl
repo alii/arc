@@ -1,7 +1,7 @@
 %% property kernels for the interpreter; exports may answer miss, never raise
 -module(arc_interp_prop_ffi).
 -export([private_define/4, get_field/3, of_function/3, get_elem/3, put_field/5, put_elem/4, define_field/4,
-         new_object/4, get_global/3, put_global/6]).
+         new_object/4, get_global/3, put_global/6, knowing_indexless/2]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
@@ -277,6 +277,30 @@ elem_lacking(Cells, Proto, Idx) when Idx =< ?MAX_ARRAY_INDEX ->
         false -> miss
     end;
 elem_lacking(_, _, _) -> miss.
+
+%% the agent with ?CALLEES_INDEXLESS, if P is one of the two it is about in this realm and
+%% nothing stands against it
+knowing_indexless(St, P) when tuple_size(St) =:= ?AGENT_SIZE ->
+    Array = builtin_proto(St, ?REALM_ARRAY),
+    Object = builtin_proto(St, ?REALM_OBJECT),
+    Cells = element(?AGENT_CELLS, St),
+    case (P =:= Array orelse P =:= Object) andalso arena_get(Array, Cells) of
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, 0}, {?SOME, Object}, _, _, _} ->
+            case has_no_index(arena_get(Object, Cells)) of
+                true ->
+                    St1 = arc_rt_store_ffi:watched(Object, arc_rt_store_ffi:watched(Array, St)),
+                    Callees = ?STORED(?STORE_CALLEES, St1),
+                    ?SET_STORED(?STORE_CALLEES, St1,
+                                arc_rt_callees_ffi:without_elements(Array, Object, Callees));
+                false -> St
+            end;
+        _ -> St
+    end.
+
+%% nor anything above it
+has_no_index({?SOBJECT_TAG, Kind, ?NONE, Props, ?ELEMS_NONE, _}) when ?IS_PLAIN_KIND(Kind) ->
+    not lists:any(fun(Slot) -> ?IS_INDEX_SLOT(Slot) end, maps:keys(Props));
+has_no_index(_) -> false.
 
 -compile({inline, [elem_read/2, elem_overwrite/3, string_proto/1, builtin_proto/2,
                    with_elements/5]}).
