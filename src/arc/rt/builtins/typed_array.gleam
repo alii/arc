@@ -239,10 +239,10 @@ pub fn dispatch(
         st,
         "Constructor " <> typed_array_name(kind) <> " requires 'new'",
       )
-    TypedArrayGetBuffer -> get_buffer(st, this)
-    TypedArrayGetByteLength -> get_byte_length(st, this)
-    TypedArrayGetByteOffset -> get_byte_offset(st, this)
-    TypedArrayGetLength -> get_length(st, this)
+    TypedArrayGetBuffer
+    | TypedArrayGetByteLength
+    | TypedArrayGetByteOffset
+    | TypedArrayGetLength -> getter(st, native, this)
     TypedArrayGetToStringTag -> get_to_string_tag(st, this)
     TypedArrayPrototypeAt -> proto_at(st, this, args)
     TypedArrayPrototypeFill -> proto_fill(st, this, args)
@@ -1052,11 +1052,7 @@ fn require_typed_array(st: Agent, this: JsVal) -> TypedArrayWitness {
           length,
         ),
       )
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Method %TypedArray%.prototype called on incompatible receiver",
-      )
+    None -> throw_incompatible(st)
   }
 }
 
@@ -1089,65 +1085,39 @@ fn require_mutable(st: Agent, buf: Handle) -> Nil {
   }
 }
 
-fn get_buffer(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  #(mk_object(view.buffer), st)
-}
-
-fn witness_in_bounds(st: Agent, witness: TypedArrayWitness) -> Bool {
-  let TypedArrayWitness(buffer: buf, kind:, byte_offset:, length:, ..) = witness
-  let view =
-    buffer.View(
-      buffer: buf,
-      elem_kind: kind,
-      byte_offset:,
-      length: Some(length),
-    )
-  buffer.live_view(st, view)
-  |> option.map(buffer.view_in_bounds)
-  |> option.unwrap(False)
-}
-
-fn get_byte_length(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  let n = case witness_in_bounds(st, view) {
-    True -> view.length * typed_array_bytes.elem_size(view.kind)
-    False -> 0
+fn getter(st: Agent, getter: TypedArrayNative, this: JsVal) -> #(JsVal, Agent) {
+  case plain_getter(st, getter, this) {
+    Some(value) -> #(value, st)
+    None -> throw_incompatible(st)
   }
-  #(mk_int(n), st)
 }
 
-fn get_byte_offset(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  let n = case witness_in_bounds(st, view) {
-    True -> view.byte_offset
-    False -> 0
-  }
-  #(mk_int(n), st)
-}
-
-fn get_length(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let view = require_typed_array(st, this)
-  let n = case witness_in_bounds(st, view) {
-    True -> view.length
-    False -> 0
-  }
-  #(mk_int(n), st)
-}
-
-/// the length getter on a real typed array, which cannot throw
-pub fn plain_length(st: Agent, this: JsVal) -> Option(JsVal) {
+/// what these getters give on a real typed array, where they can't throw
+pub fn plain_getter(
+  st: Agent,
+  getter: TypedArrayNative,
+  this: JsVal,
+) -> Option(JsVal) {
   use TypedArrayView(buffer: buf, kind:, byte_offset:, length:, ..) <- option.map(
     view_of_value(st, this),
   )
-  let view = buffer.View(buffer: buf, elem_kind: kind, byte_offset:, length:)
-  case buffer.live_view(st, view) {
-    Some(bounds) ->
-      case buffer.view_in_bounds(bounds) {
-        True -> mk_int(buffer.view_len(bounds))
-        False -> mk_int(0)
-      }
-    None -> mk_int(0)
+  case getter {
+    TypedArrayGetBuffer -> mk_object(buf)
+    _ -> {
+      let view =
+        buffer.View(buffer: buf, elem_kind: kind, byte_offset:, length:)
+      buffer.live_view(st, view)
+      |> option.map(fn(bounds) {
+        case buffer.view_in_bounds(bounds), getter {
+          False, _ -> mk_int(0)
+          True, TypedArrayGetByteOffset -> mk_int(byte_offset)
+          True, TypedArrayGetByteLength ->
+            mk_int(buffer.view_len(bounds) * typed_array_bytes.elem_size(kind))
+          True, _ -> mk_int(buffer.view_len(bounds))
+        }
+      })
+      |> option.unwrap(mk_int(0))
+    }
   }
 }
 
@@ -1463,12 +1433,15 @@ fn proto_subarray(
   })
   case view_of_value(st, this) {
     Some(view) -> subarray_of_view(st, this, args, view)
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Method %TypedArray%.prototype called on incompatible receiver",
-      )
+    None -> throw_incompatible(st)
   }
+}
+
+fn throw_incompatible(st: Agent) -> a {
+  rt_val.throw_type_error(
+    st,
+    "Method %TypedArray%.prototype called on incompatible receiver",
+  )
 }
 
 fn subarray_of_view(

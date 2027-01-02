@@ -167,3 +167,25 @@ pub fn half_floats_test() {
     )
     == "'764470|0|true|65504,65504,Infinity,-Infinity,5.960464477539063e-8,0,5.960464477539063e-8,1,1.0009765625,1.001953125,0.00006103515625,0,-0,2048,2052,Infinity,NaN,-Infinity|2|-Infinity,0,0,1.5,3,NaN|[object Float16Array]'"
 }
+
+pub fn where_the_bytes_of_a_view_are_test() {
+  assert eval(
+      "const buffer = new ArrayBuffer(32, { maxByteLength: 64 });
+      const where = v => [v.length, v.byteLength, v.byteOffset, v.buffer === buffer].join();
+      const fixed = new Int32Array(buffer, 8, 3), rest = new Float64Array(buffer, 16), of = [fixed, rest];
+      const first = of.map(where);
+      buffer.resize(64);
+      const larger = of.map(where);
+      buffer.resize(12);
+      const cut = of.map(where);
+      const gone = new Uint8Array(new ArrayBuffer(8), 2);
+      const old = gone.buffer;
+      old.transfer();
+      let error;
+      try { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int8Array.prototype), 'byteLength').get.call([]); }
+      catch (e) { error = e.name; }
+      [first, larger, cut, [gone.length, gone.byteLength, gone.byteOffset, gone.buffer === old],
+        error].map(String).join('; ')",
+    )
+    == "'3,12,8,true,2,16,16,true; 3,12,8,true,6,48,16,true; 0,0,0,true,0,0,0,true; 0,0,0,true; TypeError'"
+}
