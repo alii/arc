@@ -1,4 +1,5 @@
 import arc/bytecode/key.{named}
+import arc/engine.{Returned}
 import arc/rt/async as rt_async
 import arc/rt/builtins/regexp as b_regexp
 import arc/rt/lang as rt_lang
@@ -12,7 +13,9 @@ import arc/rt/types.{
   type Agent, HostJob, JInt, KBool, KHandle, KNum, KStr, RegExpObj, SObject,
   classify, mk_int, mk_string,
 }
+import gleam/bit_array
 import gleam/dict
+import gleam/int
 import rt_helpers
 
 fn roundtrip(st: Agent) -> Agent {
@@ -61,6 +64,44 @@ pub fn roundtrip_keeps_arrays_test() {
   assert classify(len) == KNum(JInt(3))
   let #(joined, _st) = rt_helpers.call_method(st, arr, "join", [mk_string("-")])
   assert classify(joined) == KStr("10-20-30")
+}
+
+pub fn roundtrip_keeps_object_layouts_test() {
+  let assert Ok(#(_, before)) =
+    engine.eval(
+      engine.new(),
+      "var P = class P { #x = 1; constructor() { this.q = 1; this.w = 2 } static has(o) { return #x in o } }
+       var make = (n, last) => { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i; o[last] = n; return o };
+       const sym = Symbol('s');
+       var kept = [make(3, 'a'), make(3, 'b'), make(30, sym), Object.freeze(make(2, 'a')),
+         Object.seal(make(2, 'a')), Object.preventExtensions(make(2, 'a')), new P, { get g() { return 7 }, h: 1 }];
+       delete kept[1].k1;
+       make(20, 'dropped');
+       var seen = (o) => { try { 'use strict'; o.added = 1 } catch (e) {} ; delete o.k0;
+         return [Object.getOwnPropertyNames(o).join(''), Object.values(o).join(''), Object.isFrozen(o), Object.isSealed(o), P.has(o)].join() };",
+    )
+  let assert Ok(image) = engine.serialize(before)
+  let assert Ok(after) = engine.deserialize(image)
+  let look =
+    "kept.push(make(3, 'a'), make(20, 'dropped'), { ...kept[0], z: 1 }, JSON.parse(JSON.stringify(kept[2])));
+     kept.map(seen).join('|')"
+  let run = fn(eng) {
+    let assert Ok(#(Returned(seen), eng)) = engine.eval(eng, look)
+    engine.inspect(eng, seen)
+  }
+  assert run(after) == run(before)
+}
+
+// each step to an object of many names has most of the names of the one before
+pub fn many_names_are_saved_once_test() {
+  let size = fn(count) {
+    let add = fn(text, i) { text <> "o.name" <> int.to_string(i) <> " = 1;" }
+    let source = int.range(0, count, "const o = {};", add)
+    let assert Ok(#(_, eng)) = engine.eval(engine.new(), source)
+    let assert Ok(image) = engine.serialize(eng)
+    bit_array.byte_size(image)
+  }
+  assert size(60) - size(0) < 3 * { size(30) - size(0) }
 }
 
 pub fn natives_work_after_roundtrip_test() {

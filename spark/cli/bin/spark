@@ -16,6 +16,11 @@ export SPARK_EXEC_PATH="$(readlink -f "$0")"
 # a program needs there later. With one pool, and with every piece of 16 KB or more
 # handed back once it is free, most of that goes. Spark leaves this setting out of
 # process.env
+#
+# The memory that processes live in comes from one pool for all schedulers (+MHt).
+# With one for each, as by default, what javascript's process leaves behind on one is
+# of no use to it on the next, which took 3 to 5 MB. And a program never talks to
+# other vms the way erlang does, so what is for that isn't started
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
 files="$(ulimit -n)"
 processes=262144
@@ -30,5 +35,5 @@ fi
 # no_dot_erlang: a program isn't to run what the user has in ~/.erlang. -nouser: nor
 # does it need erlang's own shell and terminal, and -noinput takes -nouser back when
 # it comes after
-exec erl +fnu +Bd +MMmcs 1 +P "$processes" +Q 16384 $schedulers +L -boot no_dot_erlang \
-    -noinput -nouser $hidden -pa "$build"/spark_cli/ebin -s spark_cli main -extra "$@"
+exec erl +fnu +Bd +MMmcs 1 +MHt false +P "$processes" +Q 16384 $schedulers +L -boot no_dot_erlang \
+    -kernel start_distribution false -noinput -nouser $hidden -pa "$build"/spark_cli/ebin -s spark_cli main -extra "$@"
