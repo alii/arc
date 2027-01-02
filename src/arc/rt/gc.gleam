@@ -1085,7 +1085,7 @@ fn collect_above(
       Some(cell) ->
         case full || holds_weak_targets(cell) {
           True -> #(
-            arena.set(id, prune_weak_cell(cell, is_live), kept),
+            arena.set(id, prune_weak_cell(cell, w, live), kept),
             push_cleanups(cell, is_live, cleanups),
           )
           False -> unchanged
@@ -1187,22 +1187,13 @@ fn mark_by_key(
 fn is_marked(id: Int, marks: arena.Marks) -> Bool
 
 // drop weak entries and registrations whose target died
-fn prune_weak_cell(cell: Cell, is_live: fn(Int) -> Bool) -> Cell {
+fn prune_weak_cell(cell: Cell, w: Int, marks: arena.Marks) -> Cell {
+  let is_live = fn(id) { id < w || is_marked(id, marks) }
   case cell {
     SObject(kind: WeakMapObj(entries:), ..) ->
-      SObject(
-        ..cell,
-        kind: WeakMapObj(
-          entries: live_entries(entries, weak_key_live(_, is_live)),
-        ),
-      )
+      SObject(..cell, kind: WeakMapObj(live_entries(entries, w, marks)))
     SObject(kind: WeakSetObj(entries:), ..) ->
-      SObject(
-        ..cell,
-        kind: WeakSetObj(
-          entries: live_entries(entries, weak_key_live(_, is_live)),
-        ),
-      )
+      SObject(..cell, kind: WeakSetObj(live_entries(entries, w, marks)))
     SObject(kind: FinalizationRegistryObj(callback:, registrations:), ..) -> {
       let registrations =
         list.filter(registrations, fn(r) {
@@ -1228,17 +1219,12 @@ fn prune_weak_cell(cell: Cell, is_live: fn(Int) -> Bool) -> Cell {
   }
 }
 
-fn weak_key_live(k: JsVal, is_live: fn(Int) -> Bool) -> Bool {
-  case classify(k) {
-    KHandle(h) -> is_live(handle_id(h))
-    _ -> True
-  }
-}
-
+// an entry goes with its key
 @external(erlang, "arc_rt_gc_ffi", "live_entries")
 fn live_entries(
   entries: Dict(JsVal, v),
-  is_live: fn(JsVal) -> Bool,
+  w: Int,
+  marks: arena.Marks,
 ) -> Dict(JsVal, v)
 
 fn weak_live(v: JsVal, is_live: fn(Int) -> Bool) -> Option(JsVal) {

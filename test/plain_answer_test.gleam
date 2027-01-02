@@ -150,3 +150,27 @@ pub fn regexp_calls_agree_with_the_full_call_test() {
   check();
   wrong.concat(answers > 30000, called > 100, made > 100).join()") == "'true,true,true'"
 }
+
+pub fn weak_collections_agree_with_the_full_call_test() {
+  assert run(compare <> "
+  var objects = [{}, [], () => 1, new WeakMap(), new WeakSet(), Symbol('s'), Symbol.iterator];
+  var keys = objects.concat([Symbol.for('registered'), 'a', 1, 1.5, NaN, 2n ** 60n, 288230376151712740n, null, undefined, true]);
+  var make = { map: () => new WeakMap([[objects[0], 0]]), set: () => new WeakSet([objects[0]]), not: () => new Map([[objects[0], 1]]) };
+  var steps = [['get'], ['has'], ['set', 'v'], ['has'], ['get'], ['set'], ['get'], ['delete'], ['delete'], ['has'], ['add'], ['has'], ['delete'], ['get']];
+  for (let kind in make) {
+    const one = make[kind](), other = make[kind]();
+    for (let from of [WeakMap.prototype, WeakSet.prototype])
+      for (let key of keys)
+        for (let [name, ...rest] of steps) {
+          const f = from[name];
+          if (!f) continue;
+          const given = v => v === one || v === other ? 'itself' : v;
+          same(kind + ' ' + name + ' ' + String(typeof key), () => given(f.call(one, key, ...rest)), () => given(Reflect.apply(f, other, [key, ...rest])));
+          same(kind + ' no ' + name, () => given(f.call(one)), () => given(Reflect.apply(f, other, [])));
+        }
+  }
+  const map = new WeakMap(), set = new WeakSet(), key = {};
+  wrong.push(map.get(key), map.has(key), map.delete(key), map.set(key, 1) === map, map.get(key), map.has(key), map.delete(key), map.has(key),
+    set.has(key), set.delete(key), set.add(key) === set, set.has(key), set.delete(key), set.has(key));
+  wrong.concat(answers).join()") == "',false,false,true,1,true,true,false,false,false,true,true,true,false,2142'"
+}
