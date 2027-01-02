@@ -1067,7 +1067,7 @@ const binding = {
     }
   },
   legacyMainResolve(directory, main, base) {
-    const { join } = require("node:path");
+    const { resolve } = require("node:path");
     const tries = main
       ? ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"].map(
           (end) => `${main}${end}`,
@@ -1076,14 +1076,14 @@ const binding = {
     const all = [...tries, "index.js", "index.json", "index.node"];
     for (let i = 0; i < all.length; i++) {
       if (all[i] === undefined) continue;
-      if (binding.internalModuleStat(join(directory, all[i])) === 0) return i;
+      if (binding.internalModuleStat(resolve(directory, all[i])) === 0) return i;
     }
     if (typeof base !== "string") {
       throw new codes.ERR_INVALID_ARG_TYPE("base", ["string", "URL"], base);
     }
     const { fileURLToPath } = require("node:url");
-    const looked = join(directory, tries[0] ?? "index.js");
-    throw new codes.ERR_MODULE_NOT_FOUND(looked, fileURLToPath(base), "package");
+    const looked = resolve(directory, tries[0] ?? "index.js");
+    throw new codes.ERR_MODULE_NOT_FOUND(looked, fileURLToPath(base), undefined);
   },
   // 0 for javascript and 1 for wasm
   getFormatOfExtensionlessFile(path) {

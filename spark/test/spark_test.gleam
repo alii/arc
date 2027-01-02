@@ -58,13 +58,13 @@ import spark/io.{
   Connect, CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts,
   Failure, Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf,
   Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf,
-  NameServers, Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel,
-  Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
+  NameServers, Names, NamesOf, Number, Numbers, Offer, Open, ParentChannel, Pass,
+  Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
   Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
   SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
   StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay,
-  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor,
-  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
+  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, UnwatchSignal,
+  WaitFor, WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -79,6 +79,7 @@ import spark/punycode
 import spark/querystring
 import spark/readline
 import spark/readline_promises
+import spark/sea
 import spark/serdes
 import spark/stream
 import spark/stream_iter
@@ -198,6 +199,7 @@ fn builtins() -> List(Builtin(Nil)) {
     readline_promises.builtin(),
     readline.builtin(),
     punycode.builtin(),
+    sea.builtin(),
     domain.builtin(),
     cluster.builtin(),
     child_process.builtin(),
@@ -529,7 +531,6 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     | Lookup(..)
     | Pass(..)
     | ReceivePassed(..)
-    | NextSignal(..)
     | io.Watch(..)
     | io.NextChanges(..)
     | SetRawMode(..)
@@ -551,7 +552,7 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     KindOf(fd: 1) -> Ok(Text("TTY"))
     KindOf(..) -> Ok(Text("FILE"))
     WindowSize(..) -> Ok(Numbers([100, 30]))
-    WatchSignal(..) -> Ok(Number(70))
+    WatchSignal(..) | UnwatchSignal(..) -> Ok(Done)
     AboutNetwork -> Ok(Facts(Interfaces(made_up_interfaces())))
     AboutLoad ->
       Ok(
@@ -568,6 +569,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     Priority(pid: 0) -> Ok(Number(7))
     Priority(..) | SetPriority(..) -> Error(Failure("ESRCH"))
     NameServers -> Ok(Names(["9.9.9.9", "[2620:fe::fe]:5353"]))
+    NamesOf(address: "10.0.0.7") -> Ok(Names(["printer", "office", "lp"]))
+    NamesOf(..) -> Ok(Names([]))
     ParentChannel -> Ok(Text(""))
   }
 }
@@ -3367,6 +3370,17 @@ pub fn sockets_go_through_the_wants_test() {
       ",
     )
     == ["10.0.0.1 5000", "ECONNREFUSED", "got hello", "closed"]
+}
+
+pub fn names_the_machine_knows_need_no_name_server_test() {
+  assert on_the_network(
+      "
+      const dns = require('dns');
+      dns.reverse('10.0.0.7', (error, names) => out.push(names.join()));
+      dns.lookupService('10.0.0.7', 80, (error, name, service) => out.push(name + ' ' + service));
+      ",
+    )
+    == ["office,lp", "printer http"]
 }
 
 // one that can go at once leaves nothing to wait for. Behind one that can't,
@@ -7188,4 +7202,51 @@ fn either(first: Bool, one: a, other: a) -> a {
     True -> one
     False -> other
   }
+}
+
+pub fn an_embedder_gives_a_program_signals_test() {
+  let watching = {
+    use want <- runtime_answering(builtins())
+    case want {
+      WatchSignal(signal:) -> {
+        note("watch " <> int.to_string(signal))
+        Ok(Done)
+      }
+      UnwatchSignal(signal:) -> {
+        note("unwatch " <> int.to_string(signal))
+        Ok(Done)
+      }
+      _ -> fake_answer(want)
+    }
+  }
+  let other =
+    run_commonjs(watching, "process.on('SIGINT', () => out.push('other'))")
+  let _ = notes()
+  let rt =
+    run_commonjs(
+      watching,
+      "
+process.on('SIGINT', (name, number) => {
+  out.push(name + ' ' + number);
+  process.nextTick(() => out.push('tick'));
+});
+process.on('SIGINT', () => out.push('again'));
+process.once('SIGTERM', (name) => out.push(name));
+",
+    )
+  assert notes() == ["watch 2", "watch 15"]
+
+  let #(heard, rt) = spark.signal(rt, 2)
+  let #(heard_too, rt) = spark.signal(rt, 15)
+  let #(unheard, rt) = spark.signal(rt, 1)
+  assert #(heard, heard_too, unheard) == #(True, True, False)
+  let rt = run_to_end(rt)
+  assert out_lines(rt) == ["SIGINT 2", "again", "tick", "SIGTERM"]
+
+  // it only listened once for that one
+  assert notes() == ["unwatch 15"]
+  let #(heard, _rt) = spark.signal(rt, 15)
+  assert heard == False
+  // and a program next to it has got nothing
+  assert out_lines(run_to_end(other)) == [""]
 }

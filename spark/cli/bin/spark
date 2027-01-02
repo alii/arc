@@ -3,6 +3,13 @@
 export SPARK_EXEC_PATH="$(readlink -f "$0")"
 # a write past the limit on a file's size fails instead of ending the program
 trap '' XFSZ
+
+# the streams it was started with past the first three, which the vm wouldn't tell
+# from those it opens itself
+unset SPARK_FDS
+for n in 3 4 5 6 7 8 9; do
+  if [ -e "/dev/fd/$n" ]; then export SPARK_FDS="$SPARK_FDS $n"; fi
+done
 # the vm keeps freed memory for later, and by default up to ten pieces of any
 # size, which can come to more than a program uses. It also sets aside 16 bytes
 # for each process and each port there may ever be: a million and, where files
