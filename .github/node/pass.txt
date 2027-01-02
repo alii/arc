@@ -1050,6 +1050,7 @@ test-http-automatic-headers.js
 test-http-autoselectfamily.js
 test-http-bind-twice.js
 test-http-blank-header.js
+test-http-buffer-sanity.js
 test-http-byteswritten.js
 test-http-catch-uncaughtexception.js
 test-http-chunk-extensions-limit.js
@@ -1157,6 +1158,7 @@ test-http-expect-handling.js
 test-http-extra-response.js
 test-http-flush-headers.js
 test-http-flush-response-headers.js
+test-http-full-response.js
 test-http-generic-streams.js
 test-http-get-pipeline-problem.js
 test-http-head-request.js
@@ -1266,6 +1268,7 @@ test-http-pipe-fs.js
 test-http-pipeline-assertionerror-finish.js
 test-http-pipeline-flood.js
 test-http-pipeline-outgoing-destroy.js
+test-http-pipeline-requests-connection-leak.js
 test-http-pipeline-socket-parser-typeerror.js
 test-http-proxy.js
 test-http-raw-headers.js
@@ -1962,6 +1965,7 @@ test-stream-pipeline-process.js
 test-stream-pipeline-queued-end-in-destroy.js
 test-stream-pipeline-uncaught.js
 test-stream-pipeline-with-empty-string.js
+test-stream-pipeline.js
 test-stream-preprocess.js
 test-stream-promises.js
 test-stream-push-order.js
