@@ -13,14 +13,14 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type MapIterKind,
-  type MapKey, type MapNative, type ObjKind, KNull, KUndef, MapClear,
-  MapConstructor, MapDelete, MapEntries, MapForEach, MapGet, MapGetOrInsert,
-  MapGetOrInsertComputed, MapGetSize, MapGroupBy, MapHas, MapIterEntries,
-  MapIterKeys, MapIterValues, MapIterator, MapKeys, MapN, MapObj, MapSet,
-  MapValues, SObject, classify, js_to_map_key, map_key_to_js, mk_bool, mk_int,
-  mk_object, mk_undefined,
+  type MapKey, type MapNative, type ObjKind, MapClear, MapConstructor, MapDelete,
+  MapEntries, MapForEach, MapGet, MapGetOrInsert, MapGetOrInsertComputed,
+  MapGetSize, MapGroupBy, MapHas, MapIterEntries, MapIterKeys, MapIterValues,
+  MapIterator, MapKeys, MapN, MapObj, MapSet, MapValues, SObject, classify,
+  js_to_map_key, map_key_to_js, mk_bool, mk_int, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
@@ -122,6 +122,9 @@ fn map_constructor(
       r.map.prototype
     })
   let iterable = first_arg_or_undefined(args)
+  use <- bool.lazy_guard(rt_val.is_nullish(iterable), fn() {
+    realm_ops.alloc_object(st, MapObj(entries: ordered_entries.new()), proto)
+  })
   let unseen = case
     iteration.engine_method(st, proto, names.set, MapN(MapSet))
   {
@@ -138,19 +141,14 @@ fn filled_map(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
   let #(map_h, st) =
     realm_ops.alloc_object(st, MapObj(entries: ordered_entries.new()), proto)
   let map = mk_object(map_h)
-  case classify(iterable) {
-    KUndef | KNull -> #(map_h, st)
-    _ -> {
-      let #(adder, st) = rt_obj.get_prop(st, map, names.set)
-      case rt_val.is_callable(st, adder) {
-        False ->
-          rt_val.throw_type_error(st, "'set' property of Map is not a function")
-        True -> {
-          let #(_map, st) =
-            iter_protocol.add_entries_from_iterable(st, map, iterable, adder)
-          #(map_h, st)
-        }
-      }
+  let #(adder, st) = rt_obj.get_prop(st, map, names.set)
+  case rt_val.is_callable(st, adder) {
+    False ->
+      rt_val.throw_type_error(st, "'set' property of Map is not a function")
+    True -> {
+      let #(_map, st) =
+        iter_protocol.add_entries_from_iterable(st, map, iterable, adder)
+      #(map_h, st)
     }
   }
 }
