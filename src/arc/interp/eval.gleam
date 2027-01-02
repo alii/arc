@@ -13,7 +13,7 @@ import arc/interp/state.{type State, Frame, Outermost, State}
 import arc/parser
 import arc/parser/ast
 import arc/rt/async as rt_async
-import arc/rt/bytecode.{type FuncTemplate}
+import arc/rt/bytecode.{type FuncTemplate, FuncTemplate}
 import arc/rt/gc as rt_gc
 import arc/rt/limits
 import arc/rt/store as rt_store
@@ -285,23 +285,20 @@ fn run_direct_eval(
   place: EvalPlace,
   run: Run,
 ) -> #(Result(JsVal, JsVal), State) {
-  let func = caller.frame.func
-  let code_kind = func.code_kind
+  // parse and compile may be sent to another process, so they hold no more
+  // of the caller's code than they need
+  let FuncTemplate(code_kind:, lexical:, is_strict:, ..) = caller.frame.func
+  let private_names = place.private_names
   let eval_caller =
-    compiler.DirectEvalCaller(
-      place:,
-      lexical: func.lexical,
-      code_kind:,
-      is_strict: func.is_strict,
-    )
+    compiler.DirectEvalCaller(place:, lexical:, code_kind:, is_strict:)
   let parse = parser.parse_direct_eval(
     _,
-    strict: func.is_strict,
+    strict: is_strict,
     allow_new_target: lexical.new_target_allowed(code_kind),
     allow_super_property: lexical.super_prop_allowed(code_kind),
     allow_super_call: lexical.super_call_allowed(code_kind),
     allow_arguments: lexical.arguments_allowed(code_kind),
-    outer_private_names: place.private_names,
+    outer_private_names: private_names,
   )
   let compile = fn(body, scopes) {
     compiler.compile_eval_direct(body, scopes, eval_caller)
