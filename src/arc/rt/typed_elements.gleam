@@ -1,6 +1,8 @@
 //// all the elements of a typed array at once, as the bytes they are
 
-import arc/rt/types.{type JsElements, type JsVal, type TypedArrayKind}
+import arc/rt/types.{
+  type BufferStorage, type JsElements, type JsVal, type TypedArrayKind,
+}
 import gleam/option.{type Option}
 
 @external(erlang, "arc_rt_typed_elements_ffi", "values")
@@ -51,3 +53,26 @@ pub fn join(
   separator: JsVal,
   max_bytes: Int,
 ) -> Join
+
+/// the index of the first element from `from` up to `length` that is `value`,
+/// or -1. The elements start `byte_offset` into the storage
+@external(erlang, "arc_rt_typed_search_ffi", "find")
+pub fn find(
+  kind: TypedArrayKind,
+  storage: BufferStorage,
+  byte_offset: Int,
+  from: Int,
+  length: Int,
+  value: JsVal,
+  nan_too: Bool,
+) -> Int
+
+/// the index of the last of the first `length` elements that is `value`, or -1
+@external(erlang, "arc_rt_typed_search_ffi", "find_last")
+pub fn find_last(
+  kind: TypedArrayKind,
+  storage: BufferStorage,
+  byte_offset: Int,
+  length: Int,
+  value: JsVal,
+) -> Int

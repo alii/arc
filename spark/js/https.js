@@ -1,0 +1,630 @@
+"use strict";
+
+// node's https, over node:http and node:tls
+
+const internal = require("spark:internal");
+require("node:http");
+require("node:tls");
+
+const load = internal.port(require, {
+  "https": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      ArrayIsArray,
+      ArrayPrototypeIndexOf,
+      ArrayPrototypePush,
+      ArrayPrototypeShift,
+      ArrayPrototypeSplice,
+      ArrayPrototypeUnshift,
+      FunctionPrototypeCall,
+      JSONStringify,
+      NumberParseInt,
+      ObjectAssign,
+      ObjectSetPrototypeOf,
+      ReflectApply,
+      ReflectConstruct,
+      Symbol,
+      SymbolAsyncDispose,
+    } = primordials;
+
+    const {
+      assertCrypto,
+      kEmptyObject,
+      promisify,
+      once,
+    } = require('internal/util');
+    const { ERR_PROXY_TUNNEL } = require('internal/errors').codes;
+    assertCrypto();
+
+    const tls = require('tls');
+    const kPerRequestCheckServerIdentity = Symbol('per-request checkServerIdentity');
+    let perRequestCheckServerIdentityIndex = 0;
+    const {
+      kProxyConfig,
+      checkShouldUseProxy,
+      kWaitForProxyTunnel,
+      getGlobalAgent,
+    } = require('internal/http');
+    const { Agent: HttpAgent } = require('_http_agent');
+    const {
+      httpServerPreClose,
+      Server: HttpServer,
+      setupConnectionsTracking,
+      storeHTTPOptions,
+      _connectionListener,
+    } = require('_http_server');
+    const { ClientRequest } = require('_http_client');
+    let debug = require('internal/util/debuglog').debuglog('https', (fn) => {
+      debug = fn;
+    });
+    const net = require('net');
+    const { Buffer } = require('buffer');
+    const { URL, urlToHttpOptions, isURL } = require('internal/url');
+    const { validateObject } = require('internal/validators');
+    const { isIP } = require('internal/net');
+    const assert = require('internal/assert');
+    const { getOptionValue } = require('internal/options');
+
+    function Server(opts, requestListener) {
+      if (!(this instanceof Server)) return new Server(opts, requestListener);
+
+      let ALPNProtocols = ['http/1.1'];
+      if (typeof opts === 'function') {
+        requestListener = opts;
+        opts = kEmptyObject;
+      } else if (opts == null) {
+        opts = kEmptyObject;
+      } else {
+        validateObject(opts, 'options');
+
+        if (opts.ALPNProtocols || opts.ALPNCallback)
+          ALPNProtocols = undefined;
+      }
+
+      FunctionPrototypeCall(storeHTTPOptions, this, opts);
+      FunctionPrototypeCall(tls.Server, this,
+                            {
+                              noDelay: true,
+                              ALPNProtocols,
+                              ...opts,
+                            },
+                            _connectionListener);
+
+      this.httpAllowHalfOpen = false;
+
+      if (requestListener) {
+        this.addListener('request', requestListener);
+      }
+
+      this.addListener('tlsClientError', function addListener(err, conn) {
+        if (!this.emit('clientError', err, conn))
+          conn.destroy(err);
+      });
+
+      this.timeout = 0;
+      this.maxHeadersCount = null;
+      this.on('listening', setupConnectionsTracking);
+    }
+
+    ObjectSetPrototypeOf(Server.prototype, tls.Server.prototype);
+    ObjectSetPrototypeOf(Server, tls.Server);
+
+    Server.prototype.closeAllConnections = HttpServer.prototype.closeAllConnections;
+
+    Server.prototype.closeIdleConnections = HttpServer.prototype.closeIdleConnections;
+
+    Server.prototype.setTimeout = HttpServer.prototype.setTimeout;
+
+    Server.prototype.close = function close() {
+      httpServerPreClose(this);
+      ReflectApply(tls.Server.prototype.close, this, arguments);
+      return this;
+    };
+
+    Server.prototype[SymbolAsyncDispose] = async function() {
+      await FunctionPrototypeCall(promisify(this.close), this);
+    };
+
+    function createServer(opts, requestListener) {
+      return new Server(opts, requestListener);
+    }
+
+    function getTunnelConfigForProxiedHttps(agent, reqOptions) {
+      if (!agent[kProxyConfig]) {
+        return null;
+      }
+      if ((reqOptions.protocol || agent.protocol) !== 'https:') {
+        return null;
+      }
+      const shouldUseProxy = checkShouldUseProxy(agent[kProxyConfig], reqOptions);
+      debug(`getTunnelConfigForProxiedHttps should use proxy for ${reqOptions.host}:${reqOptions.port}:`, shouldUseProxy);
+      if (!shouldUseProxy) {
+        return null;
+      }
+      const { auth, href } = agent[kProxyConfig];
+
+      const ipType = isIP(reqOptions.host);
+
+      const requestHost = ipType === 6 ? `[${reqOptions.host}]` : reqOptions.host;
+      const requestPort = reqOptions.port || agent.defaultPort;
+      const endpoint = `${requestHost}:${requestPort}`;
+
+      assert(!endpoint.includes('\r'));
+      assert(!endpoint.includes('\n'));
+
+      let payload = `CONNECT ${endpoint} HTTP/1.1\r\n`;
+
+      if (auth) {
+        payload += `proxy-authorization: ${auth}\r\n`;
+      }
+      if (agent.keepAlive || agent.maxSockets !== Infinity) {
+        payload += 'proxy-connection: keep-alive\r\n';
+      }
+      payload += `host: ${endpoint}`;
+      payload += '\r\n\r\n';
+
+      const result = {
+        __proto__: null,
+        proxyTunnelPayload: payload,
+        maxHeaderSize: reqOptions.maxHeaderSize || getOptionValue('--max-http-header-size'),
+        requestOptions: {
+          __proto__: null,
+          servername: reqOptions.servername || ipType ? undefined : reqOptions.host,
+          ...reqOptions,
+        },
+      };
+      debug(`updated request for HTTPS proxy ${href} with`, result);
+      return result;
+    };
+
+    function establishTunnel(agent, socket, options, tunnelConfig, afterSocket) {
+      const { proxyTunnelPayload, maxHeaderSize } = tunnelConfig;
+
+      function read() {
+        let chunk;
+        while ((chunk = socket.read()) !== null) {
+          if (onProxyData(chunk)) {
+            return;
+          }
+        }
+        socket.once('readable', read);
+      }
+
+      function cleanup() {
+        socket.removeListener('end', onProxyEnd);
+        socket.removeListener('error', onProxyError);
+        socket.removeListener('readable', read);
+        socket.setTimeout(0);
+      }
+
+      function onProxyError(err) {
+        debug('onProxyError', err);
+        cleanup();
+        afterSocket(err, socket);
+      }
+
+      let buffer;
+      function onProxyData(chunk) {
+        debug('onProxyData', chunk.length);
+        buffer = buffer === undefined ? chunk :
+          Buffer.concat([buffer, chunk], buffer.length + chunk.length);
+        const headerEndIndex = buffer.indexOf('\r\n\r\n');
+        const headerLength = headerEndIndex === -1 ?
+          buffer.length : headerEndIndex + 4;
+        if (headerLength > maxHeaderSize) {
+          debug(`Proxy response headers exceed ${maxHeaderSize} bytes, cleaning up`);
+          cleanup();
+          const err = new ERR_PROXY_TUNNEL(
+            `Proxy response headers exceeded ${maxHeaderSize} bytes`);
+          afterSocket(err, socket);
+          return true;
+        }
+        if (headerEndIndex === -1) return false;
+        const statusLineEndIndex = buffer.indexOf('\r\n');
+        const statusLine = buffer.subarray(0, statusLineEndIndex).toString();
+        const statusCode = statusLine.split(' ')[1];
+        if (statusCode !== '200') {
+          debug(`onProxyData receives ${statusCode}, cleaning up`);
+          cleanup();
+          const targetHost = proxyTunnelPayload.split('\r')[0].split(' ')[1];
+          const message = `Failed to establish tunnel to ${targetHost} via ${agent[kProxyConfig].href}: ${statusLine}`;
+          const err = new ERR_PROXY_TUNNEL(message);
+          err.statusCode = NumberParseInt(statusCode);
+          afterSocket(err, socket);
+        } else {
+
+          debug('onProxyData receives 200, establishing tunnel');
+          cleanup();
+
+          const { requestOptions } = tunnelConfig;
+          tunnelConfig.requestOptions = null;
+          requestOptions.socket = socket;
+          let tunneldSocket;
+          const onTLSHandshakeError = (err) => {
+            debug('Propagate error event from tunneled socket to tunnel socket');
+            afterSocket(err, tunneldSocket);
+          };
+
+          try {
+            tunneldSocket = tls.connect(requestOptions, () => {
+              debug('TLS handshake over tunnel succeeded');
+              tunneldSocket.removeListener('error', onTLSHandshakeError);
+              afterSocket(null, tunneldSocket);
+            });
+          } catch (err) {
+            debug('tls.connect() over tunnel threw', err);
+            socket.destroy();
+            afterSocket(err, socket);
+            return true;
+          }
+          if (requestOptions[kPerRequestCheckServerIdentity])
+            tunneldSocket[kPerRequestCheckServerIdentity] = true;
+          tunneldSocket.on('free', () => {
+            debug('Propagate free event from tunneled socket to tunnel socket');
+            socket.emit('free');
+          });
+          tunneldSocket.on('error', onTLSHandshakeError);
+        }
+        return true;
+      }
+
+      function onProxyEnd() {
+        cleanup();
+        const err = new ERR_PROXY_TUNNEL('Connection to establish proxy tunnel ended unexpectedly');
+        afterSocket(err, socket);
+      }
+
+      const proxyTunnelTimeout = tunnelConfig.requestOptions.timeout;
+      debug('proxyTunnelTimeout', proxyTunnelTimeout, options.timeout);
+
+      function onProxyTimeout() {
+        debug('onProxyTimeout', proxyTunnelTimeout);
+        cleanup();
+        const err = new ERR_PROXY_TUNNEL(`Connection to establish proxy tunnel timed out after ${proxyTunnelTimeout}ms`);
+        err.proxyTunnelTimeout = proxyTunnelTimeout;
+        afterSocket(err, socket);
+      }
+
+      if (proxyTunnelTimeout && proxyTunnelTimeout > 0) {
+        debug('proxy tunnel setTimeout', proxyTunnelTimeout);
+        socket.setTimeout(proxyTunnelTimeout, onProxyTimeout);
+      }
+
+      socket.on('error', onProxyError);
+      socket.on('end', onProxyEnd);
+      socket.write(proxyTunnelPayload);
+
+      read();
+    }
+
+    function createConnection(...args) {
+
+      let options, cb;
+      if (args[0] !== null && typeof args[0] === 'object') {
+        options = args[0];
+      } else if (args[1] !== null && typeof args[1] === 'object') {
+        options = { ...args[1] };
+      } else if (args[2] === null || typeof args[2] !== 'object') {
+        options = {};
+      } else {
+        options = { ...args[2] };
+      }
+      if (typeof args[0] === 'number') {
+        options.port = args[0];
+      }
+      if (typeof args[1] === 'string') {
+        options.host = args[1];
+      }
+      if (typeof args[args.length - 1] === 'function') {
+        cb = args[args.length - 1];
+      }
+
+      debug('createConnection', options);
+
+      const reuseSession = options._agentKey &&
+                           !options[kPerRequestCheckServerIdentity];
+      if (reuseSession) {
+        const session = this._getSession(options._agentKey);
+        if (session) {
+          debug('reuse session for %j', options._agentKey);
+          options = {
+            session,
+            ...options,
+          };
+        }
+      }
+
+      let socket;
+      const tunnelConfig = getTunnelConfigForProxiedHttps(this, options);
+      debug(`https createConnection should use proxy for ${options.host}:${options.port}:`, tunnelConfig);
+
+      if (!tunnelConfig) {
+        socket = tls.connect(options);
+      } else {
+        const connectOptions = {
+          ...this[kProxyConfig].proxyConnectionOptions,
+        };
+        debug('Create proxy socket', connectOptions);
+        const onError = (err) => {
+          cleanupAndPropagate(err, socket);
+        };
+        const proxyTunnelTimeout = tunnelConfig.requestOptions.timeout;
+        const onTimeout = () => {
+          const err = new ERR_PROXY_TUNNEL(`Connection to establish proxy tunnel timed out after ${proxyTunnelTimeout}ms`);
+          err.proxyTunnelTimeout = proxyTunnelTimeout;
+          cleanupAndPropagate(err, socket);
+        };
+        const cleanupAndPropagate = once((err, currentSocket) => {
+          debug('cleanupAndPropagate', err);
+          socket.removeListener('error', onError);
+          socket.removeListener('timeout', onTimeout);
+
+          if (err && err.code === 'ERR_PROXY_TUNNEL' && !err.statusCode) {
+            socket.destroy();
+          }
+
+          if (cb) {
+            cb(err, currentSocket);
+          }
+        });
+        const onProxyConnection = () => {
+          socket.removeListener('error', onError);
+          establishTunnel(this, socket, options, tunnelConfig, cleanupAndPropagate);
+        };
+        if (this[kProxyConfig].protocol === 'http:') {
+          socket = net.connect(connectOptions, onProxyConnection);
+        } else {
+          socket = tls.connect(connectOptions, onProxyConnection);
+        }
+
+        socket.on('error', onError);
+        if (proxyTunnelTimeout) {
+          socket.setTimeout(proxyTunnelTimeout, onTimeout);
+        }
+        socket[kWaitForProxyTunnel] = true;
+      }
+
+      if (options[kPerRequestCheckServerIdentity])
+        socket[kPerRequestCheckServerIdentity] = true;
+
+      if (reuseSession) {
+
+        socket.on('session', (session) => {
+          this._cacheSession(options._agentKey, session);
+        });
+
+        socket.once('close', (err) => {
+          if (err)
+            this._evictSession(options._agentKey);
+        });
+      }
+
+      return socket;
+    }
+
+    function Agent(options) {
+      if (!(this instanceof Agent))
+        return new Agent(options);
+
+      options = { __proto__: null, ...options };
+      options.defaultPort ??= 443;
+      options.protocol ??= 'https:';
+      FunctionPrototypeCall(HttpAgent, this, options);
+
+      this.maxCachedSessions = this.options.maxCachedSessions;
+      if (this.maxCachedSessions === undefined)
+        this.maxCachedSessions = 100;
+
+      this._sessionCache = {
+        map: {},
+        list: [],
+      };
+    }
+    ObjectSetPrototypeOf(Agent.prototype, HttpAgent.prototype);
+    ObjectSetPrototypeOf(Agent, HttpAgent);
+    Agent.prototype.createConnection = createConnection;
+    Agent.prototype.keepSocketAlive = function keepSocketAlive(socket) {
+      if (socket[kPerRequestCheckServerIdentity])
+        return false;
+
+      return FunctionPrototypeCall(HttpAgent.prototype.keepSocketAlive, this, socket);
+    };
+
+    function getPfxAgentKey(pfx, passphrase) {
+      if (!ArrayIsArray(pfx))
+        return pfx;
+
+      let key = '';
+      for (let i = 0; i < pfx.length; i++) {
+        const value = pfx[i];
+        const raw = value?.buf || value;
+        const pass = value?.passphrase || passphrase;
+        key += `:${raw}:${pass}`;
+      }
+      return key;
+    }
+
+    Agent.prototype.getName = function getName(options = kEmptyObject) {
+      let name = FunctionPrototypeCall(HttpAgent.prototype.getName, this, options);
+
+      name += ':';
+      if (options.ca)
+        name += options.ca;
+
+      name += ':';
+      if (options.cert)
+        name += options.cert;
+
+      name += ':';
+      if (options.clientCertEngine)
+        name += options.clientCertEngine;
+
+      name += ':';
+      if (options.ciphers)
+        name += options.ciphers;
+
+      name += ':';
+      if (options.key)
+        name += options.key;
+
+      name += ':';
+      if (options.pfx)
+        name += getPfxAgentKey(options.pfx, options.passphrase);
+
+      name += ':';
+      if (options.rejectUnauthorized !== undefined)
+        name += options.rejectUnauthorized;
+
+      name += ':';
+      if (options.servername && options.servername !== options.host)
+        name += options.servername;
+
+      name += ':';
+      if (options.minVersion)
+        name += options.minVersion;
+
+      name += ':';
+      if (options.maxVersion)
+        name += options.maxVersion;
+
+      name += ':';
+      if (options.secureProtocol)
+        name += options.secureProtocol;
+
+      name += ':';
+      if (options.crl)
+        name += options.crl;
+
+      name += ':';
+      if (options.honorCipherOrder !== undefined)
+        name += options.honorCipherOrder;
+
+      name += ':';
+      if (options.ecdhCurve)
+        name += options.ecdhCurve;
+
+      name += ':';
+      if (options.dhparam)
+        name += options.dhparam;
+
+      name += ':';
+      if (options.secureOptions !== undefined)
+        name += options.secureOptions;
+
+      name += ':';
+      if (options.sessionIdContext)
+        name += options.sessionIdContext;
+
+      name += ':';
+      if (options.sigalgs)
+        name += JSONStringify(options.sigalgs);
+
+      name += ':';
+      if (options.privateKeyIdentifier)
+        name += options.privateKeyIdentifier;
+
+      name += ':';
+      if (options.privateKeyEngine)
+        name += options.privateKeyEngine;
+
+      if (options[kPerRequestCheckServerIdentity])
+        name += `:${options[kPerRequestCheckServerIdentity]}`;
+
+      return name;
+    };
+
+    Agent.prototype._getSession = function _getSession(key) {
+      return this._sessionCache.map[key];
+    };
+
+    Agent.prototype._cacheSession = function _cacheSession(key, session) {
+
+      if (this.maxCachedSessions === 0)
+        return;
+
+      if (this._sessionCache.map[key]) {
+        this._sessionCache.map[key] = session;
+        return;
+      }
+
+      if (this._sessionCache.list.length >= this.maxCachedSessions) {
+        const oldKey = ArrayPrototypeShift(this._sessionCache.list);
+        debug('evicting %j', oldKey);
+        delete this._sessionCache.map[oldKey];
+      }
+
+      ArrayPrototypePush(this._sessionCache.list, key);
+      this._sessionCache.map[key] = session;
+    };
+
+    Agent.prototype._evictSession = function _evictSession(key) {
+      const index = ArrayPrototypeIndexOf(this._sessionCache.list, key);
+      if (index === -1)
+        return;
+
+      ArrayPrototypeSplice(this._sessionCache.list, index, 1);
+      delete this._sessionCache.map[key];
+    };
+
+    const globalAgent = getGlobalAgent(getOptionValue('--use-env-proxy') ? process.env : undefined, Agent);
+
+    function hasAgentCheckServerIdentity(options) {
+      let { agent } = options;
+      if (agent === false)
+        return false;
+
+      if (agent === null || agent === undefined) {
+        if (typeof options.createConnection === 'function')
+          return false;
+        agent = module.exports.globalAgent;
+      }
+
+      return agent?.options?.checkServerIdentity !== undefined;
+    }
+
+    function request(...args) {
+      let options = {};
+
+      if (typeof args[0] === 'string') {
+        const urlStr = ArrayPrototypeShift(args);
+        options = urlToHttpOptions(new URL(urlStr));
+      } else if (isURL(args[0])) {
+        options = urlToHttpOptions(ArrayPrototypeShift(args));
+      }
+
+      if (args[0] && typeof args[0] !== 'function') {
+        ObjectAssign(options, ArrayPrototypeShift(args));
+      }
+
+      if (options.checkServerIdentity !== undefined &&
+          options.checkServerIdentity !== tls.checkServerIdentity &&
+          !hasAgentCheckServerIdentity(options)) {
+        options[kPerRequestCheckServerIdentity] =
+          ++perRequestCheckServerIdentityIndex;
+      }
+
+      options._defaultAgent = module.exports.globalAgent;
+      ArrayPrototypeUnshift(args, options);
+
+      return ReflectConstruct(ClientRequest, args);
+    }
+
+    function get(input, options, cb) {
+      const req = request(input, options, cb);
+      req.end();
+      return req;
+    }
+
+    module.exports = {
+      Agent,
+      globalAgent,
+      Server,
+      createServer,
+      get,
+      request,
+    };
+  },
+}, {});
+
+module.exports = load("https");
