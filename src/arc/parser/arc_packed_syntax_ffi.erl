@@ -7,7 +7,7 @@
 %% module share. Spans are not kept: they read back as 0.
 -module(arc_packed_syntax_ffi).
 -export([no_names/0, pack/3, joined/3, text_start/2, size/2, outline/2, unpack/2]).
--compile({inline, [op/3, parts/8, function/11, float/2, int/2]}).
+-compile({inline, [op/3, parts/8, function/11, float/2, int/2, key/1]}).
 
 %% a list that is packed in pieces, and how many nodes go in one
 -define(LONG_LIST, 64).
@@ -63,7 +63,8 @@
 
 %% What each of those numbers stands for, in the same order. The letters say what
 %% a node is made of: s is its span, and a to e the parts that are packed ahead of
-%% it, with n for what a number literal holds. An operator stands for the node that
+%% it, with n for what a number literal holds
+%% and k for a name that is filed. An operator stands for the node that
 %% it is in
 -define(NODES, {
     none, {some, a}, true, false, {this_expression, s}, {null_literal, s},
@@ -93,7 +94,7 @@
     {try_statement, ab}, {function_declaration, abcde}, {function_literal, abcde}, plain_method,
     {class_method, abcd}, {method_property, ab}, {object_pattern, a}, {pattern_property, abc},
     {assignment_pattern, ab}, {scope_node, abcd}, function, block, {waiting_scope, a},
-    boxed, boxed_once, {hoisted, a}, new_target, import_meta, empty_statement,
+    boxed, boxed_once, {hoisted, k}, new_target, import_meta, empty_statement,
     debugger_statement, constructor_method, getter_method, setter_method, using, await_using,
     infinite_number, phase_evaluation, phase_source, phase_defer, get_accessor, set_accessor,
     decrement, 'catch', class_body, class_static_block, {binary_expression, multiply},
@@ -120,7 +121,7 @@
     {spread_element, sa}, {meta_property, sa}, {import_expression, sabc}, {number_name, n},
     {big_int_name, as}, {private_name, as}, {computed_name, a}, {accessor_property, abc},
     {spread_property, a}, {array_pattern, a}, {rest_element, a}, {rest_property, as}, {with, a},
-    {blocked, a}, {twin, a}
+    {blocked, k}, {twin, k}
 }).
 -define(COMMON, 86).
 
@@ -179,7 +180,8 @@
 -define(SHORT_NAMES, 112).
 
 %% The names met so far, each with its number, the same newest first, and the
-%% tables above. The browser's vm makes a literal anew each time it is used, so
+%% tables above. A name is filed as arc_compiler_name_ffi has it, which for a short
+%% one is a number, and a number is quicker to look up than a text. The browser's vm makes a literal anew each time it is used, so
 %% these are handed on from here
 no_names() -> {#{}, [], {?OPS, ?NODES}}.
 
@@ -197,7 +199,7 @@ numbers([Name | Left], Numbers, Ids, Names) ->
             numbers(Left, [number(Id) | Numbers], Ids, Names);
         _ ->
             Id = map_size(Ids),
-            numbers(Left, [number(Id) | Numbers], Ids#{Name => Id}, [Name | Names])
+            numbers(Left, [number(Id) | Numbers], Ids#{Name => Id}, [arc_compiler_name_ffi:to_text(Name) | Names])
     end;
 numbers([], Numbers, Ids, Names) ->
     {lists:reverse(Numbers), Ids, Names}.
@@ -210,19 +212,22 @@ number(N) when N < 16#40000000 -> <<2#11:2, N:30>>.
 %% its last part comes up first. Left is the nodes still to do, and Out the bytes
 %% after them. Line is where the statement after them is
 pack([{identifier, _, Name} | Left], Line, Out, Ids, Names, T) ->
+    Key = key(Name),
     case Ids of
-        #{Name := Id} when Id < ?SHORT_NAMES ->
+        #{Key := Id} when Id < ?SHORT_NAMES ->
             pack(Left, Line, [?FIRST_IDENTIFIER + Id | Out], Ids, Names, T);
+        #{Key := Id} ->
+            numbered(?IDENTIFIER, Id, Left, Line, Out, Ids, Names, T);
         _ ->
-            name(?IDENTIFIER, Name, Left, Line, Out, Ids, Names, T)
+            new_name(?IDENTIFIER, Key, Left, Line, Out, Ids, Names, T)
     end;
 pack([{member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Ids, Names, T) ->
-    name(?DOT, Name, [A | Left], Line, Out, Ids, Names, T);
+    name(?DOT, key(Name), [A | Left], Line, Out, Ids, Names, T);
 pack([{call_expression, _, A, List} | Left], Line, Out, Ids, Names, T) when length(List) =< 3 ->
     Left1 = lists:reverse(List, [A | Left]),
     pack(Left1, Line, [?CALL + length(List) | Out], Ids, Names, T);
 pack([{string_literal, _, Text} | Left], Line, Out, Ids, Names, T) ->
-    name(?STRING, Text, Left, Line, Out, Ids, Names, T);
+    name(?STRING, key(Text), Left, Line, Out, Ids, Names, T);
 pack([{stmt_with_line, At, A} | Left], Line, Out, Ids, Names, T) ->
     Out1 =
         case Line - At of
@@ -252,11 +257,11 @@ pack([{number_literal, Span, {finite_number, Value}} | Left], Line, Out, Ids, Na
 pack([{number_literal, _, {finite_number, Value}} | Left], Line, Out, Ids, Names, T) ->
     pack(Left, Line, float(Value, Out), Ids, Names, T);
 pack([{identifier_name, Name, _} | Left], Line, Out, Ids, Names, T) ->
-    name(?KEY, Name, Left, Line, Out, Ids, Names, T);
+    name(?KEY, key(Name), Left, Line, Out, Ids, Names, T);
 pack([{identifier_pattern, Name, _} | Left], Line, Out, Ids, Names, T) ->
-    name(?PATTERN, Name, Left, Line, Out, Ids, Names, T);
+    name(?PATTERN, key(Name), Left, Line, Out, Ids, Names, T);
 pack([{some, {named_binding, Name, _}} | Left], Line, Out, Ids, Names, T) ->
-    name(?BINDING, Name, Left, Line, Out, Ids, Names, T);
+    name(?BINDING, key(Name), Left, Line, Out, Ids, Names, T);
 pack([{declared_var, Name} | Left], Line, Out, Ids, Names, T) ->
     name(?VAR, Name, Left, Line, Out, Ids, Names, T);
 pack([{declared_param, Name} | Left], Line, Out, Ids, Names, T) ->
@@ -278,7 +283,7 @@ pack([{optional_member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Ids
 pack([{tagged_template_expression, Span, A, B} | Left], Line, Out, Ids, Names, T) ->
     pack([B, A | Left], Line, [?TAGGED, <<Span:32>> | Out], Ids, Names, T);
 pack([Name | Left], Line, Out, Ids, Names, T) when is_binary(Name) ->
-    name(?NAME, Name, Left, Line, Out, Ids, Names, T);
+    name(?NAME, key(Name), Left, Line, Out, Ids, Names, T);
 pack([Atom | Left], Line, Out, Ids, Names, T) when is_atom(Atom) ->
     pack(Left, Line, op(Atom, Out, T), Ids, Names, T);
 pack([Value | Left], Line, Out, Ids, Names, T) when is_integer(Value) ->
@@ -321,23 +326,32 @@ op(Kind, Out, {Ops, _}) ->
         Op -> [?RARE, Op - ?COMMON | Out]
     end.
 
-name(Op, Name, Left, Line, Out, Ids, Names, T) ->
+key(Name) -> arc_compiler_name_ffi:of_text(Name).
+
+name(Op, Key, Left, Line, Out, Ids, Names, T) ->
     case Ids of
-        #{Name := Id} when Id < 16#100 ->
-            pack(Left, Line, [Op, Id | Out], Ids, Names, T);
-        #{Name := Id} when Id < 16#10000 ->
-            pack(Left, Line, [Op + 1, Id bsr 8, Id band 255 | Out], Ids, Names, T);
-        #{Name := Id} ->
-            pack(Left, Line, [?WIDE, <<Id:32>>, Op | Out], Ids, Names, T);
-        _ ->
-            Ids1 = Ids#{Name => map_size(Ids)},
-            name(Op, Name, Left, Line, Out, Ids1, [Name | Names], T)
+        #{Key := Id} -> numbered(Op, Id, Left, Line, Out, Ids, Names, T);
+        _ -> new_name(Op, Key, Left, Line, Out, Ids, Names, T)
     end.
+
+new_name(Op, Key, Left, Line, Out, Ids, Names, T) ->
+    Id = map_size(Ids),
+    Names1 = [arc_compiler_name_ffi:to_text(Key) | Names],
+    numbered(Op, Id, Left, Line, Out, Ids#{Key => Id}, Names1, T).
+
+numbered(Op, Id, Left, Line, Out, Ids, Names, T) when Id < 16#100 ->
+    pack(Left, Line, [Op, Id | Out], Ids, Names, T);
+numbered(Op, Id, Left, Line, Out, Ids, Names, T) when Id < 16#10000 ->
+    pack(Left, Line, [Op + 1, Id bsr 8, Id band 255 | Out], Ids, Names, T);
+numbered(Op, Id, Left, Line, Out, Ids, Names, T) ->
+    pack(Left, Line, [?WIDE, <<Id:32>>, Op | Out], Ids, Names, T).
 
 parts(s, _, Left, Line, Out, Ids, Names, T) ->
     pack(Left, Line, Out, Ids, Names, T);
 parts(a, {_, A}, Left, Line, Out, Ids, Names, T) ->
     pack([A | Left], Line, Out, Ids, Names, T);
+parts(k, {_, Key}, Left, Line, Out, Ids, Names, T) ->
+    name(?NAME, Key, Left, Line, Out, Ids, Names, T);
 parts(sa, {_, _, A}, Left, Line, Out, Ids, Names, T) ->
     pack([A | Left], Line, Out, Ids, Names, T);
 parts(as, {_, A, _}, Left, Line, Out, Ids, Names, T) ->
@@ -405,8 +419,8 @@ size(Packed, At) ->
 
 outline(Packed, At) ->
     {_, Rest} = function_at(Packed, At),
-    {Outline, _} = read_outline(Rest, Packed),
-    Outline.
+    {{outline, Info, Free}, _} = read_outline(Rest, Packed),
+    {outline, Info, [key(Name) || Name <- Free]}.
 
 %% reads back what pack wrote
 unpack(Packed, At) ->
@@ -503,14 +517,14 @@ named(?STRING, Name, Stack) -> [{string_literal, 0, Name} | Stack];
 named(?KEY, Name, Stack) -> [{identifier_name, Name, 0} | Stack];
 named(?PATTERN, Name, Stack) -> [{identifier_pattern, Name, 0} | Stack];
 named(?BINDING, Name, Stack) -> [{some, {named_binding, Name, 0}} | Stack];
-named(?VAR, Name, Stack) -> [{declared_var, Name} | Stack];
-named(?PARAM, Name, Stack) -> [{declared_param, Name} | Stack];
-named(?LET, Name, Stack) -> [{declared_let, Name} | Stack];
-named(?CONST, Name, Stack) -> [{declared_const, Name} | Stack];
-named(?FN_NAME, Name, Stack) -> [{declared_fn_name, Name} | Stack];
-named(?EARLY_LET, Name, Stack) -> [{early_let, Name} | Stack];
-named(?EARLY_CONST, Name, Stack) -> [{early_const, Name} | Stack];
-named(?USES, Name, Stack) -> [{uses, Name} | Stack];
+named(?VAR, Name, Stack) -> [{declared_var, key(Name)} | Stack];
+named(?PARAM, Name, Stack) -> [{declared_param, key(Name)} | Stack];
+named(?LET, Name, Stack) -> [{declared_let, key(Name)} | Stack];
+named(?CONST, Name, Stack) -> [{declared_const, key(Name)} | Stack];
+named(?FN_NAME, Name, Stack) -> [{declared_fn_name, key(Name)} | Stack];
+named(?EARLY_LET, Name, Stack) -> [{early_let, key(Name)} | Stack];
+named(?EARLY_CONST, Name, Stack) -> [{early_const, key(Name)} | Stack];
+named(?USES, Name, Stack) -> [{uses, key(Name)} | Stack];
 named(?NAME, Name, Stack) -> [Name | Stack].
 
 %% A function as big as where all the names start uses many of them, and most more than
@@ -544,6 +558,7 @@ take(Length, [A | Stack], Taken) -> take(Length - 1, Stack, [A | Taken]).
 node(Atom, Stack) when is_atom(Atom) -> [Atom | Stack];
 node({Kind, s}, Stack) -> [{Kind, 0} | Stack];
 node({Kind, a}, [A | Stack]) -> [{Kind, A} | Stack];
+node({Kind, k}, [Name | Stack]) -> [{Kind, key(Name)} | Stack];
 node({Kind, sa}, [A | Stack]) -> [{Kind, 0, A} | Stack];
 node({Kind, as}, [A | Stack]) -> [{Kind, A, 0} | Stack];
 node({Kind, n}, [{number_literal, _, A} | Stack]) -> [{Kind, A, 0} | Stack];
