@@ -1,4 +1,5 @@
 import arc/bytecode/key.{Index}
+import arc/internal/tree_array.{type TreeArray}
 import arc/rt/elements
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -6,12 +7,12 @@ import arc/rt/typed_array_bytes.{
   U8, clamp_uint8, get_float, get_int, set_float, set_int,
 }
 import arc/rt/types.{
-  type Agent, type BigIntKind, type BufferStorage, type Handle, type JsElements,
-  type JsNum, type JsVal, type NumberKind, type Property, type SabOwner,
-  type TypedArrayKind, AccessorProperty, ArgumentsObj, ArrayObj, BigKind, Bytes,
-  Chunked, DataProperty, Detached, Immutable, KHandle, LocalBlock, NumKind,
-  Ordinary, OwnerBlock, SObject, SShapedObject, Shared, TypedArrayObj, classify,
-  mk_bigint, mk_int, mk_number,
+  type Agent, type BigIntKind, type BufferBlock, type BufferStorage, type Handle,
+  type JsElements, type JsNum, type JsVal, type NumberKind, type Property,
+  type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj, ArrayObj,
+  BigKind, Bytes, Chunked, DataProperty, Detached, Immutable, KHandle,
+  LocalBlock, NumKind, Ordinary, OwnerBlock, SObject, SShapedObject, Shared,
+  TypedArrayObj, classify, mk_bigint, mk_int, mk_number,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -37,7 +38,22 @@ const small_write_max = 1024
 
 // The functions up to zeros take and give a Chunked
 @external(erlang, "arc_rt_buffer_ffi", "chunked")
-fn chunked(bytes: BitArray, max_byte_length: Option(Int)) -> BufferStorage
+pub fn chunked(bytes: BitArray, max_byte_length: Option(Int)) -> BufferStorage
+
+/// the blocks of a Chunked, where each is its bytes or a tuple of 16 pieces of them
+@external(erlang, "arc_rt_buffer_ffi", "blocks")
+pub fn blocks(chunked: BufferStorage) -> TreeArray(BufferBlock)
+
+/// a Chunked of such blocks
+@external(erlang, "arc_rt_buffer_ffi", "of_blocks")
+pub fn of_blocks(
+  blocks: TreeArray(BufferBlock),
+  byte_length: Int,
+  max_byte_length: Option(Int),
+) -> BufferStorage
+
+@external(erlang, "arc_rt_buffer_ffi", "zero_blocks")
+pub fn zero_blocks(byte_length: Int) -> TreeArray(BufferBlock)
 
 // joins the pieces into one binary again, which copies the whole buffer
 @external(erlang, "arc_rt_buffer_ffi", "join")

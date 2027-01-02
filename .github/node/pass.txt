@@ -33,6 +33,7 @@ es-module/test-esm-export-not-found.mjs
 es-module/test-esm-exports-deprecations.mjs
 es-module/test-esm-exports.mjs
 es-module/test-esm-extension-lookup-deprecation.mjs
+es-module/test-esm-extensionless-esm-and-wasm.mjs
 es-module/test-esm-forbidden-globals.mjs
 es-module/test-esm-fs-promises.mjs
 es-module/test-esm-import-attributes-1.mjs
@@ -102,6 +103,19 @@ es-module/test-esm-undefined-cjs-global-like-variables.js
 es-module/test-esm-unknown-extension.js
 es-module/test-esm-url-extname.js
 es-module/test-esm-util-types.mjs
+es-module/test-esm-wasm-escape-import-names.mjs
+es-module/test-esm-wasm-globals-all-types.mjs
+es-module/test-esm-wasm-js-string-builtins.mjs
+es-module/test-esm-wasm-load-exports.mjs
+es-module/test-esm-wasm-module-instances-warning.mjs
+es-module/test-esm-wasm-no-code-injection.mjs
+es-module/test-esm-wasm-non-identifier-exports.mjs
+es-module/test-esm-wasm-reject-wasm-export-names.mjs
+es-module/test-esm-wasm-reject-wasm-import-names.mjs
+es-module/test-esm-wasm-reject-wasm-js-export-names.mjs
+es-module/test-esm-wasm-reject-wasm-js-import-module.mjs
+es-module/test-esm-wasm-reject-wasm-js-import-names.mjs
+es-module/test-esm-wasm-top-level-execution.mjs
 es-module/test-esm-windows.js
 es-module/test-import-cjs-jitless.mjs
 es-module/test-import-module-conditional-exports-module.mjs
@@ -153,6 +167,8 @@ es-module/test-vm-compile-function-leak.js
 es-module/test-vm-compile-function-lineoffset.js
 es-module/test-vm-main-context-default-loader-eval.js
 es-module/test-vm-main-context-default-loader.js
+es-module/test-wasm-memory-out-of-bound.js
+es-module/test-wasm-simple.js
 es-module/test-vm-synthetic-module-leak.js
 sequential/test-child-process-emfile.js
 sequential/test-child-process-execsync.js
@@ -2421,6 +2437,7 @@ test-vm-symbols.js
 test-vm-syntax-error-message.js
 test-vm-syntax-error-stderr.js
 test-vm-util-lazy-properties.js
+test-wasm.mjs
 test-watch-mode-files_watcher-clear.mjs
 test-watch-mode-files_watcher.mjs
 test-weakref.js
