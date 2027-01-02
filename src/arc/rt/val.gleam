@@ -9,15 +9,13 @@ import arc/bytecode/names
 import arc/rt/limits
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsNum, type JsVal, type ObjectKey, type SymbolId,
-  type ToPrimHint, BoundFn, BytecodeFn, CompiledFn, HintDefault, HintNumber,
-  HintString, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
-  KNum, KStr, KSym, KTdz, KUndef, NativeFn, ProxyObj, SObject, StringKey,
-  SymbolKey, classify, mk_int, mk_number, mk_string, symbol_to_primitive,
+  type Agent, type Handle, type JsNum, type JsVal, type ToPrimHint, BoundFn,
+  CompiledFn, HintDefault, HintNumber, HintString, JFloat, JInt, JNan, JNegInf,
+  JPosInf, KBig, KBool, KHandle, KNull, KNum, KStr, KSym, KTdz, KUndef, NativeFn,
+  ProxyObj, SObject, classify, mk_int, mk_number, mk_string,
 }
 import arc/rt/utf8
 import gleam/bit_array
-import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -98,12 +96,8 @@ pub fn is_undef(v: JsVal) -> Bool {
 @external(erlang, "arc_rt_val_ffi", "is_nullish")
 pub fn is_nullish(v: JsVal) -> Bool
 
-pub fn is_object(v: JsVal) -> Bool {
-  case classify(v) {
-    KHandle(_) -> True
-    _ -> False
-  }
-}
+@external(erlang, "arc_rt_val_ffi", "is_object")
+pub fn is_object(v: JsVal) -> Bool
 
 pub fn handle_of(v: JsVal) -> Option(Handle) {
   case classify(v) {
@@ -144,9 +138,9 @@ pub fn is_callable(st: Agent, v: JsVal) -> Bool {
 }
 
 fn handle_is_callable(st: Agent, h: Handle) -> Bool {
-  case rt_store.cell_get(st, h) {
-    SObject(kind: CompiledFn(..), ..)
-    | SObject(kind: BytecodeFn(..), ..)
+  case rt_store.callee_get(st, h) {
+    types.SClosure(..)
+    | SObject(kind: CompiledFn(..), ..)
     | SObject(kind: NativeFn(..), ..)
     | SObject(kind: BoundFn(..), ..) -> True
     SObject(kind: ProxyObj(target:, ..), ..) -> handle_is_callable(st, target)
@@ -196,7 +190,7 @@ pub fn object_to_primitive(
   v: JsVal,
   hint: ToPrimHint,
 ) -> #(JsVal, Agent) {
-  let #(exotic, st) = get_symbol(st, v, symbol_to_primitive)
+  let #(exotic, st) = get_symbol(st, v, names.symbol_to_primitive)
   case is_nullish(exotic) {
     True -> ordinary_to_primitive(st, v, hint)
     False -> exotic_to_primitive(st, v, exotic, hint)
@@ -238,7 +232,7 @@ pub fn is_miss(v: a) -> Bool
 
 // bound here, not in obj, because obj imports val
 @external(erlang, "arc_rt_obj_ffi", "get_symbol_data")
-fn get_symbol_data(st: Agent, recv: JsVal, sym: SymbolId) -> JsVal
+fn get_symbol_data(st: Agent, recv: JsVal, sym: PropertyKey) -> JsVal
 
 // site is an aot ic slot, none from gleam
 @external(erlang, "arc_rt_obj_ffi", "get_named")
@@ -249,10 +243,10 @@ pub fn get_named(
   site: Option(Int),
 ) -> #(JsVal, Agent)
 
-pub fn get_symbol(st: Agent, recv: JsVal, sym: SymbolId) -> #(JsVal, Agent) {
+pub fn get_symbol(st: Agent, recv: JsVal, sym: PropertyKey) -> #(JsVal, Agent) {
   let v = get_symbol_data(st, recv, sym)
   case is_miss(v) {
-    True -> st.store.ops.get_prop(st, recv, SymbolKey(sym))
+    True -> st.store.ops.get_prop(st, recv, sym)
     False -> #(v, st)
   }
 }
@@ -326,10 +320,20 @@ fn float_same_term(a: Float, b: Float) -> Bool
 @external(erlang, "arc_rt_val_ffi", "is_neg_zero")
 pub fn is_neg_zero(x: Float) -> Bool
 
-pub fn float_to_int(f: Float) -> Int {
-  case f <. 0.0 {
-    True -> 0 - float.truncate(float.negate(f))
-    False -> float.truncate(f)
+/// without its fraction. Atomvm has no integers beyond 256 bits, and there this gives one
+/// close to the largest instead, with the same low bits
+@external(erlang, "arc_rt_bigint_ffi", "whole")
+pub fn float_to_int(f: Float) -> Int
+
+/// the integer that `compute` gives, none if the machine can't hold it
+@external(erlang, "arc_rt_bigint_ffi", "within_limits")
+fn within_limits(compute: fn() -> Int) -> Option(Int)
+
+/// the BigInt that `compute` gives
+pub fn bigint_of(st: Agent, compute: fn() -> Int) -> #(JsVal, Agent) {
+  case within_limits(compute) {
+    Some(n) -> #(types.mk_bigint(n), st)
+    None -> throw_range_error(st, "Maximum BigInt size exceeded")
   }
 }
 
@@ -360,7 +364,7 @@ pub fn num_to_int32(n: JsNum) -> Int {
   case n {
     JNan | JPosInf | JNegInf -> 0
     JInt(i) -> wrap_int32(i)
-    JFloat(f) -> wrap_int32(float.truncate(f))
+    JFloat(f) -> wrap_int32(float_to_int(f))
   }
 }
 
@@ -369,7 +373,7 @@ pub fn num_to_uint32(n: JsNum) -> Int {
   case n {
     JNan | JPosInf | JNegInf -> 0
     JInt(i) -> wrap_uint32(i)
-    JFloat(f) -> wrap_uint32(float.truncate(f))
+    JFloat(f) -> wrap_uint32(float_to_int(f))
   }
 }
 
@@ -459,7 +463,7 @@ pub fn to_string_general(st: Agent, v: JsVal) -> #(String, Agent) {
 }
 
 // §7.1.19 topropertykey, symbol check runs after toprimitive
-pub fn to_property_key(st: Agent, v: JsVal) -> #(ObjectKey, Agent) {
+pub fn to_property_key(st: Agent, v: JsVal) -> #(PropertyKey, Agent) {
   case classify(v) {
     KHandle(_) -> {
       let #(prim, st) = to_primitive(st, v, HintString)
@@ -474,7 +478,7 @@ pub fn to_property_key_of(
   st: Agent,
   base: JsVal,
   v: JsVal,
-) -> #(ObjectKey, Agent) {
+) -> #(PropertyKey, Agent) {
   case classify(base) {
     KNull | KUndef ->
       throw_type_error(st, "Cannot read properties of " <> nullish_label(base))
@@ -483,22 +487,22 @@ pub fn to_property_key_of(
 }
 
 // §7.1.19 steps 2-3 for a primitive
-fn primitive_to_prop_key(st: Agent, v: JsVal) -> #(ObjectKey, Agent) {
+fn primitive_to_prop_key(st: Agent, v: JsVal) -> #(PropertyKey, Agent) {
   case classify(v) {
-    KSym(id) -> #(SymbolKey(id), st)
-    KNum(JInt(n)) -> #(StringKey(key.index(n)), st)
+    KSym(id) -> #(key.symbol(id), st)
+    KNum(JInt(n)) -> #(key.index(n), st)
     KNum(JFloat(f)) ->
       case array_index_of_float(f) {
-        Some(i) -> #(StringKey(Index(i)), st)
-        None -> #(StringKey(key.named(js_format_float(f))), st)
+        Some(i) -> #(Index(i), st)
+        None -> #(key.named(js_format_float(f)), st)
       }
-    KNum(JNan) -> #(StringKey(names.nan), st)
-    KNum(JPosInf) -> #(StringKey(names.infinity), st)
-    KNum(JNegInf) -> #(StringKey(names.neg_infinity), st)
-    KStr(s) -> #(StringKey(key.canonical(s)), st)
+    KNum(JNan) -> #(names.nan, st)
+    KNum(JPosInf) -> #(names.infinity, st)
+    KNum(JNegInf) -> #(names.neg_infinity, st)
+    KStr(s) -> #(key.canonical(s), st)
     _ -> {
       let #(s, st) = to_string(st, v)
-      #(StringKey(key.canonical(s)), st)
+      #(key.canonical(s), st)
     }
   }
 }

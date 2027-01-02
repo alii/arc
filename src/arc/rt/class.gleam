@@ -1,14 +1,15 @@
-import arc/bytecode/key.{type PropertyKey, private, private_display_name}
+import arc/bytecode/key.{type PropertyKey, PrivateMethod, Symbol}
 import arc/bytecode/names
+import arc/bytecode/symbol
 import arc/rt/call as rt_call
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type MethodInstallKind, type ObjectKey,
-  type Property, AccessorProperty, BytecodeFn, CompiledFn, DataProperty,
-  InstallGetter, InstallMethod, InstallSetter, KHandle, KNull, KTdz, SObject,
-  StringKey, SymbolKey, classify, mk_object,
+  type Agent, type Handle, type JsVal, type MethodInstallKind, type Property,
+  AccessorProperty, BytecodeFn, CompiledFn, DataProperty, InstallGetter,
+  InstallMethod, InstallSetter, KHandle, KNull, KTdz, SObject, classify,
+  mk_object,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -21,17 +22,10 @@ fn private_name_key(v: JsVal) -> PropertyKey
 @external(erlang, "gleam_stdlib", "identity")
 fn private_name_value(key: PropertyKey) -> JsVal
 
-fn object_key_display(k: ObjectKey) -> String {
-  case k {
-    StringKey(pk) -> key.display_text(pk)
-    SymbolKey(sym) -> types.symbol_descriptive_string(sym)
-  }
-}
-
 // §15.7.14 mint a fresh private name
 pub fn new_private_name(st: Agent, source: String) -> #(JsVal, Agent) {
   let #(uid, st) = rt_store.next_private_id(st)
-  #(private_name_value(private(key.private_text(source, uid))), st)
+  #(private_name_value(key.private_name(source, uid)), st)
 }
 
 // §15.4.4 makemethod, no-op on native/bound
@@ -73,7 +67,7 @@ fn class_heritage(st: Agent, super: JsVal) -> #(Option(Handle), Handle, Agent) {
             "Class extends value is not a constructor or null",
           )
         True -> {
-          let #(pp, st) = rt_obj.get_prop(st, super, StringKey(names.prototype))
+          let #(pp, st) = rt_obj.get_prop(st, super, names.prototype)
           case classify(pp) {
             KHandle(pph) -> #(Some(pph), parent_h, st)
             KNull -> #(None, parent_h, st)
@@ -119,7 +113,7 @@ pub fn setup(st: Agent, ctor: Handle, super: JsVal) -> #(Handle, Agent) {
     rt_obj.define_own_data(
       st,
       ctor,
-      StringKey(names.prototype),
+      names.prototype,
       mk_object(proto),
       writable: False,
       enumerable: False,
@@ -129,7 +123,7 @@ pub fn setup(st: Agent, ctor: Handle, super: JsVal) -> #(Handle, Agent) {
     rt_obj.define_own_data(
       st,
       proto,
-      StringKey(names.constructor),
+      names.constructor,
       mk_object(ctor),
       writable: True,
       enumerable: False,
@@ -142,7 +136,7 @@ pub fn setup(st: Agent, ctor: Handle, super: JsVal) -> #(Handle, Agent) {
 pub fn define_method(
   st: Agent,
   target: Handle,
-  key: ObjectKey,
+  key: PropertyKey,
   fn_h: Handle,
   kind: MethodInstallKind,
   enumerable enumerable: Bool,
@@ -153,7 +147,7 @@ pub fn define_method(
         False ->
           rt_val.throw_type_error(
             st,
-            "Cannot redefine property: " <> object_key_display(key),
+            "Cannot redefine property: " <> key.to_text(key),
           )
         True -> Nil
       }
@@ -210,14 +204,14 @@ pub fn define_method(
 }
 
 // symbol key names the fn "[description]"
-fn key_fn_name(key: ObjectKey) -> String {
+fn key_fn_name(key: PropertyKey) -> String {
   case key {
-    StringKey(pk) -> key.display_text(pk)
-    SymbolKey(sym) ->
-      case types.symbol_description(sym) {
+    Symbol(symbol:, ..) ->
+      case symbol.description(symbol) {
         Some(d) -> "[" <> d <> "]"
         None -> ""
       }
+    _ -> key.to_text(key)
   }
 }
 
@@ -230,7 +224,7 @@ pub fn private_field_add(
 ) -> Agent {
   let key = private_name_key(priv_key)
   let st = check_private_add(st, obj, key)
-  write_private_data(st, obj, key, v, writable: True)
+  rt_obj.add_private(st, obj, key, v)
 }
 
 // §7.3.29; home_object already set at class definition
@@ -241,18 +235,17 @@ pub fn private_method_add(
   fn_v: JsVal,
   kind: MethodInstallKind,
 ) -> Agent {
-  let text = key.to_text(private_name_key(priv_key))
   let key = private_name_key(priv_key)
+  let text = key.to_text(key)
   case kind {
-    // non-writable so private set rejects methods
     InstallMethod -> {
       let st = check_private_add(st, obj, key)
-      write_private_data(st, obj, key, fn_v, writable: False)
+      rt_obj.add_private(st, obj, PrivateMethod(id: key.id(key), text:), fn_v)
     }
     // same accessor half twice is a typeerror
     InstallGetter | InstallSetter -> {
       let is_getter = kind == InstallGetter
-      let existing = rt_obj.ordinary_own_property(st, obj, StringKey(key))
+      let existing = rt_obj.ordinary_own_property(st, obj, key)
       let st = case existing {
         None -> check_private_add(st, obj, key)
         Some(AccessorProperty(get:, set:, ..)) ->
@@ -275,7 +268,7 @@ pub fn private_method_add(
 
 fn check_private_add(st: Agent, obj: Handle, pk: PropertyKey) -> Agent {
   let text = key.to_text(pk)
-  case rt_obj.ordinary_own_property(st, obj, StringKey(pk)) {
+  case rt_obj.ordinary_own_property(st, obj, pk) {
     Some(_) -> throw_private_double_init(st, text, "")
     None ->
       case rt_obj.ordinary_is_extensible(st, obj) {
@@ -283,7 +276,7 @@ fn check_private_add(st: Agent, obj: Handle, pk: PropertyKey) -> Agent {
           rt_val.throw_type_error(
             st,
             "Cannot define private member "
-              <> private_display_name(text)
+              <> text
               <> " on a non-extensible object",
           )
         True -> st
@@ -294,39 +287,8 @@ fn check_private_add(st: Agent, obj: Handle, pk: PropertyKey) -> Agent {
 fn throw_private_double_init(st: Agent, text: String, kind: String) -> a {
   rt_val.throw_type_error(
     st,
-    "Cannot initialize "
-      <> kind
-      <> private_display_name(text)
-      <> " twice on the same object",
+    "Cannot initialize " <> kind <> text <> " twice on the same object",
   )
-}
-
-fn write_private_data(
-  st: Agent,
-  obj: Handle,
-  key: PropertyKey,
-  v: JsVal,
-  writable writable: Bool,
-) -> Agent {
-  let #(seq, st) = rt_store.next_prop_seq(st)
-  rt_store.cell_update(st, obj, fn(cell) {
-    let assert SObject(props:, ..) as cell = rt_obj.as_sobject(cell)
-      as "private_method_add target is not an SObject"
-    SObject(
-      ..cell,
-      props: prop_map.insert(
-        props,
-        key,
-        DataProperty(
-          value: v,
-          writable:,
-          enumerable: False,
-          configurable: True,
-          seq:,
-        ),
-      ),
-    )
-  })
 }
 
 fn merge_private_accessor(
@@ -371,35 +333,31 @@ fn merge_private_accessor(
 
 // §7.3.30 privateget, getter may re-enter js
 pub fn private_get(st: Agent, obj: JsVal, priv_key: JsVal) -> #(JsVal, Agent) {
-  let text = key.to_text(private_name_key(priv_key))
   let key = private_name_key(priv_key)
+  let text = key.to_text(key)
   case classify(obj) {
     KHandle(h) ->
-      case rt_obj.ordinary_own_property(st, h, StringKey(key)) {
+      case rt_obj.ordinary_own_property(st, h, key) {
         Some(DataProperty(value:, ..)) -> #(value, st)
         Some(AccessorProperty(get: Some(getter), ..)) ->
           st.store.ops.call(st, getter, obj, [])
         Some(AccessorProperty(get: None, ..)) ->
           rt_val.throw_type_error(
             st,
-            "'"
-              <> private_display_name(text)
-              <> "' was defined without a getter",
+            "'" <> text <> "' was defined without a getter",
           )
         None ->
           rt_val.throw_type_error(
             st,
             "Cannot read private member "
-              <> private_display_name(text)
+              <> text
               <> " from an object whose class did not declare it",
           )
       }
     _ ->
       rt_val.throw_type_error(
         st,
-        "Cannot read private member "
-          <> private_display_name(text)
-          <> " on non-object",
+        "Cannot read private member " <> text <> " on non-object",
       )
   }
 }
@@ -411,36 +369,15 @@ pub fn private_set(
   priv_key: JsVal,
   v: JsVal,
 ) -> #(JsVal, Agent) {
-  let text = key.to_text(private_name_key(priv_key))
   let key = private_name_key(priv_key)
+  let text = key.to_text(key)
   case classify(obj) {
     KHandle(h) ->
-      case rt_obj.ordinary_own_property(st, h, StringKey(key)) {
-        Some(DataProperty(writable: True, ..)) -> {
-          let st =
-            rt_store.cell_update(st, h, fn(cell) {
-              let assert SObject(props:, ..) = cell
-              case prop_map.get(props, key) {
-                Ok(DataProperty(seq:, writable:, enumerable:, configurable:, ..)) ->
-                  SObject(
-                    ..cell,
-                    props: prop_map.insert(
-                      props,
-                      key,
-                      DataProperty(
-                        value: v,
-                        writable:,
-                        enumerable:,
-                        configurable:,
-                        seq:,
-                      ),
-                    ),
-                  )
-                _ -> cell
-              }
-            })
-          #(v, st)
-        }
+      case rt_obj.ordinary_own_property(st, h, key) {
+        Some(DataProperty(writable: True, ..)) -> #(
+          v,
+          rt_obj.write_private(st, h, key, v),
+        )
         Some(AccessorProperty(set: Some(setter), ..)) -> {
           let #(_, st) = st.store.ops.call(st, setter, obj, [v])
           #(v, st)
@@ -450,39 +387,36 @@ pub fn private_set(
           rt_val.throw_type_error(
             st,
             "Cannot write private member "
-              <> private_display_name(text)
+              <> text
               <> ": it is a method or has no setter",
           )
         None ->
           rt_val.throw_type_error(
             st,
             "Cannot write private member "
-              <> private_display_name(text)
+              <> text
               <> " to an object whose class did not declare it",
           )
       }
     _ ->
       rt_val.throw_type_error(
         st,
-        "Cannot write private member "
-          <> private_display_name(text)
-          <> " on non-object",
+        "Cannot write private member " <> text <> " on non-object",
       )
   }
 }
 
 // §13.10.1 #x in obj
 pub fn private_in(st: Agent, obj: JsVal, priv_key: JsVal) -> Bool {
-  let text = key.to_text(private_name_key(priv_key))
   let key = private_name_key(priv_key)
+  let text = key.to_text(key)
   case classify(obj) {
-    KHandle(h) ->
-      option.is_some(rt_obj.ordinary_own_property(st, h, StringKey(key)))
+    KHandle(h) -> option.is_some(rt_obj.ordinary_own_property(st, h, key))
     _ ->
       rt_val.throw_type_error(
         st,
         "Cannot use 'in' operator to search for private name "
-          <> private_display_name(text)
+          <> text
           <> " in non-object",
       )
   }
@@ -493,7 +427,7 @@ pub fn super_get(
   st: Agent,
   home: Handle,
   receiver: JsVal,
-  key: ObjectKey,
+  key: PropertyKey,
 ) -> #(JsVal, Agent) {
   case rt_obj.get_prototype_of(st, home) {
     #(Some(base), st) -> rt_obj.get_prop_with_receiver(st, base, key, receiver)
@@ -510,7 +444,7 @@ pub fn super_set(
   st: Agent,
   home: Handle,
   receiver: JsVal,
-  key: ObjectKey,
+  key: PropertyKey,
   v: JsVal,
   strict strict: Bool,
 ) -> #(JsVal, Agent) {

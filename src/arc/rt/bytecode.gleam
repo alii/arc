@@ -3,21 +3,13 @@ import arc/bytecode/lexical.{
   type CodeKind, type LexicalSlots, TrimmedLexicalSlots,
 }
 import arc/bytecode/line_table.{type LineTable}
-import arc/bytecode/opcode.{type Op, type Pc, type TryKind}
+import arc/bytecode/opcode.{type Pc, type TryKind}
+import arc/bytecode/packed_ops.{type PackedOps}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option}
-
-pub type VarEnvKind {
-  GlobalVarEnv
-  FrameVarEnv
-}
-
-pub type EvalNameTable {
-  EvalNameTable(var_env: VarEnvKind, names: List(#(String, Int)))
-}
 
 pub type FnFlags {
   FnFlags(
@@ -31,230 +23,6 @@ pub type FnFlags {
   )
 }
 
-pub const function_sloppy =
-  FnFlags(
-    is_constructor: True,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: False,
-    is_async: False,
-    is_strict: False,
-  )
-
-pub const function_strict =
-  FnFlags(
-    is_constructor: True,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: False,
-    is_async: False,
-    is_strict: True,
-  )
-
-pub const method_sloppy =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: False,
-    is_async: False,
-    is_strict: False,
-  )
-
-pub const method_strict =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: False,
-    is_async: False,
-    is_strict: True,
-  )
-
-pub const arrow_sloppy =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: True,
-    is_generator: False,
-    is_async: False,
-    is_strict: False,
-  )
-
-pub const arrow_strict =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: True,
-    is_generator: False,
-    is_async: False,
-    is_strict: True,
-  )
-
-pub const async_arrow_sloppy =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: True,
-    is_generator: False,
-    is_async: True,
-    is_strict: False,
-  )
-
-pub const async_arrow_strict =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: True,
-    is_generator: False,
-    is_async: True,
-    is_strict: True,
-  )
-
-pub const async_function_sloppy =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: False,
-    is_async: True,
-    is_strict: False,
-  )
-
-pub const async_function_strict =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: False,
-    is_async: True,
-    is_strict: True,
-  )
-
-pub const generator_sloppy =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: True,
-    is_async: False,
-    is_strict: False,
-  )
-
-pub const generator_strict =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: True,
-    is_async: False,
-    is_strict: True,
-  )
-
-pub const async_generator_sloppy =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: True,
-    is_async: True,
-    is_strict: False,
-  )
-
-pub const async_generator_strict =
-  FnFlags(
-    is_constructor: False,
-    is_class_constructor: False,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: True,
-    is_async: True,
-    is_strict: True,
-  )
-
-pub const class_constructor =
-  FnFlags(
-    is_constructor: True,
-    is_class_constructor: True,
-    is_derived_constructor: False,
-    is_arrow: False,
-    is_generator: False,
-    is_async: False,
-    is_strict: True,
-  )
-
-pub const derived_class_constructor =
-  FnFlags(
-    is_constructor: True,
-    is_class_constructor: True,
-    is_derived_constructor: True,
-    is_arrow: False,
-    is_generator: False,
-    is_async: False,
-    is_strict: True,
-  )
-
-// the shared constant for these flags
-pub fn flags(
-  is_constructor is_constructor: Bool,
-  is_class_constructor is_class_constructor: Bool,
-  is_derived_constructor is_derived_constructor: Bool,
-  is_arrow is_arrow: Bool,
-  is_generator is_generator: Bool,
-  is_async is_async: Bool,
-  is_strict is_strict: Bool,
-) -> FnFlags {
-  case
-    is_constructor,
-    is_class_constructor,
-    is_derived_constructor,
-    is_arrow,
-    is_generator,
-    is_async,
-    is_strict
-  {
-    True, False, False, False, False, False, False -> function_sloppy
-    True, False, False, False, False, False, True -> function_strict
-    False, False, False, False, False, False, False -> method_sloppy
-    False, False, False, False, False, False, True -> method_strict
-    False, False, False, True, False, False, False -> arrow_sloppy
-    False, False, False, True, False, False, True -> arrow_strict
-    False, False, False, True, False, True, False -> async_arrow_sloppy
-    False, False, False, True, False, True, True -> async_arrow_strict
-    False, False, False, False, False, True, False -> async_function_sloppy
-    False, False, False, False, False, True, True -> async_function_strict
-    False, False, False, False, True, False, False -> generator_sloppy
-    False, False, False, False, True, False, True -> generator_strict
-    False, False, False, False, True, True, False -> async_generator_sloppy
-    False, False, False, False, True, True, True -> async_generator_strict
-    True, True, False, False, False, False, True -> class_constructor
-    True, True, True, False, False, False, True -> derived_class_constructor
-    _, _, _, _, _, _, _ ->
-      FnFlags(
-        is_constructor:,
-        is_class_constructor:,
-        is_derived_constructor:,
-        is_arrow:,
-        is_generator:,
-        is_async:,
-        is_strict:,
-      )
-  }
-}
-
 pub fn line_at(template: FuncTemplate, pc: Int) -> Int {
   line_table.at(pc, template.lines)
 }
@@ -266,7 +34,9 @@ pub type FuncTemplate {
     // §15.1.5 the length property value
     length: Int,
     local_count: Int,
-    bytecode: TupleArray(Op),
+    // in a saved engine's function that has yet to run, where to read its ops
+    // and lines from: see arc_rt_packed_code_ffi
+    bytecode: PackedOps,
     // source line per pc, for error.stack
     lines: LineTable,
     functions: TupleArray(FuncTemplate),
@@ -280,7 +50,8 @@ pub type FuncTemplate {
     is_constructor: Bool,
     is_class_constructor: Bool,
     // only for functions containing direct eval
-    local_names: Option(EvalNameTable),
+    // some eval in it runs as a direct one, which finds its variables by name
+    has_direct_eval: Bool,
     lexical: LexicalSlots,
     code_kind: CodeKind,
     regs: Regs,
@@ -298,6 +69,10 @@ pub type FuncTemplate {
 @external(erlang, "arc_rt_bytecode_ffi", "shared")
 pub fn shared(template: FuncTemplate) -> FuncTemplate
 
+/// the same for a function that was compiled by itself
+@external(erlang, "arc_rt_bytecode_ffi", "shared_alone")
+pub fn shared_alone(template: FuncTemplate) -> FuncTemplate
+
 // one op and all that follows it, see arc_interp_thread_ffi
 pub type Code
 
@@ -307,10 +82,7 @@ pub fn is_threaded(template: FuncTemplate) -> Bool {
 
 /// whether this stands in for a function that compiles on its first call
 pub fn is_stub(template: FuncTemplate) -> Bool {
-  case tuple_array.element(1, template.bytecode) {
-    opcode.CompileSelf -> True
-    _ -> False
-  }
+  packed_ops.compiles_itself(template.bytecode)
 }
 
 /// what a function can tell about a call to it
@@ -321,30 +93,23 @@ pub type CallView {
 
 pub const full_view = CallView(this: True, arguments: 65_536)
 
-pub fn call_view(template: FuncTemplate) -> CallView {
+/// for threaded code that says whether an op of it reaches every argument
+pub fn call_view(
+  template: FuncTemplate,
+  reaches_all reaches_all: Bool,
+) -> CallView {
   let this = case template.lexical {
     TrimmedLexicalSlots(keeps_this: False, ..) -> False
     _ -> !template.is_arrow
   }
   let reaches_all =
-    is_stub(template)
+    reaches_all
     || template.is_generator
     || template.is_async
-    || option.is_some(template.local_names)
-    || list.any(tuple_array.to_list(template.bytecode), takes_all_arguments)
+    || template.has_direct_eval
   case reaches_all {
     True -> CallView(..full_view, this:)
     False -> CallView(this:, arguments: template.arity)
-  }
-}
-
-fn takes_all_arguments(op: Op) -> Bool {
-  case op {
-    opcode.CreateArguments(..)
-    | opcode.ApplyArguments(..)
-    | opcode.CreateRestArray(..)
-    | opcode.ListOfArguments -> True
-    _ -> False
   }
 }
 
@@ -367,9 +132,27 @@ pub fn env_for(template: FuncTemplate, values: List(JsVal)) -> EnvTuple {
 @external(erlang, "arc_rt_env_ffi", "nest")
 fn nest_env(values: List(JsVal), nested: Int) -> EnvTuple
 
+/// how many locals a group of them holds
+pub const group_size = 32
+
 /// the slots a child captures from `parent`, which it names as they were
 /// before the parent's frame was trimmed
 pub fn capture_slots(parent: FuncTemplate, slots: List(Int)) -> List(Int) {
+  case packed_ops.at(1, parent.bytecode) {
+    opcode.GroupLocals(from:, ..) -> {
+      // past the end of the frame, where captures find the grouped ones
+      let nested = int.max(parent.nested_captures - 1, 0)
+      use slot <- list.flat_map(slots)
+      case slot < from {
+        True -> trimmed_slots(parent, [slot])
+        False -> [slot - from + parent.local_count + nested]
+      }
+    }
+    _ -> trimmed_slots(parent, slots)
+  }
+}
+
+fn trimmed_slots(parent: FuncTemplate, slots: List(Int)) -> List(Int) {
   case parent.lexical {
     lexical.TrimmedLexicalSlots(..) -> {
       let flat =
@@ -390,27 +173,14 @@ pub type ParkedAt {
   // first sent value is not delivered
   ParkedStart
   ParkedOp
+  // what it awaits is what it yields
+  ParkedYield
   // §27.5.3.8 step 7.c.v
   ParkedDelegateReturn
   // §27.5.3.8 step 7.c.iii.2
   ParkedReturnValue
   // §27.5.3.8 step 7.b.iii
   ParkedDelegateClose
-}
-
-pub type SuspendedFrame {
-  SuspendedFrame(
-    template: FuncTemplate,
-    pc: Int,
-    locals: TupleArray(JsVal),
-    stack: List(JsVal),
-    try_stack: List(TryFrame),
-    eval_env: Option(JsVal),
-    parked: ParkedAt,
-    call_args: List(JsVal),
-    realm: Int,
-    unit_id: Int,
-  )
 }
 
 // positions of the hot locals threaded code passes along as arguments

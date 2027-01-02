@@ -4,7 +4,7 @@ import arc/bytecode/key.{named}
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, JFloat, JInt, JNan, JNegInf, JPosInf,
-  KHandle, KUndef, StringKey, classify, mk_object, mk_undefined,
+  KHandle, KUndef, classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/float
@@ -40,7 +40,7 @@ pub fn get_option(
 ) -> #(JsVal, Agent) {
   case opts {
     None -> #(mk_undefined(), st)
-    Some(h) -> rt_obj.get_prop(st, mk_object(h), StringKey(named(name)))
+    Some(h) -> rt_obj.get_prop(st, mk_object(h), named(name))
   }
 }
 
