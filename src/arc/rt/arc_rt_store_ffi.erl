@@ -174,7 +174,7 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, Size bsr 3)};
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _}
-          when ?IS_TABLE(Tag), element(?ORDERED_NEXT_SEQ, Table) > 0 ->
+          when ?IS_TABLE(Tag), not ?IS_FEW(Table) ->
             {Made, St1} = made(St, Cell),
             {Made, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
         {?SSHAPEDOBJECT_TAG, _, _, _} -> made(St, compact_shaped(Cell));

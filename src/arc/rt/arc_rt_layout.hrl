@@ -504,11 +504,44 @@
 -define(MAPOBJ_TAG, map_obj).
 -define(SETOBJ_TAG, set_obj).
 %% the two forms of an OrderedEntries, and where it has its entries by key
+%% {few_entries, Base bsl 3 bor Holes, K1, V1, K2, V2, ...}, see arc_ordered_entries_ffi
+-define(FEW_TAG, few_entries).
+-define(IS_FEW(Table), (element(1, Table) =:= ?FEW_TAG)).
+-define(FEW_BASE(Table), (element(2, Table) bsr 3)).
+-define(FEW_SLOT_COUNT(Table), (tuple_size(Table) bsr 1 - 1)).
+-define(FEW_KEY(Slot, Table), element(3 + 2 * (Slot), Table)).
+-define(FEW_VALUE(Slot, Table), element(4 + 2 * (Slot), Table)).
+%% where K is, or 0. A guard that asks for a slot past the last one is false
+-define(PLACE_IN_FEW(K, Table),
+        if
+            element(3, Table) =:= K -> 3;
+            element(5, Table) =:= K -> 5;
+            tuple_size(Table) =< 6 -> 0;
+            element(7, Table) =:= K -> 7;
+            element(9, Table) =:= K -> 9;
+            tuple_size(Table) =< 10 -> 0;
+            element(11, Table) =:= K -> 11;
+            element(13, Table) =:= K -> 13;
+            element(15, Table) =:= K -> 15;
+            element(17, Table) =:= K -> 17;
+            true -> 0
+        end).
 -define(ORDERED_TAG, ordered_entries).
 -define(APPENDED_TAG, appended_entries).
 -define(ORDERED_ENTRIES, 2).
 %% and how many it has ever been given
 -define(ORDERED_NEXT_SEQ, 4).
+%% of any form
+-define(TABLE_HAS(K, Table),
+        case ?IS_FEW(Table) of
+            true -> ?PLACE_IN_FEW(K, Table) > 0;
+            false -> is_map_key(K, element(?ORDERED_ENTRIES, Table))
+        end).
+-define(TABLE_SIZE(Table),
+        case ?IS_FEW(Table) of
+            true -> ?FEW_SLOT_COUNT(Table) - (element(2, Table) band 7);
+            false -> map_size(element(?ORDERED_ENTRIES, Table))
+        end).
 -define(DATEOBJ_TAG, date_obj).
 -define(PROXYOBJ_TAG, proxy_obj).
 -define(REGEXPOBJ_TAG, reg_exp_obj).
@@ -792,7 +825,10 @@
 
 %% the same after a map or set went from one OrderedEntries to another
 -define(TABLE_GROWN(St, Was, Table),
-        (case (element(?ORDERED_NEXT_SEQ, Table) bsr 6) - (element(?ORDERED_NEXT_SEQ, Was) bsr 6) of
+        (case ?IS_FEW(Table) orelse ?IS_FEW(Was) orelse
+              (element(?ORDERED_NEXT_SEQ, Table) bsr 6)
+                  - (element(?ORDERED_NEXT_SEQ, Was) bsr 6) of
+             true -> St;
              0 -> St;
              Sixtyfours -> arc_rt_store_ffi:weighed(St, Sixtyfours bsl 8)
          end)).

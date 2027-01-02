@@ -204,6 +204,7 @@ idx(<<"MAX_CALL_DEPTH">>) -> ?MAX_CALL_DEPTH.
 
 tag(<<"AGENT_TAG">>) -> ?AGENT_TAG;
 tag(<<"WATCH_TAG">>) -> ?WATCH_TAG;
+tag(<<"FEW_TAG">>) -> ?FEW_TAG;
 tag(<<"APPENDED_TAG">>) -> ?APPENDED_TAG;
 tag(<<"ORDERED_TAG">>) -> ?ORDERED_TAG;
 tag(<<"SOME">>) -> ?SOME;

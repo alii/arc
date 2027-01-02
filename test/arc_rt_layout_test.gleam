@@ -422,10 +422,12 @@ pub fn kind_tags_test() {
     == tag("ARRAYBUFFEROBJ_TAG")
   assert tag_of(types.DataViewObj(unsafe.coerce(Nil), 0, None))
     == tag("DATAVIEWOBJ_TAG")
-  let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
+  assert tag_of(ordered_entries.new()) == tag("FEW_TAG")
+  let pairs = int.range(0, 9, [], fn(all, key) { [#(key, key), ..all] })
+  let appended = ordered_entries.from_list(pairs)
   assert tag_of(appended) == tag("APPENDED_TAG")
-  assert at(appended, "ORDERED_ENTRIES") == dyn(dict.from_list([#("k", 1)]))
-  assert at(appended, "ORDERED_NEXT_SEQ") == dyn(1)
+  assert at(appended, "ORDERED_ENTRIES") == dyn(dict.from_list(pairs))
+  assert at(appended, "ORDERED_NEXT_SEQ") == dyn(9)
   // enough keys gone from the middle for their places to be written down
   let ordered = {
     let all = int.range(0, 200, [], fn(all, key) { [#(key, key), ..all] })
