@@ -2,6 +2,7 @@
 //// `next` gives one event at a time, for javascript to act on before any more
 //// is read, and the bytes can come cut up anywhere
 
+import arc/rt/utf8
 import gleam/bit_array
 import gleam/bool
 import gleam/int
@@ -482,7 +483,7 @@ fn word(data: BitArray, words: List(#(String, Int))) -> Word {
     Unknown(_), Word(..) -> found
     Word(..), Unknown(_) -> best
     Word(text: a, ..), Word(text: b, ..) ->
-      case string.length(b) > string.length(a) {
+      case string.byte_size(b) > string.byte_size(a) {
         True -> found
         False -> best
       }
@@ -947,7 +948,7 @@ fn header(name: BitArray) -> Header {
 
 fn lowercase(text: BitArray) -> String {
   case bit_array.to_string(text) {
-    Ok(text) -> string.lowercase(text)
+    Ok(text) -> utf8.lowercase(text)
     Error(Nil) -> ""
   }
 }
@@ -1176,8 +1177,8 @@ fn connection(p: Parser) -> Parser {
 
 fn tokens(value: BitArray) -> List(String) {
   lowercase(value)
-  |> string.split(",")
-  |> list.map(string.trim)
+  |> utf8.split(",", bit_array.byte_size(value) + 1)
+  |> list.map(utf8.trim_js_ws)
 }
 
 type Encodings {

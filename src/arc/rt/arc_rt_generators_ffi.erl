@@ -17,7 +17,7 @@ step(St, Id, Sent) when tuple_size(St) =:= ?AGENT_SIZE ->
          {?BODYWAITS_TAG, {?RESUMECOMPILED_TAG, Machine, Point, Locals}}}
           when Depth < ?MAX_CALL_DEPTH ->
             Cells1 = arc_rt_arena_ffi:set(Id, {?SGENERATOR_TAG, Proto, ?BODYRUNS}, Cells),
-            St1 = setelement(?AGENT_CALL_DEPTH, setelement(?AGENT_CELLS, St, Cells1), Depth + 1),
+            St1 = setelement(?AGENT_CALL_DEPTH, ?SET_AGENT(?AGENT_CELLS, St, Cells1), Depth + 1),
             try Machine(St1, Point, {?SENT_NEXT, Sent}, Locals) of
                 {{yield, V, Next, Kept}, St2} ->
                     {{yields, V}, suspended(St2, Id, Depth, Machine, Next, Kept)};
@@ -40,10 +40,10 @@ thrown(St, Id, Depth, V) ->
 %% the body may have made it another kind of cell, by giving it a property
 with_body(St, Id, Depth, Body) when tuple_size(St) =:= ?AGENT_SIZE ->
     Cells = element(?AGENT_CELLS, St),
-    St1 = setelement(?AGENT_CALL_DEPTH, St, Depth),
+    St1 = ?SET_AGENT(?AGENT_CALL_DEPTH, St, Depth),
     case arena_get(Id, Cells) of
         {?SGENERATOR_TAG, Proto, _} ->
-            setelement(?AGENT_CELLS, St1,
+            ?SET_AGENT(?AGENT_CELLS, St1,
                        arc_rt_arena_ffi:set(Id, {?SGENERATOR_TAG, Proto, Body}, Cells));
         _ -> ?ASYNC:set_generator_body(St1, Id, Body)
     end.

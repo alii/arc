@@ -50,9 +50,10 @@ numbers_by(St, #s_closure{env = Env} = Closure, Items) ->
     end.
 
 %% what it runs and the slot of its first argument
-ops_of(#s_closure{template = #func_template{arity = 2, length = 2, bytecode = Ops,
+ops_of(#s_closure{template = #func_template{arity = 2, length = 2,
                                             is_class_constructor = false, is_async = false,
                                             is_generator = false} = Template}) ->
+    #func_template{bytecode = Ops} = arc_rt_packed_code_ffi:unpacked(Template),
     case arc_bytecode_ops_ffi:count(Ops) < ?MAX_OPS
          andalso arc_interp_thread_calls_ffi:laid_out(Template) of
         {nothing, N} -> {arc_bytecode_ops_ffi:to_tuple(Ops), N + 1};

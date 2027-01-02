@@ -1,5 +1,7 @@
+import arc/engine
 import arc/rt/arena
-import arc/rt/types.{type Cell, SBox, mk_int}
+import arc/rt/store as rt_store
+import arc/rt/types.{type Cell, Agent, SBox, handle_at, mk_int}
 import gleam/dict
 import gleam/int
 import gleam/list
@@ -188,6 +190,25 @@ pub fn sparse_deep_arena_test() {
         == option.from_result(dict.get(m, probe))
     })
     #(a, m)
+  })
+  Nil
+}
+
+// reading is inlined elsewhere, with code of its own for each height
+pub fn read_at_every_height_test() {
+  let st = engine.agent(engine.new())
+  let ids = [
+    0, 31, 2047, 2048, 20_000, 600_000, 17_000_000, 550_000_000, 18_000_000_000,
+    600_000_000_000, 17_000_000_000_000,
+  ]
+  let box = fn(id) { SBox(mk_int(id)) }
+  list.fold(ids, arena.new(), fn(cells, id) {
+    let cells = arena.set(first + id, box(id), cells)
+    let st = Agent(..st, cells:)
+    list.each(ids, fn(at) {
+      assert at > id || rt_store.cell_get(st, handle_at(first + at)) == box(at)
+    })
+    cells
   })
   Nil
 }

@@ -234,11 +234,40 @@ call_at(Fn, St, ?ENV, N, Pc, Args, This) ->
         _ -> call(Fn, St, ?ENV, Site, Args, This)
     end.
 
-%% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm
-call(Fn, St, ?ENV, Site, Args, This) ->
-    call_cell(Fn, St, ?ENV, Site, Args, This, ?IS_HANDLE(Fn) andalso arena_get(Fn, ?CELLS(A))).
+%% ?SAVED where the parts of Site are at hand
+-define(SAVED_BY(Mode, Expects),
+        (case Mode band (?KEEP_NOTHING - 1) of
+             ?KEEP_REGS -> ?SAVED_REGS(Expects, Next, Pc1);
+             ?KEEP_PLAIN -> ?SAVED_PLAIN(Expects, Next, Pc1);
+             _ -> ?SAVED_ALL_REGS(Expects, Next, Pc1)
+         end)).
 
--compile({inline, [call/21]}).
+%% §10.2.1 call, in the caller's own run when the callee is bytecode of its realm.
+%% Not inline, as it's what most ops for calls fall back on
+call(Fn, St, ?ENV, {Next, Pc1, _, Mode} = Site, Args, This) ->
+    case ?IS_HANDLE(Fn) andalso arena_get(Fn, ?CELLS(A)) of
+        #s_closure{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)} = Template,
+                   env = Env, home_object = Home, unit = #unit{realm = Realm} = Unit}
+          when Mode < ?KEEP_NOTHING andalso
+               (Takes =:= as_given orelse
+                Takes =:= coerced andalso (This =:= undefined orelse ?IS_HANDLE(This))) ->
+            case F of
+                #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
+                  when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+                    Given = case This of
+                        undefined when Takes =:= coerced ->
+                            element(?REALM_GLOBAL_OBJECT, A#agent.realm);
+                        _ -> This
+                    end,
+                    Entry(Given, Args, ?CALLEE_FRAME(?SAVED_BY(Mode, any_value), Depth + 1), Env, A, ?NEAR,
+                          Table, Fn, Home, undefined, Start);
+                _ -> call_general(Fn, St, ?ENV, Site, Args, This)
+            end;
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _, _}, _, _, _, _} ->
+            call_native(Fn, St, ?ENV, Site, Args, This, Token);
+        Cell -> call_cell(Fn, St, ?ENV, Site, Args, This, Cell)
+    end.
+
 call_cell(Fn, St, ?ENV, Site, Args, This, Cell) ->
     case Cell of
         #s_closure{} = Closure -> call_bytecode(Fn, St, ?ENV, Site, Args, This, Closure);
@@ -303,27 +332,10 @@ settled(A, Fn, #s_closure{template = Template} = Closure) ->
         false -> ?CORE:completed(A1, Fn, Closure#s_closure{template = Threaded})
     end.
 
-%% call/21 from a site that knows the frame to come back to, where Given is the This of a
-%% function that takes it as it is, or when Takes is coerced
--define(CALL_LIKELY(Saved, Fn, St, Args, This, IsThis, Given),
-        case ?IS_HANDLE(Fn) andalso arena_get(Fn, ?CELLS(A)) of
-            #s_closure{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)}
-                           = Template,
-                       env = Env, home_object = Home, unit = #unit{realm = Realm} = Unit}
-              when IsThis ->
-                case F of
-                    #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
-                      when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
-                        Entry(Given, Args, ?CALLEE_FRAME(Saved, Depth + 1), Env, A, ?NEAR, Table,
-                              Fn, Home, undefined, Start);
-                    _ -> call(Fn, St, ?ENV, Site, Args, This)
-                end;
-            {?SOBJECT_TAG, {?NATIVEFN_TAG, Token, _, _, _, _}, _, _, _, _} ->
-                call_native(Fn, St, ?ENV, Site, Args, This, Token);
-            Cell -> call_cell(Fn, St, ?ENV, Site, Args, This, Cell)
-        end).
-%% the same when it is likely the callee known as Id at Place
--define(CALL_KNOWN(Saved, Fn, St, Args, This, IsThis, Given),
+%% call/21 when it is likely the callee known as Id at Place. Saved is the frame to come
+%% back to, Given the This of a function that takes it as it is, or when Takes is
+%% coerced, and Else the way for any other callee
+-define(CALL_KNOWN(Saved, Fn, St, Args, This, IsThis, Given, Else),
         case element(Place, ?CALLEES(A)) of
             {Id, Fn, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsThis ->
                 case F of
@@ -333,7 +345,24 @@ settled(A, Fn, #s_closure{template = Template} = Closure) ->
                               Fn, Home, undefined, Start);
                     _ -> call(Fn, St, ?ENV, Site, Args, This)
                 end;
-            _ -> ?CALL_LIKELY(Saved, Fn, St, Args, This, IsThis, Given)
+            _ -> Else
+        end).
+%% call/21 without a This for what is likely a function that was made anew since the last
+%% call here
+-define(CALL_NEW_ONE(Saved, Fn, St, Args),
+        case ?IS_HANDLE(Fn) andalso arena_get(Fn, ?CELLS(A)) of
+            #s_closure{template = #func_template{code = ?CODE(Takes, Entry, Start, Table)}
+                           = Template,
+                       env = Env, home_object = Home, unit = #unit{realm = Realm} = Unit}
+              when ?IS_CALLED(Takes) ->
+                case F of
+                    #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
+                      when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+                        Entry(?NO_THIS(Takes), Args, ?CALLEE_FRAME(Saved, Depth + 1), Env, A,
+                              ?NEAR, Table, Fn, Home, undefined, Start);
+                    _ -> call(Fn, St, ?ENV, Site, Args, undefined)
+                end;
+            Cell -> call_cell(Fn, St, ?ENV, Site, Args, undefined, Cell)
         end).
 %% the same as the last thing that a strict function does
 -define(END_IN_KNOWN(Fn, St, Args, This, IsThis, Given),
@@ -357,44 +386,35 @@ settled(A, Fn, #s_closure{template = Template} = Closure) ->
          end)).
 %% whether a function gets This as it is
 -define(GIVEN(Takes, This), Takes =:= as_given orelse Takes =:= coerced andalso ?IS_HANDLE(This)).
--define(PLAIN_LIKELY(Saved, Fn, St, Args),
-        ?CALL_LIKELY(Saved, Fn, St, Args, undefined, ?IS_CALLED(Takes), ?NO_THIS(Takes))).
 -define(PLAIN_KNOWN(Saved, Fn, St, Args),
-        ?CALL_KNOWN(Saved, Fn, St, Args, undefined, ?IS_CALLED(Takes), ?NO_THIS(Takes))).
+        ?CALL_KNOWN(Saved, Fn, St, Args, undefined, ?IS_CALLED(Takes), ?NO_THIS(Takes),
+                    call(Fn, St, ?ENV, Site, Args, undefined))).
+-define(PLAIN_KNOWN_OR_NEW(Saved, Fn, St, Args),
+        ?CALL_KNOWN(Saved, Fn, St, Args, undefined, ?IS_CALLED(Takes), ?NO_THIS(Takes),
+                    ?CALL_NEW_ONE(Saved, Fn, St, Args))).
 -define(END_IN_PLAIN(Fn, St, Args),
         ?END_IN_KNOWN(Fn, St, Args, undefined, ?IS_CALLED(Takes), ?NO_THIS(Takes))).
--define(METHOD_LIKELY(Saved, Fn, St, Args, This),
-        ?CALL_LIKELY(Saved, Fn, St, Args, This, ?GIVEN(Takes, This), This)).
 -define(METHOD_KNOWN(Saved, Fn, St, Args, This),
-        ?CALL_KNOWN(Saved, Fn, St, Args, This, ?GIVEN(Takes, This), This)).
+        ?CALL_KNOWN(Saved, Fn, St, Args, This, ?GIVEN(Takes, This), This,
+                    call(Fn, St, ?ENV, Site, Args, This))).
 -define(END_IN_METHOD(Fn, St, Args, This),
         ?END_IN_KNOWN(Fn, St, Args, This, ?GIVEN(Takes, This), This)).
--define(LIKELY_CALLS(Mode, Saved),
+%% each of these is code of some size for every Mode, so ?CALL_NEW_ONE is only in those that
+%% are used most
+-define(KNOWN_CALLS_WITH_FEW(Mode, Saved),
+known(0, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, St, ?ENV) -> ?PLAIN_KNOWN_OR_NEW(Saved, T, St, []) end;
+known(1, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [Fn | St], ?ENV) -> ?PLAIN_KNOWN_OR_NEW(Saved, Fn, St, [T]) end;
+known(2, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [X, Fn | St], ?ENV) -> ?PLAIN_KNOWN_OR_NEW(Saved, Fn, St, [X, T]) end).
+-define(LIKELY_CALLS_WITH_FEW(Mode, Saved),
 likely(0, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, St, ?ENV) -> ?PLAIN_LIKELY(Saved, T, St, []) end;
+    fun(T, St, ?ENV) -> ?CALL_NEW_ONE(Saved, T, St, []) end;
 likely(1, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [Fn | St], ?ENV) -> ?PLAIN_LIKELY(Saved, Fn, St, [T]) end;
+    fun(T, [Fn | St], ?ENV) -> ?CALL_NEW_ONE(Saved, Fn, St, [T]) end;
 likely(2, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [X, Fn | St], ?ENV) -> ?PLAIN_LIKELY(Saved, Fn, St, [X, T]) end;
-likely(3, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [Y, X, Fn | St], ?ENV) -> ?PLAIN_LIKELY(Saved, Fn, St, [X, Y, T]) end;
-likely(4, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [Z, Y, X, Fn | St], ?ENV) -> ?PLAIN_LIKELY(Saved, Fn, St, [X, Y, Z, T]) end;
-likely(5, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [W, Z, Y, X, Fn | St], ?ENV) -> ?PLAIN_LIKELY(Saved, Fn, St, [X, Y, Z, W, T]) end).
--define(LIKELY_METHODS(Mode, Saved),
-likely_method(0, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [This | St], ?ENV) -> ?METHOD_LIKELY(Saved, T, St, [], This) end;
-likely_method(1, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [Fn, This | St], ?ENV) -> ?METHOD_LIKELY(Saved, Fn, St, [T], This) end;
-likely_method(2, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [X, Fn, This | St], ?ENV) -> ?METHOD_LIKELY(Saved, Fn, St, [X, T], This) end;
-likely_method(3, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [Y, X, Fn, This | St], ?ENV) -> ?METHOD_LIKELY(Saved, Fn, St, [X, Y, T], This) end;
-likely_method(4, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [Z, Y, X, Fn, This | St], ?ENV) -> ?METHOD_LIKELY(Saved, Fn, St, [X, Y, Z, T], This) end;
-likely_method(5, {Next, Pc1, _, Mode} = Site) ->
-    fun(T, [W, Z, Y, X, Fn, This | St], ?ENV) -> ?METHOD_LIKELY(Saved, Fn, St, [X, Y, Z, W, T], This) end).
+    fun(T, [X, Fn | St], ?ENV) -> ?CALL_NEW_ONE(Saved, Fn, St, [X, T]) end).
 -define(KNOWN_CALLS(Mode, Saved),
 known(0, {Next, Pc1, _, Mode} = Site, Place, Id) ->
     fun(T, St, ?ENV) -> ?PLAIN_KNOWN(Saved, T, St, []) end;
@@ -402,6 +422,8 @@ known(1, {Next, Pc1, _, Mode} = Site, Place, Id) ->
     fun(T, [Fn | St], ?ENV) -> ?PLAIN_KNOWN(Saved, Fn, St, [T]) end;
 known(2, {Next, Pc1, _, Mode} = Site, Place, Id) ->
     fun(T, [X, Fn | St], ?ENV) -> ?PLAIN_KNOWN(Saved, Fn, St, [X, T]) end;
+?KNOWN_CALLS_WITH_MANY(Mode, Saved)).
+-define(KNOWN_CALLS_WITH_MANY(Mode, Saved),
 known(3, {Next, Pc1, _, Mode} = Site, Place, Id) ->
     fun(T, [Y, X, Fn | St], ?ENV) -> ?PLAIN_KNOWN(Saved, Fn, St, [X, Y, T]) end;
 known(4, {Next, Pc1, _, Mode} = Site, Place, Id) ->
@@ -422,9 +444,8 @@ known_method(4, {Next, Pc1, _, Mode} = Site, Place, Id) ->
 known_method(5, {Next, Pc1, _, Mode} = Site, Place, Id) ->
     fun(T, [W, Z, Y, X, Fn, This | St], ?ENV) -> ?METHOD_KNOWN(Saved, Fn, St, [X, Y, Z, W, T], This) end).
 
-?LIKELY_CALLS(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
-?LIKELY_CALLS(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
-?LIKELY_CALLS(?KEEP_ALL_REGS, ?SAVED_ALL_REGS(any_value, Next, Pc1));
+?LIKELY_CALLS_WITH_FEW(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
+?LIKELY_CALLS_WITH_FEW(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
 likely(0, Site) ->
     fun(T, St, ?ENV) -> call(T, St, ?ENV, Site, [], undefined) end;
 likely(1, Site) ->
@@ -438,9 +459,6 @@ likely(4, Site) ->
 likely(5, Site) ->
     fun(T, [W, Z, Y, X, Fn | St], ?ENV) -> call(Fn, St, ?ENV, Site, [X, Y, Z, W, T], undefined) end.
 
-?LIKELY_METHODS(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
-?LIKELY_METHODS(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
-?LIKELY_METHODS(?KEEP_ALL_REGS, ?SAVED_ALL_REGS(any_value, Next, Pc1));
 likely_method(0, Site) ->
     fun(T, [This | St], ?ENV) -> call(T, St, ?ENV, Site, [], This) end;
 likely_method(1, Site) ->
@@ -454,8 +472,10 @@ likely_method(4, Site) ->
 likely_method(5, Site) ->
     fun(T, [W, Z, Y, X, Fn, This | St], ?ENV) -> call(Fn, St, ?ENV, Site, [X, Y, Z, W, T], This) end.
 
-?KNOWN_CALLS(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
-?KNOWN_CALLS(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
+?KNOWN_CALLS_WITH_FEW(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
+?KNOWN_CALLS_WITH_MANY(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
+?KNOWN_CALLS_WITH_FEW(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
+?KNOWN_CALLS_WITH_MANY(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
 ?KNOWN_CALLS(?KEEP_ALL_REGS, ?SAVED_ALL_REGS(any_value, Next, Pc1));
 known(0, Site, Place, Id) ->
     fun(T, St, ?ENV) -> ?END_IN_PLAIN(T, St, []) end;
@@ -1088,12 +1108,6 @@ step_into(Fn, St, ?ENV, Site, Args, This) ->
                 end;
             _ -> Else
         end).
--define(SAVED_BY(Mode, Expects),
-        (case Mode band (?KEEP_NOTHING - 1) of
-             ?KEEP_REGS -> ?SAVED_REGS(Expects, Next, Pc1);
-             ?KEEP_PLAIN -> ?SAVED_PLAIN(Expects, Next, Pc1);
-             _ -> ?SAVED_ALL_REGS(Expects, Next, Pc1)
-         end)).
 %% a base constructor is given the object, whose prototype Made has as a home object
 -define(ENTER_BASE(Fn, Target, Made, St, Args),
         begin
