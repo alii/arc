@@ -43,6 +43,8 @@ const names = [
   "tty",
   "tls",
   "web_streams",
+  "stream_iter",
+  "zlib_iter",
   "blob",
   "fetch",
   "crypto",

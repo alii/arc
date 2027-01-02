@@ -141,6 +141,8 @@ const shipped_sources = [
   #("node:util", js.util),
   #("node:stream", js.stream),
   #("node:stream/promises", js.stream_promises),
+  #("node:stream/iter", js.stream_iter),
+  #("node:zlib/iter", js.zlib_iter),
   #("node:stream/consumers", js.stream_consumers),
   #("spark:structured_clone", js.structured_clone),
   #("node:zlib", js.zlib),

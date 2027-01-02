@@ -515,6 +515,7 @@ const bindings = {
     },
     parseEnv: options.parseEnv,
     getPromiseDetails: (promise) => promiseDetails(promise),
+    markPromiseAsHandled: (promise) => native.markPromiseAsHandled(promise),
     getProxyDetails(proxy, both = true) {
       const details = proxyDetails(proxy);
       if (details === undefined) return undefined;
@@ -909,6 +910,10 @@ for (const [holder, ids] of Object.entries({
       "readable", "state", "transform", "utils", "writable",
     ].map((name) => `internal/streams/${name}`),
   ],
+  "node:stream/iter": [
+    "internal/streams/iter/classic", "internal/streams/iter/pull",
+    "internal/streams/iter/types", "internal/streams/iter/utils",
+  ],
   "node:stream/web": [
     "stream/web",
     ...[
@@ -963,6 +968,7 @@ const bindingHomes = {
   udp_wrap: "spark:handles",
   v8: "node:v8",
   worker: "node:worker_threads",
+  zlib: "node:zlib",
 };
 
 // the bindings that ask node's permission model first, where a program has that
