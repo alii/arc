@@ -1776,6 +1776,7 @@ test-uv-unmapped-exception.js
 test-v8-deserialize-buffer.js
 test-v8-flag-pool-size-0.js
 test-v8-flag-type-check.js
+test-v8-getheapsnapshot-twice.js
 test-v8-global-setter.js
 test-v8-startup-snapshot-api.js
 test-v8-stats.js

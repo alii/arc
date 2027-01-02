@@ -6048,6 +6048,70 @@ pub fn contexts_and_scripts_match_node_test() {
     ]
 }
 
+/// real node says the same but for what a function holds on to
+pub fn a_heap_snapshot_shows_what_keeps_an_object_test() {
+  let program =
+    "
+const { getHeapSnapshot } = require('node:v8');
+class Box {
+  text = 'hello';
+  list = [{ one: 1 }];
+  map = new Map([['a key', { two: 2 }]]);
+  half = 0.5;
+  large = 12345678901234567890n;
+  get made() { return 1; }
+}
+globalThis.box = new Box();
+globalThis.find = /ab+c/g;
+globalThis.keeps = (() => { const box = new Box(); return function keeper() { return box; }; })();
+let text = '';
+getHeapSnapshot({ exposeNumericValues: true })
+  .on('data', (chunk) => { text += chunk; })
+  .on('end', () => {
+    const { snapshot: { meta, node_count, edge_count }, nodes, edges, strings } = JSON.parse(text);
+    const width = meta.node_fields.length;
+    const named = (at) => `${meta.node_types[0][nodes[at]]} ${strings[nodes[at + 1]]}`;
+    const wanted = ['object Box', 'closure keeper', 'regexp ab+c'];
+    const ids = new Set();
+    let edge = 0;
+    for (let at = 0; at < nodes.length; at += width) {
+      ids.add(nodes[at + 2]);
+      const isWanted = wanted.includes(named(at));
+      for (const end = edge + 3 * nodes[at + 4]; edge < end; edge += 3) {
+        const type = meta.edge_types[0][edges[edge]];
+        if (isWanted && ['property', 'context'].includes(type)) {
+          out.push(`${named(at)}: ${strings[edges[edge + 1]]} -> ${named(edges[edge + 2])}`);
+        }
+      }
+    }
+    out.push(nodes.length / width === node_count, edge / 3 === edge_count, ids.size === node_count);
+  });
+"
+  let rt = run_commonjs(node_runtime(), program) |> run_to_end
+  assert list.sort(out_lines(rt), string.compare)
+    == [
+      "closure keeper: 1 -> object Box",
+      "closure keeper: __proto__ -> closure ",
+      "object Box: __proto__ -> object Object",
+      "object Box: __proto__ -> object Object",
+      "object Box: half -> number heap number",
+      "object Box: half -> number heap number",
+      "object Box: large -> bigint bigint",
+      "object Box: large -> bigint bigint",
+      "object Box: list -> object Array",
+      "object Box: list -> object Array",
+      "object Box: map -> object Map",
+      "object Box: map -> object Map",
+      "object Box: text -> string hello",
+      "object Box: text -> string hello",
+      "regexp ab+c: __proto__ -> object Object",
+      "regexp ab+c: lastIndex -> number smi number",
+      "true",
+      "true",
+      "true",
+    ]
+}
+
 pub fn the_serializer_writes_what_node_does_test() {
   let rt =
     run_commonjs(
