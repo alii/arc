@@ -8361,6 +8361,11 @@ built-ins/Math/expm1/length.js
 built-ins/Math/expm1/name.js
 built-ins/Math/expm1/not-a-constructor.js
 built-ins/Math/expm1/prop-desc.js
+built-ins/Math/f16round/length.js
+built-ins/Math/f16round/name.js
+built-ins/Math/f16round/not-a-constructor.js
+built-ins/Math/f16round/prop-desc.js
+built-ins/Math/f16round/value-conversion.js
 built-ins/Math/floor/S15.8.2.9_A1.js
 built-ins/Math/floor/S15.8.2.9_A2.js
 built-ins/Math/floor/S15.8.2.9_A3.js
@@ -52479,6 +52484,7 @@ staging/sm/Math/cosh-approx.js
 staging/sm/Math/cosh-exact.js
 staging/sm/Math/exp-exact.js
 staging/sm/Math/expm1-exact.js
+staging/sm/Math/f16round.js
 staging/sm/Math/fround.js
 staging/sm/Math/log10-approx.js
 staging/sm/Math/log10-exact.js
@@ -52793,6 +52799,7 @@ staging/sm/TypedArray/slice-detached.js
 staging/sm/TypedArray/slice-memcpy.js
 staging/sm/TypedArray/slice-species.js
 staging/sm/TypedArray/slice.js
+staging/sm/TypedArray/sort-negative-nan.js
 staging/sm/TypedArray/sort-non-function.js
 staging/sm/TypedArray/sort_byteoffset.js
 staging/sm/TypedArray/sort_comparators.js
@@ -52815,6 +52822,7 @@ staging/sm/TypedArray/toLocaleString-nointl.js
 staging/sm/TypedArray/toLocaleString.js
 staging/sm/TypedArray/toReversed-detached.js
 staging/sm/TypedArray/toSorted-detached.js
+staging/sm/TypedArray/toString.js
 staging/sm/TypedArray/toStringTag-cross-compartment.js
 staging/sm/TypedArray/uint8clamped-constructor.js
 staging/sm/TypedArray/values.js
