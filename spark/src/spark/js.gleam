@@ -46,6 +46,8 @@ pub fn bootstrap() -> String {
     die() {},
     beforeExit() {},
     exit: () => 0,
+    // spark:handles puts in what gives the program a signal
+    signal: () => false,
     // what keeps the loop going, under node's names for it
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
@@ -314,6 +316,7 @@ pub fn bootstrap() -> String {
     die: (code) => loop.die(code),
     beforeExit: () => loop.beforeExit(),
     exit: () => loop.exit(),
+    signal: (signal) => loop.signal(signal),
   };
 })
 "
@@ -906,7 +909,7 @@ function makePrimordials() {
   primordials.SafePromiseRace = (promises, mapFn) =>
     Promise.race(mapFn ? Array.from(promises, mapFn) : promises);
   primordials.SafePromisePrototypeFinally = (promise, onFinally) =>
-    promise.finally(onFinally);
+    primordials.PromisePrototypeFinally(promise, onFinally);
   primordials.PromisePrototypeThen = (promise, onFulfilled, onRejected) =>
     promise.then(onFulfilled, onRejected);
   primordials.makeSafe = (unsafe, safe) => safe;
@@ -5529,7 +5532,7 @@ const files = {
     }
 
     const builtInObjects = new SafeSet(
-      Object.getOwnPropertyNames(globalThis).filter((e) => (/^[A-Z][a-zA-Z0-9]+$/).exec(e) !== null),
+      ObjectGetOwnPropertyNames(globalThis).filter((e) => (/^[A-Z][a-zA-Z0-9]+$/).exec(e) !== null),
     );
 
     const isUndetectableObject = (v) => typeof v === 'undefined' && v !== undefined;
@@ -5620,7 +5623,7 @@ const files = {
 
       if (isCrossContext) {
         Object.setPrototypeOf(ret, null);
-        for (const key of Object.keys(ret)) {
+        for (const key of ObjectKeys(ret)) {
           if ((typeof ret[key] === 'object' || typeof ret[key] === 'function') &&
               ret[key] !== null) {
             delete ret[key];
@@ -5674,7 +5677,7 @@ const files = {
         if (typeof opts === 'boolean') {
           ctx.showHidden = opts;
         } else if (opts) {
-          const optKeys = Object.keys(opts);
+          const optKeys = ObjectKeys(opts);
           for (let i = 0; i < optKeys.length; ++i) {
             const key = optKeys[i];
             if (
@@ -5701,7 +5704,7 @@ const files = {
       },
       set(options) {
         validateObject(options, 'options');
-        return Object.assign(inspectDefaultOptions, options);
+        return ObjectAssign(inspectDefaultOptions, options);
       },
     });
 
@@ -5782,7 +5785,7 @@ const files = {
     defineColorAlias('inverse', 'swapcolors');
     defineColorAlias('doubleunderline', 'doubleUnderline');
 
-    inspect.styles = Object.assign({ __proto__: null }, {
+    inspect.styles = ObjectAssign({ __proto__: null }, {
       special: 'cyan',
       number: 'yellow',
       bigint: 'yellow',
@@ -6272,16 +6275,16 @@ const files = {
       let keys;
       const symbols = ObjectGetOwnPropertySymbols(value);
       if (showHidden) {
-        keys = Object.getOwnPropertyNames(value);
+        keys = ObjectGetOwnPropertyNames(value);
         if (symbols.length !== 0)
           ArrayPrototypePushApply(keys, symbols);
       } else {
         try {
-          keys = Object.keys(value);
+          keys = ObjectKeys(value);
         } catch (err) {
           assert(isNativeError(err) && err.name === 'ReferenceError' &&
                  isModuleNamespaceObject(value));
-          keys = Object.getOwnPropertyNames(value);
+          keys = ObjectGetOwnPropertyNames(value);
         }
         if (symbols.length !== 0) {
           const filter = (key) => ObjectPrototypePropertyIsEnumerable(value, key);
@@ -7387,7 +7390,7 @@ const files = {
     }
 
     function formatSpecialArray(ctx, value, recurseTimes, maxLength, output, i) {
-      const keys = Object.keys(value);
+      const keys = ObjectKeys(value);
       let index = i;
       for (; i < keys.length && output.length < maxLength; i++) {
         const key = keys[i];
@@ -12289,7 +12292,7 @@ const binding = {
     }
   },
   legacyMainResolve(directory, main, base) {
-    const { join } = require(\"node:path\");
+    const { resolve } = require(\"node:path\");
     const tries = main
       ? [\"\", \".js\", \".json\", \".node\", \"/index.js\", \"/index.json\", \"/index.node\"].map(
           (end) => `${main}${end}`,
@@ -12298,14 +12301,14 @@ const binding = {
     const all = [...tries, \"index.js\", \"index.json\", \"index.node\"];
     for (let i = 0; i < all.length; i++) {
       if (all[i] === undefined) continue;
-      if (binding.internalModuleStat(join(directory, all[i])) === 0) return i;
+      if (binding.internalModuleStat(resolve(directory, all[i])) === 0) return i;
     }
     if (typeof base !== \"string\") {
       throw new codes.ERR_INVALID_ARG_TYPE(\"base\", [\"string\", \"URL\"], base);
     }
     const { fileURLToPath } = require(\"node:url\");
-    const looked = join(directory, tries[0] ?? \"index.js\");
-    throw new codes.ERR_MODULE_NOT_FOUND(looked, fileURLToPath(base), \"package\");
+    const looked = resolve(directory, tries[0] ?? \"index.js\");
+    throw new codes.ERR_MODULE_NOT_FOUND(looked, fileURLToPath(base), undefined);
   },
   // 0 for javascript and 1 for wasm
   getFormatOfExtensionlessFile(path) {
@@ -78766,12 +78769,7 @@ class BuiltinModule {
     return undefined;
   }
   static isBuiltin(id) {
-    return (
-      BuiltinModule.canBeRequiredWithoutScheme(id) ||
-      (typeof id === \"string\" &&
-        id.startsWith(\"node:\") &&
-        BuiltinModule.canBeRequiredByUsers(id.slice(5)))
-    );
+    return typeof id === \"string\" && BuiltinModule.normalizeRequirableId(id) !== undefined;
   }
   static getSchemeOnlyModuleNames() {
     return [...schemeOnly];
@@ -78907,15 +78905,19 @@ function readPackage(file, specifier, base) {
       error.message || undefined,
     );
   }
-  const text_ = (value) => (typeof value === \"string\" ? value : undefined);
+  // a program may have put any of these on Object.prototype
+  const own = (key) => (Object.hasOwn(parsed, key) ? parsed[key] : undefined);
+  const textOf = (value) => (typeof value === \"string\" ? value : undefined);
   const either = (value) =>
     typeof value === \"object\" && value !== null ? JSON.stringify(value) : null;
+  const type = own(\"type\");
+  const exported = own(\"exports\");
   return [
-    text_(parsed.name),
-    text_(parsed.main),
-    parsed.type === \"module\" || parsed.type === \"commonjs\" ? parsed.type : \"none\",
-    either(parsed.imports),
-    typeof parsed.exports === \"string\" ? parsed.exports : either(parsed.exports),
+    textOf(own(\"name\")),
+    textOf(own(\"main\")),
+    type === \"module\" || type === \"commonjs\" ? type : \"none\",
+    either(own(\"imports\")),
+    typeof exported === \"string\" ? exported : either(exported),
     file,
   ];
 }
@@ -111194,6 +111196,46 @@ module.exports = load(\"punycode\");
 "
 }
 
+pub fn sea() -> String {
+  "\"use strict\";
+
+// node:sea is for programs that are built into their executable. One that spark
+// runs never is, so there's nothing in it to read
+
+const internal = require(\"spark:internal\");
+const { validateString } = internal.load(\"internal/validators\");
+
+const notInOne = () => {
+  const { ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION } = internal.load(\"internal/errors\").codes;
+  return new ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION();
+};
+
+function isSea() {
+  return false;
+}
+
+function getRawAsset(key) {
+  validateString(key, \"key\");
+  throw notInOne();
+}
+
+function getAsset(key, encoding) {
+  if (encoding !== undefined) validateString(encoding, \"encoding\");
+  return getRawAsset(key);
+}
+
+function getAssetAsBlob(key, options) {
+  return getRawAsset(key);
+}
+
+function getAssetKeys() {
+  throw notInOne();
+}
+
+module.exports = { isSea, getAsset, getRawAsset, getAssetAsBlob, getAssetKeys };
+"
+}
+
 pub fn domain() -> String {
   "\"use strict\";
 
@@ -115546,32 +115588,39 @@ class Process extends HandleWrap {
   }
 }
 
+// the Signal handles for each signal that the program listens for
+const listening = new Map();
+
+loop.signal = (signal) => {
+  const handles = listening.get(signal) ?? [];
+  handles.forEach((handle) => {
+    arrive(handle.frame, () => {
+      if (handle[kState].signal === signal) handle.onsignal(signal);
+    });
+  });
+  return handles.length > 0;
+};
+
 class Signal extends HandleWrap {
   start(signal) {
-    const { answer, status } = attempt(\"watchSignal\", signal);
-    if (status !== 0) return status;
-    this[kState].fd = answer;
+    this.stop();
+    const handles = listening.get(signal) ?? [];
+    if (handles.length === 0) {
+      const { status } = attempt(\"watchSignal\", signal);
+      if (status !== 0) return status;
+    }
+    listening.set(signal, handles.concat(this));
+    this[kState].signal = signal;
     this.occupy(true);
-    this.next(signal);
     return 0;
   }
-  next(signal) {
-    const { fd } = this[kState];
-    later(
-      this.frame,
-      (status) => {
-        if (status !== 0 || this[kState].fd !== fd) return;
-        this.next(signal);
-        this.onsignal(signal);
-      },
-      \"nextSignal\",
-      fd,
-    );
-  }
   stop() {
-    const { fd } = this[kState];
-    if (fd !== undefined) attempt(\"hangup\", fd);
-    this[kState].fd = undefined;
+    const { signal } = this[kState];
+    if (signal === undefined) return 0;
+    const handles = listening.get(signal).filter((handle) => handle !== this);
+    listening.set(signal, handles);
+    if (handles.length === 0) attempt(\"unwatchSignal\", signal);
+    this[kState].signal = undefined;
     this.occupy(false);
     return 0;
   }
@@ -115923,16 +115972,20 @@ const services = new Map([
   [80, \"http\"], [110, \"pop3\"], [143, \"imap2\"], [443, \"https\"],
 ]);
 
+// for what needs no name server
+function answer(req, ...values) {
+  requests++;
+  arrive(req.frame, () => {
+    requests--;
+    req.oncomplete(null, ...values);
+  });
+  return 0;
+}
+
 function getnameinfo(req, address, port) {
   const service = services.get(port) ?? `${port}`;
-  if (address === \"127.0.0.1\" || address === \"::1\") {
-    requests++;
-    arrive(req.frame, () => {
-      requests--;
-      req.oncomplete(null, \"localhost\", service);
-    });
-    return 0;
-  }
+  const [known] = native.namesOf(address);
+  if (known !== undefined) return answer(req, known, service);
   const found = {
     frame: req.frame,
     oncomplete: (error, names) => {
@@ -116138,6 +116191,9 @@ class ChannelWrap extends AsyncWrap {
     const { isIP } = require(\"node:net\");
     const family = isIP(address);
     if (family === 0) return UV_EINVAL;
+    const known = native.namesOf(address);
+    // c-ares leaves out the main name
+    if (known.length > 0) return answer(req, known.slice(1));
     const name =
       family === 4
         ? `${address.split(\".\").reverse().join(\".\")}.in-addr.arpa`

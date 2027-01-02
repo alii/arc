@@ -436,10 +436,11 @@ set_times(Files, Of, Atime, Mtime) ->
             end
     end.
 
+%% touch reads -1.5 as a second and a half before 1970
 at(Time) ->
     Second = 1000000000,
-    Whole = floor(Time / Second),
-    io_lib:format("@~b.~9..0b", [Whole, Time - Whole * Second]).
+    Sign = case Time < 0 of true -> "-"; false -> "" end,
+    io_lib:format("@~s~b.~9..0b", [Sign, abs(Time) div Second, abs(Time) rem Second]).
 
 stat_fs(Path) ->
     case file:read_file_info(Path, [raw]) of

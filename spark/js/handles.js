@@ -714,32 +714,39 @@ class Process extends HandleWrap {
   }
 }
 
+// the Signal handles for each signal that the program listens for
+const listening = new Map();
+
+loop.signal = (signal) => {
+  const handles = listening.get(signal) ?? [];
+  handles.forEach((handle) => {
+    arrive(handle.frame, () => {
+      if (handle[kState].signal === signal) handle.onsignal(signal);
+    });
+  });
+  return handles.length > 0;
+};
+
 class Signal extends HandleWrap {
   start(signal) {
-    const { answer, status } = attempt("watchSignal", signal);
-    if (status !== 0) return status;
-    this[kState].fd = answer;
+    this.stop();
+    const handles = listening.get(signal) ?? [];
+    if (handles.length === 0) {
+      const { status } = attempt("watchSignal", signal);
+      if (status !== 0) return status;
+    }
+    listening.set(signal, handles.concat(this));
+    this[kState].signal = signal;
     this.occupy(true);
-    this.next(signal);
     return 0;
   }
-  next(signal) {
-    const { fd } = this[kState];
-    later(
-      this.frame,
-      (status) => {
-        if (status !== 0 || this[kState].fd !== fd) return;
-        this.next(signal);
-        this.onsignal(signal);
-      },
-      "nextSignal",
-      fd,
-    );
-  }
   stop() {
-    const { fd } = this[kState];
-    if (fd !== undefined) attempt("hangup", fd);
-    this[kState].fd = undefined;
+    const { signal } = this[kState];
+    if (signal === undefined) return 0;
+    const handles = listening.get(signal).filter((handle) => handle !== this);
+    listening.set(signal, handles);
+    if (handles.length === 0) attempt("unwatchSignal", signal);
+    this[kState].signal = undefined;
     this.occupy(false);
     return 0;
   }
@@ -1091,16 +1098,20 @@ const services = new Map([
   [80, "http"], [110, "pop3"], [143, "imap2"], [443, "https"],
 ]);
 
+// for what needs no name server
+function answer(req, ...values) {
+  requests++;
+  arrive(req.frame, () => {
+    requests--;
+    req.oncomplete(null, ...values);
+  });
+  return 0;
+}
+
 function getnameinfo(req, address, port) {
   const service = services.get(port) ?? `${port}`;
-  if (address === "127.0.0.1" || address === "::1") {
-    requests++;
-    arrive(req.frame, () => {
-      requests--;
-      req.oncomplete(null, "localhost", service);
-    });
-    return 0;
-  }
+  const [known] = native.namesOf(address);
+  if (known !== undefined) return answer(req, known, service);
   const found = {
     frame: req.frame,
     oncomplete: (error, names) => {
@@ -1306,6 +1317,9 @@ class ChannelWrap extends AsyncWrap {
     const { isIP } = require("node:net");
     const family = isIP(address);
     if (family === 0) return UV_EINVAL;
+    const known = native.namesOf(address);
+    // c-ares leaves out the main name
+    if (known.length > 0) return answer(req, known.slice(1));
     const name =
       family === 4
         ? `${address.split(".").reverse().join(".")}.in-addr.arpa`
