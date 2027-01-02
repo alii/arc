@@ -155,3 +155,18 @@ pub fn regexes_that_loop_over_pairs_test() {
     )
     == "''"
 }
+
+// an array of constants that is taken apart at once is never made
+pub fn halves_among_constants_test() {
+  assert wrong(
+      "
+    const [one, two] = ['\\ud83c', '\\udf10'];
+    is(one, high); is(two, low); is(one + two, globe);
+    let a, b;
+    [a, b] = ['x\\ud83c', '\\udf10y'];
+    is(a + b, 'x🌐y'); is(a.length, 2);
+    const fn = ([p, q] = ['\\ud83c', '\\udf10']) => p + q;
+    is(fn(), globe);",
+    )
+    == "''"
+}
