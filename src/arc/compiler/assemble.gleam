@@ -13,43 +13,73 @@ import arc/bytecode/opcode.{
   IrWithGetVarThis, IrWithMakeRef, IrWithPutRefValue, IrWithPutVar,
 }
 import arc/compiler/peephole
-import gleam/dict.{type Dict}
+import arc/compiler/registers
+import arc/internal/tuple_array.{type TupleArray}
+import gleam/dict
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/set.{type Set}
 
 pub type Assembled {
-  Assembled(ops: List(Op), lines: LineTable)
+  Assembled(
+    ops: List(Op),
+    lines: LineTable,
+    // what the ops do with the slots, for assign_regs
+    uses: List(registers.Use),
+  )
+}
+
+/// where the slots that the code names are in the frame
+pub type Slots {
+  Slots(
+    // the first ones are captures that have a tuple of their own
+    nested: Int,
+    // counted from 1
+    position: fn(Int) -> Int,
+    // how many positions the frame has
+    size: Int,
+  )
 }
 
 /// turns a function's code, which comes newest first, into the ops it runs
-pub fn assemble(code: List(IrOp)) -> Assembled {
-  case with_suffixes(code, [], []) {
-    #(code, []) ->
-      peephole.run(code) |> assemble_ops(Labels(dict.new(), set.new(), 0))
-    #(code, suffixes) -> {
-      let #(code, live) = thread_jumps(code, dict.from_list(suffixes), [], [])
-      let code =
-        drop_dead_labels(code, dict.from_list(live), []) |> peephole.run
-      assemble_ops(code, place_labels(code))
+pub fn assemble(code: List(IrOp), slots: Slots) -> Assembled {
+  case with_suffixes(code, [], [], 0) {
+    #(code, [], _) -> {
+      let no_labels =
+        Labels(places: tuple_array.from_list([]), loops: None, op_count: 0)
+      assemble_ops(peephole.run(code), slots, no_labels, [])
+    }
+    #(code, suffixes, count) -> {
+      let suffixes = tuple_array.filled(count, [], suffixes)
+      let #(code, live) = thread_jumps(code, suffixes, [], [])
+      let live = tuple_array.filled(count, False, live)
+      let code = drop_dead_labels(code, live, []) |> peephole.run
+      let #(labels, misses) = place_labels(code, count)
+      let cold =
+        general_arms(code, misses, labels, [])
+        |> list.sort(fn(a, b) { int.compare(b.1, a.1) })
+      assemble_ops(code, slots, labels, cold)
     }
   }
 }
 
-// the code in order, and for each label what follows it
+// Labels are numbered from 0 within a function, so what is known of each is in a tuple,
+// at the place after its number
+
+// the code in order, for each label what follows it, and how many labels there are
 fn with_suffixes(
   code: List(IrOp),
   after: List(IrOp),
   suffixes: List(#(Int, List(IrOp))),
-) -> #(List(IrOp), List(#(Int, List(IrOp)))) {
+  count: Int,
+) -> #(List(IrOp), List(#(Int, List(IrOp))), Int) {
   case code {
-    [] -> #(after, suffixes)
-    [IrLabel(opcode.LabelId(id)) as label, ..code] ->
-      with_suffixes(code, [label, ..after], [
-        #(id, skip_markers(after)),
-        ..suffixes
-      ])
-    [op, ..code] -> with_suffixes(code, [op, ..after], suffixes)
+    [] -> #(after, suffixes, count)
+    [IrLabel(opcode.LabelId(id)) as label, ..code] -> {
+      let suffixes = [#(id + 1, skip_markers(after)), ..suffixes]
+      with_suffixes(code, [label, ..after], suffixes, int.max(count, id + 1))
+    }
+    [op, ..code] -> with_suffixes(code, [op, ..after], suffixes, count)
   }
 }
 
@@ -64,35 +94,32 @@ fn skip_markers(code: List(IrOp)) -> List(IrOp) {
 // Gives the code newest first, and the labels it still goes to
 fn thread_jumps(
   code: List(IrOp),
-  suffixes: Dict(Int, List(IrOp)),
-  live: List(#(Int, Nil)),
+  suffixes: TupleArray(List(IrOp)),
+  live: List(#(Int, Bool)),
   acc: List(IrOp),
-) -> #(List(IrOp), List(#(Int, Nil))) {
+) -> #(List(IrOp), List(#(Int, Bool))) {
   case code {
     [] -> #(acc, live)
+    [IrFinal(_) as op, ..rest] | [IrLine(_) as op, ..rest] ->
+      thread_jumps(rest, suffixes, live, [op, ..acc])
     [IrJump(l), ..rest] -> {
       let target = follow(suffixes, l, 0)
-      case dict.get(suffixes, target.id) {
-        Ok([IrFinal(opcode.Return) as ret, ..]) ->
+      case tuple_array.element(target.id + 1, suffixes) {
+        [IrFinal(opcode.Return) as ret, ..] ->
           thread_jumps(rest, suffixes, live, [ret, ..acc])
-        Ok([
-          IrFinal(opcode.PushConst(_)) as c,
-          IrFinal(opcode.Return) as ret,
-          ..
-        ]) -> thread_jumps(rest, suffixes, live, [ret, c, ..acc])
+        [IrFinal(opcode.PushConst(_)) as c, IrFinal(opcode.Return) as ret, ..] ->
+          thread_jumps(rest, suffixes, live, [ret, c, ..acc])
         _ ->
-          thread_jumps(rest, suffixes, [#(target.id, Nil), ..live], [
+          thread_jumps(rest, suffixes, [#(target.id + 1, True), ..live], [
             IrJump(target),
             ..acc
           ])
       }
     }
-    [IrFinal(_) as op, ..rest] | [IrLine(_) as op, ..rest] ->
-      thread_jumps(rest, suffixes, live, [op, ..acc])
     [op, ..rest] -> {
       let live = {
         use live, label <- list.fold(label_refs(op), live)
-        [#(label.id, Nil), ..live]
+        [#(label.id + 1, True), ..live]
       }
       thread_jumps(rest, suffixes, live, [op, ..acc])
     }
@@ -100,12 +127,12 @@ fn thread_jumps(
 }
 
 fn follow(
-  suffixes: Dict(Int, List(IrOp)),
+  suffixes: TupleArray(List(IrOp)),
   label: LabelId,
   hops: Int,
 ) -> LabelId {
-  case dict.get(suffixes, label.id) {
-    Ok([IrJump(next), ..]) if hops < 8 -> follow(suffixes, next, hops + 1)
+  case tuple_array.element(label.id + 1, suffixes) {
+    [IrJump(next), ..] if hops < 8 -> follow(suffixes, next, hops + 1)
     _ -> label
   }
 }
@@ -113,13 +140,13 @@ fn follow(
 // takes the code newest first and gives it in order
 fn drop_dead_labels(
   code: List(IrOp),
-  live: Dict(Int, Nil),
+  live: TupleArray(Bool),
   after: List(IrOp),
 ) -> List(IrOp) {
   case code {
     [] -> after
     [IrLabel(l) as op, ..code] ->
-      case dict.has_key(live, l.id) {
+      case tuple_array.element(l.id + 1, live) {
         True -> drop_dead_labels(code, live, [op, ..after])
         False -> drop_dead_labels(code, live, after)
       }
@@ -129,76 +156,176 @@ fn drop_dead_labels(
 
 type Labels {
   Labels(
-    places: Dict(Int, LabelPlace),
-    // loop heads that get a safepoint
-    safepoints: Set(Int),
+    // how many ops come after each, or -1 for one that the code doesn't have
+    places: TupleArray(Int),
+    // what each is to the loops, if there are any
+    loops: Option(TupleArray(LoopHead)),
     op_count: Int,
   )
 }
 
-// how many ops come after a point of the code, and how many of those may
-// allocate
-type LabelPlace {
-  LabelPlace(ops_after: Int, heavy_after: Int)
+type LoopHead {
+  NotAHead
+  LoopHead(
+    jumps_back: Int,
+    // for a loop that may allocate
+    safepoint: Bool,
+  )
 }
 
+// a jump and how many ops come after it
 type PlainJump {
-  PlainJump(target: Int, from: LabelPlace)
+  PlainJump(target: Int, ops_after: Int)
 }
 
-// all of this goes through the code newest first, so places count from its end
-fn place_labels(code: List(IrOp)) -> Labels {
-  let #(places, jumps, end) =
-    label_places(code, set.new(), LabelPlace(0, 0), [], [])
-  // a backward jump's target gets a safepoint unless nothing between allocates
-  let safepoints = {
-    use safepoints, PlainJump(target:, from:) <- list.fold(jumps, set.new())
-    case dict.get(places, target) {
-      Ok(LabelPlace(ops_after:, heavy_after:))
-        if ops_after > from.ops_after && heavy_after > from.heavy_after
-      -> set.insert(safepoints, target)
-      _ -> safepoints
+// All of this goes through the code newest first, so places count from its end.
+// Gives the labels of the general arms of array patterns too
+fn place_labels(code: List(IrOp), count: Int) -> #(Labels, List(Int)) {
+  let Placed(labels:, jumps:, misses:, op_count:) =
+    label_places(code, 0, [], [], [])
+  let places = tuple_array.filled(count, -1, labels)
+  let has_loops = {
+    use PlainJump(target:, ops_after:) <- list.any(jumps)
+    tuple_array.element(target, places) > ops_after
+  }
+  case has_loops {
+    False -> #(Labels(places:, loops: None, op_count:), misses)
+    True -> {
+      let heads =
+        loop_heads(code, places, 0, 0, [], [])
+        |> tuple_array.filled(count, NotAHead, _)
+      let #(labels, added) = {
+        use #(labels, added), #(label, ops_after) <- list.fold(
+          list.reverse(labels),
+          #([], 0),
+        )
+        let added = case tuple_array.element(label, heads) {
+          LoopHead(safepoint: True, ..) -> added + 1
+          _ -> added
+        }
+        #([#(label, ops_after + added), ..labels], added)
+      }
+      let labels =
+        Labels(
+          places: tuple_array.filled(count, -1, labels),
+          loops: Some(heads),
+          op_count: op_count + added,
+        )
+      #(labels, misses)
     }
   }
-  case set.is_empty(safepoints) {
-    True -> Labels(places:, safepoints:, op_count: end.ops_after)
-    False -> {
-      let #(places, _, end) =
-        label_places(code, safepoints, LabelPlace(0, 0), [], [])
-      Labels(places:, safepoints:, op_count: end.ops_after)
-    }
-  }
+}
+
+type Placed {
+  Placed(
+    // oldest first
+    labels: List(#(Int, Int)),
+    jumps: List(PlainJump),
+    misses: List(Int),
+    op_count: Int,
+  )
 }
 
 fn label_places(
   code: List(IrOp),
-  safepoints: Set(Int),
-  at: LabelPlace,
-  places: List(#(Int, LabelPlace)),
+  ops_after: Int,
+  labels: List(#(Int, Int)),
   jumps: List(PlainJump),
-) -> #(Dict(Int, LabelPlace), List(PlainJump), LabelPlace) {
+  misses: List(Int),
+) -> Placed {
   case code {
-    [] -> #(dict.from_list(places), jumps, at)
-    [IrLine(_), ..code] -> label_places(code, safepoints, at, places, jumps)
+    [] -> Placed(labels:, jumps:, misses:, op_count: ops_after)
+    [IrFinal(_), ..code] ->
+      label_places(code, ops_after + 1, labels, jumps, misses)
+    [IrLine(_), ..code] -> label_places(code, ops_after, labels, jumps, misses)
     [IrLabel(opcode.LabelId(id)), ..code] -> {
-      let at = case set.contains(safepoints, id) {
-        True -> LabelPlace(..at, ops_after: at.ops_after + 1)
-        False -> at
-      }
-      label_places(code, safepoints, at, [#(id, at), ..places], jumps)
+      let labels = [#(id + 1, ops_after), ..labels]
+      label_places(code, ops_after, labels, jumps, misses)
     }
+    [IrUnpackArray(miss:, ..), ..code] ->
+      label_places(code, ops_after + 1, labels, jumps, [miss.id, ..misses])
     [op, ..code] -> {
-      let LabelPlace(ops_after:, heavy_after:) = at
-      let before = case may_allocate(op) {
-        True -> LabelPlace(ops_after + 1, heavy_after + 1)
-        False -> LabelPlace(ops_after + 1, heavy_after)
-      }
       let jumps = case plain_jump_target(op) {
-        Some(label) -> [PlainJump(target: label.id, from: at), ..jumps]
+        Some(label) -> [PlainJump(target: label.id + 1, ops_after:), ..jumps]
         None -> jumps
       }
-      label_places(code, safepoints, before, places, jumps)
+      label_places(code, ops_after + 1, labels, jumps, misses)
     }
+  }
+}
+
+// the labels that a plain jump goes back to. Such a one gets a safepoint unless
+// nothing between the two allocates, so this counts the ops that may
+fn loop_heads(
+  code: List(IrOp),
+  places: TupleArray(Int),
+  ops_after: Int,
+  heavy_after: Int,
+  heavy_places: List(#(Int, Int)),
+  // each with how many heavy ops come after it
+  jumps: List(#(Int, Int)),
+) -> List(#(Int, LoopHead)) {
+  case code {
+    [] -> {
+      let heavy_places = dict.from_list(heavy_places)
+      let heads = {
+        use heads, #(label, heavy_after) <- list.fold(jumps, dict.new())
+        use head <- dict.upsert(heads, label)
+        let allocates = case dict.get(heavy_places, label) {
+          Ok(after_label) -> after_label > heavy_after
+          Error(Nil) -> False
+        }
+        case head {
+          Some(LoopHead(jumps_back:, safepoint:)) ->
+            LoopHead(jumps_back + 1, safepoint || allocates)
+          _ -> LoopHead(1, allocates)
+        }
+      }
+      dict.to_list(heads)
+    }
+    [IrLine(_), ..code] ->
+      loop_heads(code, places, ops_after, heavy_after, heavy_places, jumps)
+    [IrLabel(opcode.LabelId(id)), ..code] -> {
+      let heavy_places = [#(id + 1, heavy_after), ..heavy_places]
+      loop_heads(code, places, ops_after, heavy_after, heavy_places, jumps)
+    }
+    [op, ..code] -> {
+      let jumps = case plain_jump_target(op) {
+        Some(label) ->
+          case tuple_array.element(label.id + 1, places) > ops_after {
+            True -> [#(label.id + 1, heavy_after), ..jumps]
+            False -> jumps
+          }
+        None -> jumps
+      }
+      let heavy_after = case may_allocate(op) {
+        True -> heavy_after + 1
+        False -> heavy_after
+      }
+      loop_heads(code, places, ops_after + 1, heavy_after, heavy_places, jumps)
+    }
+  }
+}
+
+// the pcs of the general arm of each array pattern, from the first up to the one that
+// its fast arm jumps to
+fn general_arms(
+  code: List(IrOp),
+  misses: List(Int),
+  labels: Labels,
+  found: List(#(Int, Int)),
+) -> List(#(Int, Int)) {
+  case misses, code {
+    [], _ | _, [] -> found
+    _, [IrLabel(label), ..code] ->
+      case list.contains(misses, label.id), skip_markers(code) {
+        True, [IrJump(done), ..] -> {
+          let arm = #(label_pc(labels, label), label_pc(labels, done))
+          general_arms(code, misses, labels, [arm, ..found])
+        }
+        _, _ -> general_arms(code, misses, labels, found)
+      }
+    _, [_, ..code] -> general_arms(code, misses, labels, found)
   }
 }
 
@@ -429,8 +556,10 @@ pub fn label_refs(op: IrOp) -> List(LabelId) {
 }
 
 fn label_pc(labels: Labels, label: LabelId) -> Pc {
-  let assert Ok(place) = dict.get(labels.places, label.id) as "unbound label"
-  labels.op_count - place.ops_after + 1
+  case tuple_array.element(label.id + 1, labels.places) {
+    -1 -> panic as "unbound label"
+    ops_after -> labels.op_count - ops_after + 1
+  }
 }
 
 fn assemble_try_kind(
@@ -445,38 +574,145 @@ fn assemble_try_kind(
 }
 
 // appends a sentinel return so fetch stays unchecked
-fn assemble_ops(code: List(IrOp), labels: Labels) -> Assembled {
-  let #(ops, lines) =
-    ops_in_order(code, labels, labels.op_count, [opcode.Return], [], 1)
-  Assembled(ops:, lines: line_table.from_list(lines))
+fn assemble_ops(
+  code: List(IrOp),
+  slots: Slots,
+  labels: Labels,
+  cold: List(#(Pc, Pc)),
+) -> Assembled {
+  let pass = Pass(slots:, labels:, write_cost: registers.write_cost(slots.size))
+  let ops = [opcode.Return]
+  ops_in_order(code, pass, cold, labels.op_count, 0, ops, [], 1, [])
 }
 
-// the line of an op is in the first marker before it, which comes after it
-// here, so `waiting` counts the ops whose line is still to come
+// what stays the same while the ops are put in order
+type Pass {
+  Pass(slots: Slots, labels: Labels, write_cost: Int)
+}
+
+// The line of an op is in the first marker before it, which comes after it
+// here, so `waiting` counts the ops whose line is still to come. `depth` is how
+// many loops are around the code that comes next, and `cold` the arms in it that
+// hardly ever run, the one that ends last first
 fn ops_in_order(
   code: List(IrOp),
-  labels: Labels,
+  pass: Pass,
+  cold: List(#(Pc, Pc)),
   pc: Pc,
+  depth: Int,
   ops: List(Op),
   lines: List(Int),
   waiting: Int,
-) -> #(List(Op), List(Int)) {
+  uses: List(registers.Use),
+) -> Assembled {
   case code {
-    [] -> #(ops, prepend_times(lines, 0, waiting))
-    [IrLine(l), ..code] ->
-      ops_in_order(code, labels, pc, ops, prepend_times(lines, l, waiting), 0)
-    [IrLabel(opcode.LabelId(id)), ..code] ->
-      case set.contains(labels.safepoints, id) {
-        True -> {
-          let ops = [opcode.Safepoint, ..ops]
-          ops_in_order(code, labels, pc - 1, ops, lines, waiting + 1)
-        }
-        False -> ops_in_order(code, labels, pc, ops, lines, waiting)
-      }
-    [op, ..code] -> {
-      let ops = [assemble_op(op, labels, pc), ..ops]
-      ops_in_order(code, labels, pc - 1, ops, lines, waiting + 1)
+    [] -> {
+      let lines = line_table.from_list(prepend_times(lines, 0, waiting))
+      Assembled(ops:, lines:, uses:)
     }
+    [IrFinal(op), ..code] -> {
+      let op = opcode.to_positions(op, pass.slots.nested, pass.slots.position)
+      let uses = add_uses(op, pc, depth, pass, cold, uses)
+      let ops = [op, ..ops]
+      ops_in_order(
+        code,
+        pass,
+        cold,
+        pc - 1,
+        depth,
+        ops,
+        lines,
+        waiting + 1,
+        uses,
+      )
+    }
+    [IrLine(l), ..code] -> {
+      let lines = prepend_times(lines, l, waiting)
+      ops_in_order(code, pass, cold, pc, depth, ops, lines, 0, uses)
+    }
+    [IrLabel(opcode.LabelId(id)), ..code] -> {
+      let cold = arms_before(cold, pc + 1)
+      case loop_head(pass.labels, id) {
+        NotAHead ->
+          ops_in_order(code, pass, cold, pc, depth, ops, lines, waiting, uses)
+        LoopHead(jumps_back:, safepoint: False) -> {
+          let depth = depth - jumps_back
+          ops_in_order(code, pass, cold, pc, depth, ops, lines, waiting, uses)
+        }
+        LoopHead(jumps_back:, safepoint: True) -> {
+          let depth = depth - jumps_back
+          let ops = [opcode.Safepoint, ..ops]
+          let waiting = waiting + 1
+          ops_in_order(
+            code,
+            pass,
+            cold,
+            pc - 1,
+            depth,
+            ops,
+            lines,
+            waiting,
+            uses,
+          )
+        }
+      }
+    }
+    [op, ..code] -> {
+      let depth = case plain_jump_target(op) {
+        Some(label) ->
+          case label_pc(pass.labels, label) <= pc {
+            True -> depth + 1
+            False -> depth
+          }
+        None -> depth
+      }
+      let op =
+        assemble_op(op, pass.labels, pc)
+        |> opcode.to_positions(pass.slots.nested, pass.slots.position)
+      let uses = add_uses(op, pc, depth, pass, cold, uses)
+      let ops = [op, ..ops]
+      ops_in_order(
+        code,
+        pass,
+        cold,
+        pc - 1,
+        depth,
+        ops,
+        lines,
+        waiting + 1,
+        uses,
+      )
+    }
+  }
+}
+
+fn loop_head(labels: Labels, id: Int) -> LoopHead {
+  case labels.loops {
+    None -> NotAHead
+    Some(heads) -> tuple_array.element(id + 1, heads)
+  }
+}
+
+fn add_uses(
+  op: Op,
+  pc: Pc,
+  depth: Int,
+  pass: Pass,
+  cold: List(#(Pc, Pc)),
+  uses: List(registers.Use),
+) -> List(registers.Use) {
+  case cold {
+    [#(from, to), ..] if pc < to && pc >= from ->
+      registers.add_cold_uses(op, depth, pass.write_cost, uses)
+    _ -> registers.add_uses(op, depth, pass.write_cost, uses)
+  }
+}
+
+// the arms that code before `pc` can still be in
+fn arms_before(cold: List(#(Pc, Pc)), pc: Pc) -> List(#(Pc, Pc)) {
+  case cold {
+    [#(from, _), ..cold] if pc <= from -> arms_before(cold, pc)
+    _ -> cold
   }
 }
 

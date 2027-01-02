@@ -5085,10 +5085,7 @@ fn emit_for_of_common(
     }
   })
   // loop frame pushed after F_body so crossing jumps pop it and close iter
-  let e =
-    e
-    |> push_loop(break_target, loop_continue, iterator)
-    |> emit_ir(IrLabel(loop_start))
+  let e = push_loop(e, break_target, loop_continue, iterator)
   let labels =
     ForOfLabels(loop_start:, loop_continue:, break_target:, body_threw:, end:)
   use e <- result.map(emit_loop_body(e, labels))
@@ -5135,6 +5132,7 @@ fn emit_for_of(
   use e, labels <- emit_for_of_common(e, left, right, SyncIter)
   let ForOfLabels(loop_start:, loop_continue:, break_target:, body_threw:, end:) =
     labels
+  let e = emit_ir(e, IrLabel(loop_start))
   let #(exhausted, e) = fresh_label(e)
   let e = emit_op(e, opcode.IteratorNext)
   // [done, value, iter|undef, ..base]
