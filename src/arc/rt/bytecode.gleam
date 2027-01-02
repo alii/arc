@@ -67,6 +67,10 @@ pub type FuncTemplate {
 @external(erlang, "arc_rt_bytecode_ffi", "shared")
 pub fn shared(template: FuncTemplate) -> FuncTemplate
 
+/// the same for a function that was compiled by itself
+@external(erlang, "arc_rt_bytecode_ffi", "shared_alone")
+pub fn shared_alone(template: FuncTemplate) -> FuncTemplate
+
 // one op and all that follows it, see arc_interp_thread_ffi
 pub type Code
 

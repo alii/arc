@@ -173,7 +173,8 @@ fn compiled(
         }
         |> result.map_error(string.inspect),
       )
-      let #(template, agent) = thread.with_id(agent, bytecode.shared(template))
+      let #(template, agent) =
+        thread.with_id(agent, bytecode.shared_alone(template))
       let was_let_go = dict.has_key(agent.store.meta.lazy_code, key)
       let code = case classify(callee) {
         KHandle(function) if !was_let_go ->
