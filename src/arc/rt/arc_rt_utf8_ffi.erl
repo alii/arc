@@ -199,8 +199,8 @@ split(Hay, Sep, Lim) ->
 parts(_, _, _, 0) -> [];
 parts(Hay, Sep, From, Lim) ->
     case find(Hay, Sep, From) of
-        nomatch -> [binary:part(Hay, From, byte_size(Hay) - From)];
-        At -> [binary:part(Hay, From, At - From) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
+        nomatch -> [?PIECE(Hay, From, (byte_size(Hay) - From))];
+        At -> [?PIECE(Hay, From, (At - From)) | parts(Hay, Sep, At + byte_size(Sep), Lim - 1)]
     end.
 
 %% search is non-empty
