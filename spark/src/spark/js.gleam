@@ -100398,7 +100398,10 @@ class ModuleWrap {
     if (this.#namespace !== undefined) return;
     if (this.#linked === undefined) {
       const [first] = this.#requests;
-      if (first === undefined) return;
+      if (first === undefined) {
+        this.#linked = [];
+        return;
+      }
       throw new codes.ERR_VM_MODULE_LINK_FAILURE(
         `request for '${first.specifier}' can not be resolved on module '${this.url}' that is not linked`,
         undefined,
