@@ -627,106 +627,9 @@ fn num_mod(a: JsNum, b: JsNum) -> JsNum {
   }
 }
 
-@external(erlang, "arc_rt_ops_ffi", "pow_total")
-fn pow_total(base: Float, exp: Float) -> JsNum
-
-fn is_odd_integer(n: JsNum) -> Bool {
-  case n {
-    JInt(i) -> int.is_odd(i)
-    JFloat(f) ->
-      case rt_val.integral_int(f) {
-        Some(i) -> int.is_odd(i)
-        None -> False
-      }
-    JNan | JPosInf | JNegInf -> False
-  }
-}
-
-fn abs_cmp_one(n: JsNum) -> JsNum {
-  let af = float.absolute_value(finite_to_float(n))
-  case af >. 1.0, af <. 1.0 {
-    True, _ -> JPosInf
-    _, True -> JFloat(0.0)
-    False, False -> JNan
-  }
-}
-
-fn exp_is_positive(exp: JsNum) -> Bool {
-  case exp {
-    JInt(e) -> e > 0
-    JFloat(e) -> e >. 0.0
-    JPosInf -> True
-    JNegInf | JNan -> False
-  }
-}
-
-/// the power of two numbers. Called by name from arc_rt_ops_ffi
-pub fn power(base: JsVal, exp: JsVal) -> JsVal {
-  let assert KNum(base) = classify(base)
-  let assert KNum(exp) = classify(exp)
-  mk_number(num_exp(base, exp))
-}
-
 // §6.1.6.1.3 number exponentiate
-fn num_exp(base: JsNum, exp: JsNum) -> JsNum {
-  case exp {
-    JNan -> JNan
-    JInt(0) -> JInt(1)
-    JFloat(e) if e >=. 0.0 && e <=. 0.0 -> JInt(1)
-    _ ->
-      case base {
-        JNan -> JNan
-        JPosInf ->
-          case exp_is_positive(exp) {
-            True -> JPosInf
-            False -> JFloat(0.0)
-          }
-        JNegInf ->
-          case exp_is_positive(exp), is_odd_integer(exp) {
-            True, True -> JNegInf
-            True, False -> JPosInf
-            False, True -> JFloat(float.negate(0.0))
-            False, False -> JFloat(0.0)
-          }
-        _ ->
-          case exp {
-            JPosInf -> abs_cmp_one(base)
-            JNegInf ->
-              case abs_cmp_one(base) {
-                JPosInf -> JFloat(0.0)
-                JNan -> JNan
-                _ -> JPosInf
-              }
-            _ -> num_exp_finite(base, exp)
-          }
-      }
-  }
-}
-
-fn num_exp_finite(base: JsNum, exp: JsNum) -> JsNum {
-  let bf = finite_to_float(base)
-  let ef = finite_to_float(exp)
-  case is_zero(base) {
-    True -> {
-      let neg0 = rt_val.is_neg_zero(bf)
-      case ef >. 0.0, neg0 && is_odd_integer(exp) {
-        True, True -> JFloat(float.negate(0.0))
-        True, False -> JFloat(0.0)
-        False, True -> JNegInf
-        False, False -> JPosInf
-      }
-    }
-    False ->
-      case bf <. 0.0 {
-        True ->
-          case rt_val.integral_int(ef) {
-            None -> JNan
-            Some(_) -> pow_total(bf, ef)
-          }
-        False -> pow_total(bf, ef)
-      }
-  }
-}
+@external(erlang, "arc_rt_math_ffi", "math_pow")
+fn power(base: JsVal, exp: JsVal) -> JsVal
 
 // exp >= 0
 fn bigint_pow(base: Int, exp: Int) -> Int {
@@ -836,7 +739,7 @@ pub fn pow(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
       rt_val.throw_range_error(st, "Exponent must be non-negative")
     KBig(x), KBig(y) -> rt_val.bigint_of(st, fn() { bigint_pow(x, y) })
     KBig(_), _ | _, KBig(_) -> rt_val.throw_type_error(st, bigint_mix_error)
-    KNum(x), KNum(y) -> #(mk_number(num_exp(x, y)), st)
+    KNum(_), KNum(_) -> #(power(na, nb), st)
     _, _ -> panic as "ToNumeric returned non-numeric"
   }
 }

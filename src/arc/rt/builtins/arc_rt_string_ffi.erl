@@ -15,10 +15,11 @@
 
 %% Found is about the ascii character C there, and Look finds any other
 -define(AT(I, S, Found, Look, Nothing),
-        case S of
-            <<_:I/binary, C, _/binary>> -> Found;
-            _ when is_binary(S) -> Nothing;
-            _ -> ?STRING:Look(S, I, Nothing)
+        if is_binary(S), I >= 0, I < byte_size(S) ->
+                <<_:I/binary, C, _/binary>> = S,
+                Found;
+           is_binary(S) -> Nothing;
+           true -> ?STRING:Look(S, I, Nothing)
         end).
 
 method(string_prototype_char_at, S, [I]) when ?IS_INT(I) ->
