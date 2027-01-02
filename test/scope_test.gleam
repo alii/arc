@@ -30,10 +30,11 @@ pub fn scope_test() {
 
   assert should_fail("for(const {a, a} of 1);")
 
-  assert should_fail("{ function a(){} function a(){} }")
+  assert should_fail("'use strict'; { function a(){} function a(){} }")
   assert should_fail("{ function a(){} function* a(){} }")
 
   assert should_pass("function a() {} function a() {}")
+  assert should_pass("{ function a(){} function a(){} }")
   assert should_pass("function a(b, b) {}")
   assert should_pass("function a([b]) { var b; }")
   assert should_pass("var a; var a;")

@@ -900,6 +900,12 @@ pub fn annexb_candidate(sb: ScopeBuilder, name: String) -> ScopeBuilder {
   })
 }
 
+/// whether a plain function of a sloppy block already has this name there
+pub fn is_annexb_candidate(sb: ScopeBuilder, name: String) -> Bool {
+  fn_info_at(sb, sb.current_fn).annexb_candidates
+  |> list.contains(#(sb.current, name))
+}
+
 // nfe self name excluded, a var of that name is legal
 fn is_lexical_kind(kind: BindingKind) -> Bool {
   case kind {

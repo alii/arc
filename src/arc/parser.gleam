@@ -1547,6 +1547,13 @@ fn register_function_name(
       |> result.map(mark_hoisted_function(_, name))
     // §14.2.2 lexical; annex b §B.3.2 var-hoist candidate
     True, _ -> {
+      // annex b §B.3.3.4: sloppy code may declare it again
+      let is_again =
+        is_plain
+        && !p.ctx.strict
+        && scope_builder.lexical_conflict(p.scopes, name)
+        && scope_builder.is_annexb_candidate(p.scopes, name)
+      use <- bool.guard(is_again, Ok(p))
       use p2 <- result.map(register_lexical_name(
         p,
         name,
