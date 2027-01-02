@@ -160,7 +160,7 @@ fn image(st: Agent) -> Image {
       import_hook: _,
       waiters: _,
       tz_zones: _,
-      date_formatters: _,
+      formatters: _,
       checked_subject: _,
       json_keys: _,
       run_major_live: _,
