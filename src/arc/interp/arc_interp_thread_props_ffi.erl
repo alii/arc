@@ -868,7 +868,9 @@ first_fields(I, Ids, Sources, Shape, OneByOne, N)
   when ?IS_OP(OneByOne), ?IS_OP(N), ?IS_PLACE(I) ->
     %% the object with its constants
     Cell = list_to_tuple([Shape, none | [case From of {V} -> V; _ -> none end || From <- Sources]]),
-    case [{At, J} || {At, J} <- lists:enumerate(3, Sources), is_integer(J)] of
+    %% and the places of the others, without lists:enumerate, which atomvm lacks
+    Places = lists:seq(3, length(Sources) + 2),
+    case [Other || {_, J} = Other <- lists:zip(Places, Sources), is_integer(J)] of
         [] ->
             Made = {made, Cell},
             ?FILLING(?RD(I), Made, {});
