@@ -3,7 +3,7 @@
 %% times what their bytes do
 -module(arc_rt_typed_elements_ffi).
 -export([values/2, encode/2, append/3, encode_elements/3, converted/3, reversed/2, join/5,
-         decode/3, encode_numbers/3]).
+         decode/3, encode_numbers/3, size_of/1]).
 
 -include("arc_rt_layout.hrl").
 
