@@ -9,11 +9,10 @@ import arc/rt/typed_array_bytes.{
 import arc/rt/types.{
   type Agent, type BigIntKind, type BufferBlock, type BufferStorage, type Handle,
   type JsElements, type JsNum, type JsVal, type NumberKind, type Property,
-  type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj,
-  ArrayBufferObj, ArrayObj, BigKind, Bytes, Chunked, DataProperty, Detached,
-  Immutable, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, LocalBlock, NumKind,
-  Ordinary, OwnerBlock, SObject, SShapedObject, Shared, TypedArrayObj, classify,
-  mk_bigint, mk_int, mk_number,
+  type SabOwner, type TypedArrayKind, AccessorProperty, ArgumentsObj, ArrayObj,
+  BigKind, Bytes, Chunked, DataProperty, Detached, Immutable, KHandle,
+  LocalBlock, NumKind, Ordinary, OwnerBlock, SObject, SShapedObject, Shared,
+  TypedArrayObj, classify, mk_bigint, mk_int, mk_number,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -37,51 +36,61 @@ const chunking_min = 64
 
 const small_write_max = 1024
 
-@external(erlang, "arc_rt_buffer_ffi", "split")
-fn split(bytes: BitArray) -> TreeArray(BufferBlock)
+// The functions up to zeros take and give a Chunked
+@external(erlang, "arc_rt_buffer_ffi", "chunked")
+pub fn chunked(bytes: BitArray, max_byte_length: Option(Int)) -> BufferStorage
+
+/// the blocks of a Chunked, where each is its bytes or a tuple of 16 pieces of them
+@external(erlang, "arc_rt_buffer_ffi", "blocks")
+pub fn blocks(chunked: BufferStorage) -> TreeArray(BufferBlock)
+
+/// a Chunked of such blocks
+@external(erlang, "arc_rt_buffer_ffi", "of_blocks")
+pub fn of_blocks(
+  blocks: TreeArray(BufferBlock),
+  byte_length: Int,
+  max_byte_length: Option(Int),
+) -> BufferStorage
+
+@external(erlang, "arc_rt_buffer_ffi", "zero_blocks")
+pub fn zero_blocks(byte_length: Int) -> TreeArray(BufferBlock)
 
 // joins the pieces into one binary again, which copies the whole buffer
 @external(erlang, "arc_rt_buffer_ffi", "join")
-pub fn join(pieces: TreeArray(BufferBlock)) -> BitArray
+pub fn join(chunked: BufferStorage) -> BitArray
 
 // the bytes at a range and where they start in the binary handed back
 @external(erlang, "arc_rt_buffer_ffi", "locate")
 fn locate(
-  pieces: TreeArray(BufferBlock),
+  chunked: BufferStorage,
   byte_offset: Int,
   count: Int,
 ) -> #(BitArray, Int)
 
 @external(erlang, "arc_rt_buffer_ffi", "read_region")
-fn read_pieces(
-  pieces: TreeArray(BufferBlock),
-  byte_offset: Int,
-  count: Int,
-) -> BitArray
+fn read_pieces(chunked: BufferStorage, byte_offset: Int, count: Int) -> BitArray
 
 @external(erlang, "arc_rt_buffer_ffi", "write_region")
 fn write_pieces(
-  pieces: TreeArray(BufferBlock),
-  byte_length: Int,
+  chunked: BufferStorage,
   byte_offset: Int,
   region: BitArray,
-) -> TreeArray(BufferBlock)
+) -> BufferStorage
 
 @external(erlang, "arc_rt_buffer_ffi", "update")
 fn update(
-  pieces: TreeArray(BufferBlock),
-  byte_length: Int,
+  chunked: BufferStorage,
   byte_offset: Int,
   count: Int,
   write: fn(BitArray, Int) -> BitArray,
-) -> TreeArray(BufferBlock)
+) -> BufferStorage
 
 // pieces that hold zeros, and no memory until they are written
 @external(erlang, "arc_rt_buffer_ffi", "zeros")
-fn zeros(byte_length: Int) -> TreeArray(BufferBlock)
+fn zeros(byte_length: Int, max_byte_length: Option(Int)) -> BufferStorage
 
 // bytes to hold on to, so not a small part of something far bigger
-@external(erlang, "arc_rt_buffer_ffi", "kept")
+@external(erlang, "arc_bytes_ffi", "kept")
 pub fn kept(bytes: BitArray) -> BitArray
 
 const zero_pieces_min = 65_536
@@ -91,7 +100,7 @@ pub fn zeroed_storage(
   max_byte_length: Option(Int),
 ) -> BufferStorage {
   case byte_length >= zero_pieces_min {
-    True -> Chunked(pieces: zeros(byte_length), byte_length:, max_byte_length:)
+    True -> zeros(byte_length, max_byte_length)
     False -> {
       let bits = byte_length * 8
       Bytes(bytes: <<0:size(bits)>>, max_byte_length:)
@@ -147,7 +156,7 @@ pub fn storage_bits(storage: BufferStorage) -> Option(BitArray) {
   case storage {
     Detached(..) -> None
     Bytes(bytes:, ..) | Immutable(bytes:) -> Some(bytes)
-    Chunked(pieces:, ..) -> Some(join(pieces))
+    Chunked(..) -> Some(join(storage))
     Shared(block: LocalBlock(held:), ..) -> storage_bits(held)
     Shared(block: OwnerBlock(owner:, ..), ..) -> Some(read(owner))
   }
@@ -160,11 +169,11 @@ pub fn storage_read_region(
   count: Int,
 ) -> Option(BitArray) {
   case storage {
-    Chunked(pieces:, byte_length:, ..) ->
+    Chunked(byte_length:, ..) ->
       case
         byte_offset >= 0 && count >= 0 && byte_offset + count <= byte_length
       {
-        True -> Some(read_pieces(pieces, byte_offset, count))
+        True -> Some(read_pieces(storage, byte_offset, count))
         False -> None
       }
     Shared(block: LocalBlock(held:), ..) ->
@@ -194,18 +203,14 @@ pub fn write_region(
   byte_offset: Int,
   region: BitArray,
 ) -> Agent {
-  use cell <- rt_store.cell_update(st, buffer)
-  let assert SObject(kind: ArrayBufferObj(storage:), ..) = cell
-    as "buffer.write_region: handle does not hold an ArrayBuffer"
-  let written = region_written(storage, byte_offset, region)
-  SObject(
-    ..cell,
-    kind: ArrayBufferObj(storage: option.unwrap(written, storage)),
-  )
+  storage(st, buffer)
+  |> option.then(region_written(_, byte_offset, region))
+  |> option.map(set_storage(st, buffer, _))
+  |> option.unwrap(st)
 }
 
-// none when detached
-fn region_written(
+// none when detached; called by name from arc_rt_typed_calls_ffi
+pub fn region_written(
   storage: BufferStorage,
   off: Int,
   region: BitArray,
@@ -213,26 +218,21 @@ fn region_written(
   let size = bit_array.byte_size(region)
   let byte_length = storage_byte_size(storage)
   let at_once = byte_length <= chunking_min || is_most_of(size, byte_length)
-  let in_pieces = fn(pieces, max_byte_length) {
-    let pieces = write_pieces(pieces, byte_length, off, region)
-    Some(Chunked(pieces:, byte_length:, max_byte_length:))
-  }
   case storage {
     Bytes(max_byte_length:, ..)
       | Chunked(max_byte_length:, ..)
       if size == byte_length
     -> Some(Bytes(bytes: kept(region), max_byte_length:))
     Bytes(bytes:, max_byte_length:) if !at_once ->
-      in_pieces(split(bytes), max_byte_length)
-    Chunked(pieces:, max_byte_length:, ..) if !at_once ->
-      in_pieces(pieces, max_byte_length)
-    Chunked(pieces:, max_byte_length:, ..) -> {
+      Some(write_pieces(chunked(bytes, max_byte_length), off, region))
+    Chunked(..) if !at_once -> Some(write_pieces(storage, off, region))
+    Chunked(max_byte_length:, ..) -> {
       let after = off + size
       let bytes =
         bit_array.concat([
-          read_pieces(pieces, 0, off),
+          read_pieces(storage, 0, off),
           region,
-          read_pieces(pieces, after, byte_length - after),
+          read_pieces(storage, after, byte_length - after),
         ])
       Some(Bytes(bytes:, max_byte_length:))
     }
@@ -290,7 +290,7 @@ pub fn storage_store_region(
   case storage {
     Bytes(bytes: _, max_byte_length:) ->
       Bytes(bytes: new_bits, max_byte_length:)
-    Chunked(pieces:, byte_length:, max_byte_length:) ->
+    Chunked(byte_length:, max_byte_length:, ..) ->
       // a same-size image only differs in the region, so the pieces stay
       case
         bit_array.byte_size(new_bits) == byte_length
@@ -299,10 +299,7 @@ pub fn storage_store_region(
         True -> {
           let assert Ok(region) = bit_array.slice(new_bits, byte_offset, count)
             as "storage_store_region: write range outside the new buffer image"
-          Chunked(
-            ..storage,
-            pieces: write_pieces(pieces, byte_length, byte_offset, region),
-          )
+          write_pieces(storage, byte_offset, region)
         }
         False -> Bytes(bytes: new_bits, max_byte_length:)
       }
@@ -329,12 +326,13 @@ pub fn storage_store_region(
   }
 }
 
-pub fn storage(st: Agent, buffer: Handle) -> Option(BufferStorage) {
-  case rt_store.cell_get(st, buffer) {
-    SObject(kind: ArrayBufferObj(storage:), ..) -> Some(storage)
-    _ -> None
-  }
-}
+/// what an ArrayBuffer has its bytes in, none for any other object
+@external(erlang, "arc_rt_buffer_ffi", "storage")
+pub fn storage(st: Agent, buffer: Handle) -> Option(BufferStorage)
+
+/// `buffer` has to be an ArrayBuffer
+@external(erlang, "arc_rt_buffer_ffi", "stored")
+pub fn set_storage(st: Agent, buffer: Handle, storage: BufferStorage) -> Agent
 
 pub fn bytes(st: Agent, buffer: Handle) -> Option(BitArray) {
   storage(st, buffer) |> option.then(storage_bits)
@@ -357,13 +355,6 @@ pub fn live_byte_size(st: Agent, buffer: Handle) -> Int {
   storage(st, buffer)
   |> option.map(storage_byte_size)
   |> option.unwrap(0)
-}
-
-pub fn set_storage(st: Agent, buffer: Handle, storage: BufferStorage) -> Agent {
-  use cell <- rt_store.cell_update(st, buffer)
-  let assert SObject(kind: ArrayBufferObj(..), ..) = cell
-    as "buffer.set_storage: handle does not hold an ArrayBuffer"
-  SObject(..cell, kind: ArrayBufferObj(storage:))
 }
 
 pub type View {
@@ -529,8 +520,8 @@ fn element_of_view(
       case storage {
         Bytes(bytes:, ..) | Immutable(bytes:) ->
           Some(decode_typed_element(bytes, off, elem_kind))
-        Chunked(pieces:, ..) -> {
-          let #(data, off) = locate(pieces, off, view.elem_size)
+        Chunked(..) -> {
+          let #(data, off) = locate(storage, off, view.elem_size)
           Some(decode_typed_element(data, off, elem_kind))
         }
         Shared(block: LocalBlock(held:), ..) ->
@@ -600,6 +591,20 @@ pub fn typed_array_iter_length(
   }
 }
 
+// §23.1.5.1 step 1.b.iii, which throws for a view that is out of bounds
+pub fn typed_array_length_or_throw(
+  st: Agent,
+  buffer: Handle,
+  elem_kind: TypedArrayKind,
+  byte_offset: Int,
+  length: Option(Int),
+) -> Int {
+  case typed_array_iter_length(st, buffer, elem_kind, byte_offset, length) {
+    Ok(len) -> len
+    Error(err) -> rt_val.throw_type_error(st, view_witness_error_message(err))
+  }
+}
+
 pub fn typed_array_live_count(
   st: Agent,
   buffer: Handle,
@@ -650,14 +655,6 @@ pub fn is_canonical_numeric_string(s: String) -> Bool {
   }
 }
 
-fn jsnum_to_store_int(n: JsNum) -> Int {
-  case n {
-    JInt(i) -> i
-    JFloat(f) -> rt_val.float_to_int(f)
-    JNan | JPosInf | JNegInf -> 0
-  }
-}
-
 pub fn typed_array_store(
   st: Agent,
   view: View,
@@ -690,8 +687,8 @@ fn write_typed_element(
 ) -> #(Bool, Agent) {
   case idx {
     Some(i) ->
-      case rt_store.cell_get(st, view.buffer) {
-        SObject(kind: ArrayBufferObj(storage:), ..) as cell -> {
+      case storage(st, view.buffer) {
+        Some(storage) -> {
           let size = typed_array_bytes.elem_size(view.elem_kind)
           // bounds taken here: coercion may have resized the buffer
           let bounds =
@@ -706,18 +703,13 @@ fn write_typed_element(
           use <- bool.guard(storage_is_immutable(storage), #(False, st))
           case element_written(storage, off, size, write) {
             None -> #(True, st)
-            Some(new_storage) -> {
-              let st =
-                rt_store.cell_set(
-                  st,
-                  view.buffer,
-                  SObject(..cell, kind: ArrayBufferObj(storage: new_storage)),
-                )
-              #(True, st)
-            }
+            Some(new_storage) -> #(
+              True,
+              set_storage(st, view.buffer, new_storage),
+            )
           }
         }
-        _ -> #(True, st)
+        None -> #(True, st)
       }
     None -> #(True, st)
   }
@@ -740,21 +732,10 @@ fn element_written(
       let byte_length = bit_array.byte_size(bytes)
       case byte_length <= chunking_min || is_most_of(size, byte_length) {
         True -> Some(Bytes(bytes: write(bytes, off), max_byte_length:))
-        False ->
-          Some(Chunked(
-            pieces: update(split(bytes), byte_length, off, size, write),
-            byte_length:,
-            max_byte_length:,
-          ))
+        False -> Some(update(chunked(bytes, max_byte_length), off, size, write))
       }
     }
-    Chunked(pieces:, byte_length:, ..) ->
-      Some(
-        Chunked(
-          ..storage,
-          pieces: update(pieces, byte_length, off, size, write),
-        ),
-      )
+    Chunked(..) -> Some(update(storage, off, size, write))
     Shared(block: LocalBlock(held:), max_byte_length:) -> {
       use held <- option.map(element_written(held, off, size, write))
       Shared(block: LocalBlock(held:), max_byte_length:)
@@ -775,7 +756,7 @@ fn encode_typed_number(
   case typed_array_bytes.store_elem_of_kind(NumKind(elem_kind)) {
     typed_array_bytes.StoreClampedU8 -> set_int(data, off, U8, clamp_uint8(num))
     typed_array_bytes.StoreInt(e) ->
-      set_int(data, off, e, jsnum_to_store_int(num))
+      set_int(data, off, e, rt_val.num_to_uint32(num))
     typed_array_bytes.StoreFloat(e) -> set_float(data, off, e, num)
   }
 }

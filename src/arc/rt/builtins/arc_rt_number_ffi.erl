@@ -1,6 +1,7 @@
 -module(arc_rt_number_ffi).
 -export([
     kernel/3,
+    bigint_kernel/3,
     format_to_fixed/2,
     format_to_exponential/2,
     format_to_exponential_auto/1,
@@ -14,7 +15,7 @@
 %% what functions of numbers answer where that runs no code and can't throw, or miss
 kernel(global_parse_int, _, [V]) -> parse_int(V, 0);
 kernel(global_parse_int, _, [V, undefined | _]) -> parse_int(V, 0);
-kernel(global_parse_int, _, [V, Radix | _]) when is_integer(Radix), Radix >= 0, Radix =< 36 ->
+kernel(global_parse_int, _, [V, Radix | _]) when ?IS_INT(Radix), Radix >= 0, Radix =< 36 ->
     parse_int(V, Radix);
 kernel(global_parse_float, _, [V | _]) -> parse_float(V);
 kernel(global_is_na_n, _, [V | _]) ->
@@ -25,35 +26,49 @@ kernel(global_is_na_n, _, [V | _]) ->
 kernel(global_is_finite, _, [V | _]) ->
     case arc_rt_ops_ffi:plus(V) of
         miss -> miss;
-        N -> is_number(N)
+        N -> ?IS_NUM(N)
     end;
 kernel(number_is_na_n, _, [V | _]) -> V =:= js_nan;
-kernel(number_is_finite, _, [V | _]) -> is_number(V);
+kernel(number_is_finite, _, [V | _]) -> ?IS_NUM(V);
 kernel(number_is_integer, _, [V | _]) -> is_whole(V);
 kernel(number_is_safe_integer, _, [V | _]) ->
     is_whole(V) andalso V >= -?MAX_SAFE_INT andalso V =< ?MAX_SAFE_INT;
 kernel(number_prototype_to_string, N, [Radix])
-  when is_integer(N), is_integer(Radix), Radix >= 2, Radix =< 36 ->
+  when ?IS_INT(N), ?IS_INT(Radix), Radix >= 2, Radix =< 36 ->
     format_int_radix(N, Radix);
 kernel(number_prototype_to_fixed, N, [Digits])
-  when is_number(N), N > -1.0e21, N < 1.0e21,
-       is_integer(Digits), Digits >= 0, Digits =< 100 ->
+  when ?IS_NUM(N), N > -1.0e21, N < 1.0e21,
+       ?IS_INT(Digits), Digits >= 0, Digits =< 100 ->
     format_to_fixed(float(N), Digits);
 kernel(number_prototype_to_precision, N, [Digits])
-  when is_number(N), is_integer(Digits), Digits >= 1, Digits =< 100 ->
+  when ?IS_NUM(N), ?IS_INT(Digits), Digits >= 1, Digits =< 100 ->
     format_to_precision(float(N), Digits);
 kernel(number_prototype_to_exponential, N, [Digits])
-  when is_number(N), is_integer(Digits), Digits >= 0, Digits =< 100 ->
+  when ?IS_NUM(N), ?IS_INT(Digits), Digits >= 0, Digits =< 100 ->
     format_to_exponential(float(N), Digits);
 kernel(_, _, _) -> miss.
 
-is_whole(V) when is_integer(V) -> true;
-is_whole(V) when is_float(V) -> trunc(V) == V;
+%% the same for functions of bigints
+-define(FEW_BITS(Bits), (?IS_INT(Bits) andalso Bits > 0 andalso Bits =< 128)).
+bigint_kernel(big_int_as_uint_n, _, [Bits, {js_bigint, N} | _]) when ?FEW_BITS(Bits) ->
+    {js_bigint, N band ((1 bsl Bits) - 1)};
+bigint_kernel(big_int_as_int_n, _, [Bits, {js_bigint, N} | _]) when ?FEW_BITS(Bits) ->
+    case N band ((1 bsl Bits) - 1) of
+        Low when Low bsr (Bits - 1) =:= 1 -> {js_bigint, Low - (1 bsl Bits)};
+        Low -> {js_bigint, Low}
+    end;
+bigint_kernel(big_int_global, _, [V | _]) when ?IS_INT(V) -> {js_bigint, V};
+bigint_kernel(big_int_global, _, [{js_bigint, _} = V | _]) -> V;
+bigint_kernel(big_int_prototype_to_string, {js_bigint, N}, []) -> integer_to_binary(N);
+bigint_kernel(_, _, _) -> miss.
+
+is_whole(V) when ?IS_INT(V) -> true;
+is_whole(V) when is_float(V) -> V > ?MAX_SAFE_INT orelse V < -?MAX_SAFE_INT orelse trunc(V) == V;
 is_whole(_) -> false.
 
 parse_int(V, Radix) when is_binary(V) -> arc_rt_number_text_ffi:leading_int(V, Radix);
 parse_int({?STR_TAG, S, _, _}, Radix) -> arc_rt_number_text_ffi:leading_int(S, Radix);
-parse_int(V, Radix) when is_integer(V), (Radix =:= 0 orelse Radix =:= 10) -> V;
+parse_int(V, Radix) when ?IS_INT(V), (Radix =:= 0 orelse Radix =:= 10) -> V;
 %% where the text has no exponent and the answer isn't -0
 parse_int(V, Radix)
   when is_float(V), V > -1.0e15, V < 1.0e15, (V >= 1.0e-6 orelse V =< -1.0),
@@ -63,8 +78,8 @@ parse_int(_, _) -> miss.
 
 parse_float(V) when is_binary(V) -> arc_rt_number_text_ffi:leading_float(V);
 parse_float({?STR_TAG, S, _, _}) -> arc_rt_number_text_ffi:leading_float(S);
-parse_float(V) when is_number(V), V /= 0 -> V;
-parse_float(V) when is_number(V) -> 0;
+parse_float(V) when ?IS_NUM(V), V /= 0 -> V;
+parse_float(V) when ?IS_NUM(V) -> 0;
 parse_float(_) -> miss.
 
 format_int_radix(I, Base) ->
@@ -179,7 +194,14 @@ format_float_radix(F, Base) ->
     with_abs(F, fun(A) -> radix_pos(A, Base) end).
 
 radix_pos(A, Base) ->
-    Int = trunc(A),
+    try trunc(A) of
+        Int -> radix_pos(A, Int, Base)
+    catch
+        %% too large for atomvm. Zeros for the digits beyond what a float holds, like V8
+        error:overflow -> list_to_binary(radix_huge(A, Base, []))
+    end.
+
+radix_pos(A, Int, Base) ->
     Frac = A - float(Int),
     {FracDigits, Carry} =
         case Frac > 0.0 of
@@ -199,6 +221,9 @@ radix_pos(A, Base) ->
         Ds -> [$. | [radix_digit(D) || D <- Ds]]
     end,
     list_to_binary(IntStr ++ FracStr).
+
+radix_huge(A, Base, Zeros) when A > ?MAX_SAFE_INT -> radix_huge(A / Base, Base, [$0 | Zeros]);
+radix_huge(A, Base, Zeros) -> lower(integer_to_list(trunc(A), Base)) ++ Zeros.
 
 radix_fraction_digits(Frac, Delta, Base, Acc) ->
     BaseF = float(Base),

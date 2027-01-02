@@ -1,7 +1,8 @@
 import arc/internal/tree_array
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type JsElements, type JsVal, Dense, NoElements, Shifted, Sparse,
+  type Agent, type Handle, type JsElements, type JsVal, Dense, NoElements,
+  Shifted, Sparse,
 }
 import gleam/dict
 import gleam/int
@@ -17,7 +18,29 @@ pub type OwnElement {
 @external(erlang, "arc_rt_elements_ffi", "own_element")
 pub fn own_element(st: Agent, this: JsVal, idx: Int) -> OwnElement
 
-// The loops of the array methods that take a callback. Each goes from idx towards end
+/// what an array with nothing but its items holds, unless it has holes
+@external(erlang, "arc_rt_elements_ffi", "plain_items")
+pub fn plain_items(st: Agent, v: JsVal) -> Option(List(JsVal))
+
+// all of a plain array or arguments object, when none is missing
+@external(erlang, "arc_rt_elements_ffi", "arg_list")
+pub fn arg_list(st: Agent, arr: JsVal) -> Option(List(JsVal))
+
+/// every element of a typed array, when it has that many
+@external(erlang, "arc_rt_typed_elements_ffi", "all")
+pub fn of_typed_array(st: Agent, v: JsVal, length: Int) -> Option(List(JsVal))
+
+/// The elements of an array of that length with nothing but its items and no holes. They
+/// can go in another array as they are
+@external(erlang, "arc_rt_elements_ffi", "whole")
+pub fn whole(st: Agent, v: JsVal, length: Int) -> Option(JsElements)
+
+/// All that such an array holds, going into arrays up to `depth` deep in it, the last one
+/// first. None unless they are all like that
+@external(erlang, "arc_rt_elements_ffi", "flat")
+pub fn flat(st: Agent, v: JsVal, length: Int, depth: Int) -> Option(List(JsVal))
+
+// The loops of the methods of arrays and typed arrays that take a callback. Each goes from idx towards end
 // for as long as own_element would hit, and answers with where it got to
 
 pub type Callback =
@@ -46,6 +69,45 @@ pub fn map(
   with call: Callback,
   onto acc: List(JsVal),
 ) -> #(Int, List(JsVal), Agent)
+
+/// It got to `index` with `count` values in `acc`, the last one first. `left` is what the
+/// callback gave for the element there, when that is for the caller to take apart
+pub type FlatMapped {
+  FlatMapped(
+    index: Int,
+    left: Option(JsVal),
+    count: Int,
+    acc: List(JsVal),
+    st: Agent,
+  )
+}
+
+@external(erlang, "arc_rt_elements_ffi", "flat_map")
+pub fn flat_map(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+  count count: Int,
+  onto acc: List(JsVal),
+) -> FlatMapped
+
+/// `acc` is what the callback gave for the elements before `index`, the last one first,
+/// and `left` what it gave for that one, when that is no number
+pub type Numbers {
+  Numbers(index: Int, left: Option(JsVal), acc: List(JsVal), st: Agent)
+}
+
+/// map for a typed array
+@external(erlang, "arc_rt_elements_ffi", "numbers")
+pub fn numbers(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+) -> Numbers
 
 @external(erlang, "arc_rt_elements_ffi", "filter")
 pub fn filter(
@@ -79,6 +141,78 @@ pub fn until(
   is wanted: Bool,
 ) -> #(Int, FoundAt, Agent)
 
+/// The first for which the callback, called with undefined where there is no element,
+/// answers with something truthy. Unless `visit_gaps` it only goes to the first of those
+@external(erlang, "arc_rt_elements_ffi", "find")
+pub fn find(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  by step: Int,
+  with call: Callback,
+  visit_gaps visit_gaps: Bool,
+) -> #(Int, FoundAt, Agent)
+
+/// Where the gap ends that `idx` is in, or `idx` when it is in none or when someone
+/// could tell that the elements there aren't asked for
+@external(erlang, "arc_rt_elements_ffi", "after_gap")
+pub fn after_gap(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  by step: Int,
+) -> Int
+
+/// whether nothing from `proto` up has the index, for all anyone could tell
+@external(erlang, "arc_rt_elements_ffi", "lacks_index")
+pub fn lacks_index(st: Agent, proto: Option(Handle), idx: Int) -> Bool
+
+/// Goes on with an iterator, whose record is `walk`, for as long as it gives what an array
+/// holds. Answers with the record, and the index, that it got to
+@external(erlang, "arc_rt_elements_ffi", "from_array")
+pub fn from_array(
+  st: Agent,
+  walk: walk,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(walk, Int, List(JsVal), Agent)
+
+/// The rest of such a walk, or all of one over a map, a set or a string, from the index
+/// that it is at. Answers with what the callback gave, the last one first, and how many
+@external(erlang, "arc_rt_elements_ffi", "from_walk")
+pub fn from_walk(
+  st: Agent,
+  walk: walk,
+  at idx: Int,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(List(JsVal), Int, Agent)
+
+/// the same with each value in front of what the callback gave for it
+@external(erlang, "arc_rt_elements_ffi", "keyed_array")
+pub fn keyed_array(
+  st: Agent,
+  walk: walk,
+  with call: Callback,
+) -> #(walk, Int, List(JsVal), Agent)
+
+/// from_array by the indices of an object, where undefined stands for what isn't there
+@external(erlang, "arc_rt_elements_ffi", "from_like")
+pub fn from_like(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(Int, List(JsVal), Agent)
+
+/// whether an object neither has nor inherits any of its first `length` indices
+@external(erlang, "arc_rt_elements_ffi", "has_none")
+pub fn has_none(st: Agent, this: JsVal, length: Int) -> Bool
+
 pub fn new() -> JsElements {
   NoElements
 }
@@ -110,6 +244,18 @@ pub fn has(elements: JsElements, i: Int) -> Bool {
 // where the values go may change with how many slots each of them takes up
 @external(erlang, "arc_rt_elements_ffi", "set")
 pub fn set(elements: JsElements, i: Int, v: JsVal) -> JsElements
+
+/// for a plain object with numbers as keys, which needs its own two to write and to
+/// delete one
+@external(erlang, "arc_rt_elements_ffi", "set_numbered")
+pub fn set_numbered(elements: JsElements, i: Int, v: JsVal) -> JsElements
+
+@external(erlang, "arc_rt_elements_ffi", "delete_numbered")
+pub fn delete_numbered(elements: JsElements, i: Int) -> JsElements
+
+/// each index with its value, in order
+@external(erlang, "arc_rt_elements_ffi", "numbered")
+pub fn numbered(elements: JsElements) -> List(#(Int, JsVal))
 
 pub fn delete(elements: JsElements, i: Int) -> JsElements {
   case elements {
@@ -156,12 +302,10 @@ pub fn splice(
   items: List(JsVal),
 ) -> JsElements {
   let added = list.length(items)
-  let after = start + removed
-  let moved = len - after
   let in_place = fn() {
     case added == removed {
       True -> elements
-      False -> move_range(elements, after, len, added - removed)
+      False -> move_range(elements, start + removed, len, added - removed)
     }
     |> write_list(start, items)
   }
@@ -173,14 +317,36 @@ pub fn splice(
         0, [] -> tree_array.drop_first(offset, data, removed) |> from_offset
         0, _ if removed == 0 ->
           tree_array.prepend(offset, data, items) |> from_offset
-        // moving one element costs what several do when all of them move
-        _, _ if moved * 8 < len -> in_place()
         _, _ ->
-          tree_array.splice(offset, data, start, removed, items)
-          |> from_offset
+          case
+            offset + start > tree_array.size(data)
+            && { len - start - removed } * 8 < len
+          {
+            // few elements to move, and all of them holes past what is stored
+            True -> in_place()
+            False ->
+              tree_array.splice(offset, data, start, removed, items)
+              |> from_offset
+          }
       }
     }
     _ -> in_place()
+  }
+}
+
+/// the same for a new array, of elements without holes that another one keeps. It begins
+/// with the first slot, so that it is as quick to read as any
+pub fn spliced(
+  elements: JsElements,
+  len: Int,
+  start: Int,
+  removed: Int,
+  items: List(JsVal),
+) -> JsElements {
+  case elements, start {
+    Dense(data), 0 ->
+      tree_array.splice(0, data, start, removed, items) |> from_offset
+    _, _ -> splice(elements, len, start, removed, items)
   }
 }
 

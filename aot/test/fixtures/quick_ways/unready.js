@@ -1,0 +1,10 @@
+const out = [], note = (name, x) => out.push(name + '=' + String(x));
+const fails = (name, f) => { try { note(name, f()); } catch (e) { note(name, e.name + ' ' + /before init/.test(e.message)); } };
+fails('let', () => { x; let x = 1; }); fails('write', () => { x = 2; let x = 1; }); fails('const', () => { const f = () => c; f(); const c = 1; });
+fails('typeof', () => { typeof x; let x; }); fails('class', () => { new K(); class K {} }); fails('self', () => { let x = x + 1; }); fails('default', () => ((a = b, b = 1) => a)());
+fails('fine', () => { const f = () => c; const c = 5; return f(); }); fails('odd', () => { let a = NaN, b = null, c = undefined, d = false; const f = () => [a, b, c, d]; return f().map(String); });
+fails('assign', () => { const c = 1; c = 2; }); fails('switch', () => { switch (1) { case 0: let z = 1; case 1: return z; } });
+fails('loop', () => { let fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); return fs.map((f) => f()); });
+fails('global', () => later); let later = 3; fails('global then', () => later); fails('undeclared', () => nowhere);
+fails('of', () => { for (const v of [v]); }); fails('heritage', () => { class Q extends Q {} });
+console.log(out.join('\n'));

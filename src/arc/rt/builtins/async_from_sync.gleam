@@ -10,10 +10,11 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, AsyncFromSyncClose, AsyncFromSyncIterator,
-  AsyncFromSyncUnwrap, IteratorN, KHandle, SObject, StringKey, classify,
-  mk_object, mk_undefined,
+  AsyncFromSyncUnwrap, IteratorN, KHandle, SObject, classify, mk_object,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/option.{type Option, None, Some}
 
 type AsyncFromSyncForward {
   ForwardNext
@@ -90,11 +91,11 @@ fn forward_to_sync_iterator(
   }
   let #(method, st) = case kind {
     ForwardNext -> #(sync.next_method, st)
-    ForwardReturn -> rt_obj.get_prop(st, sync_iter, StringKey(names.return))
-    ForwardThrow -> rt_obj.get_prop(st, sync_iter, StringKey(names.throw))
+    ForwardReturn -> rt_obj.get_prop(st, sync_iter, names.return)
+    ForwardThrow -> rt_obj.get_prop(st, sync_iter, names.throw)
   }
-  case kind, rt_val.is_callable(st, method) {
-    ForwardReturn, False -> {
+  case kind, rt_val.is_nullish(method) {
+    ForwardReturn, True -> {
       let arg = first_arg_or_undefined(args)
       let #(ir_h, st) = rt_async.alloc_iter_result(st, arg, done: True)
       let #(_, st) =
@@ -103,7 +104,7 @@ fn forward_to_sync_iterator(
         ])
       #(mk_undefined(), st)
     }
-    ForwardThrow, False -> {
+    ForwardThrow, True -> {
       let st = iter_protocol.iterator_close_normal(st, sync_iter)
       rt_val.throw_type_error(
         st,
@@ -143,31 +144,61 @@ fn forward_continuation(
   cap_reject cap_reject: JsVal,
 ) -> #(JsVal, Agent) {
   let result = mk_object(result_h)
-  let #(done_v, st) = rt_obj.get_prop(st, result, StringKey(names.done))
+  let #(done_v, st) = rt_obj.get_prop(st, result, names.done)
   let done = rt_val.to_boolean(done_v)
-  let #(inner, st) = rt_obj.get_prop(st, result, StringKey(names.value))
+  let #(inner, st) = rt_obj.get_prop(st, result, names.value)
+  let closes = case done || !close_on_rejection {
+    True -> None
+    False -> Some(sync_rec)
+  }
+  let st = pass_on(st, inner, done:, closes:, cap_resolve:, cap_reject:)
+  #(mk_undefined(), st)
+}
+
+/// the promise that next() would give for a step with that value. closes is the iterator
+/// to close if the value rejects
+pub fn promise_of_value(
+  st: Agent,
+  value: JsVal,
+  done done: Bool,
+  closes closes: Option(Handle),
+) -> #(Handle, Agent) {
+  let #(rt_async.PromiseCapability(promise:, resolve:, reject:), st) =
+    rt_async.new_promise_capability(st)
+  let cap_resolve = mk_object(resolve)
+  let cap_reject = mk_object(reject)
+  #(promise, pass_on(st, value, done:, closes:, cap_resolve:, cap_reject:))
+}
+
+// steps 6 to 14 of that
+fn pass_on(
+  st: Agent,
+  value: JsVal,
+  done done: Bool,
+  closes closes: Option(Handle),
+  cap_resolve cap_resolve: JsVal,
+  cap_reject cap_reject: JsVal,
+) -> Agent {
   let #(on_fulfilled, st) =
     common.alloc_native_closure(st, IteratorN(AsyncFromSyncUnwrap(done:)), 1)
-  let #(on_rejected, st) = case done || !close_on_rejection {
-    True -> #(mk_undefined(), st)
-    False ->
+  let #(on_rejected, st) = case closes {
+    None -> #(mk_undefined(), st)
+    Some(sync_iter) ->
       common.alloc_native_closure(
         st,
-        IteratorN(AsyncFromSyncClose(sync_iter: sync_rec)),
+        IteratorN(AsyncFromSyncClose(sync_iter:)),
         1,
       )
   }
-  let #(inner_p, st) = rt_async.promise_resolve_static(st, inner)
-  let st =
-    rt_async.perform_then(
-      st,
-      inner_p,
-      on_fulfilled,
-      on_rejected,
-      cap_resolve,
-      cap_reject,
-    )
-  #(mk_undefined(), st)
+  let #(wrapper, st) = rt_async.promise_resolve_static(st, value)
+  rt_async.perform_then(
+    st,
+    wrapper,
+    on_fulfilled,
+    on_rejected,
+    cap_resolve,
+    cap_reject,
+  )
 }
 
 fn require_async_from_sync(st: Agent, this: JsVal) -> Handle {
