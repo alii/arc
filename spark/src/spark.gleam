@@ -146,6 +146,7 @@ const shipped_sources = [
   #("node:tty", js.tty),
   #("node:tls", js.tls),
   #("node:stream/web", js.web_streams),
+  #("spark:webassembly", js.webassembly),
   #("spark:blob", js.blob),
   #("spark:fetch", js.fetch),
   #("node:crypto", js.crypto),
