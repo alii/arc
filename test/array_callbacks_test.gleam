@@ -209,3 +209,33 @@ pub fn a_hole_at_the_start_test() {
     )
     == "'undefined@0,1@1 undefined@0,1@1 1@1 1@1 undefined@0,3@1,undefined@2 undefined@0,3@1,undefined@2 3@1,4@300 3@1,4@300'"
 }
+
+pub fn typed_arrays_that_change_during_the_walk_test() {
+  let made =
+    "
+    const seen = (T, n, act, method = 'forEach') => {
+      const a = T.from({ length: n }, (_, i) => i), log = [];
+      a[method]((v, i) => { log.push(v); act(a, i); });
+      return log.join();
+    };
+  "
+  assert result(
+      made <> "seen(Uint8Array, 20, (a, i) => { a[i + 2] = 100 + i; })",
+    )
+    == "'0,1,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117'"
+  assert result(
+      made
+      <> "seen(Int16Array, 20, (a, i) => { if (i === 15) a[3] = -1; if (i === 4) a[18] = -2; }, 'findLast') + ' ' +
+      seen(Float64Array, 20, (a, i) => { if (i === 3) new Uint8Array(a.buffer).fill(0, 32); })",
+    )
+    == "'19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,-1,2,1,0 0,1,2,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0'"
+  assert result(
+      "const buffer = new ArrayBuffer(40, { maxByteLength: 80 }), a = new Uint16Array(buffer), log = [];
+      a.fill(7); a.forEach((v, i) => { log.push(v); if (i === 2) buffer.resize(10); if (i === 7) buffer.resize(20); }); log.join()",
+    )
+    == "'7,7,7,7,7,,,,0,0,,,,,,,,,,'"
+  assert result(
+      "const f = Float32Array.of(1.5, NaN, -Infinity, -0, Infinity, 2); [f.reduce((t, v) => t + '|' + (Object.is(v, -0) ? '-0' : v), ''), f.map(v => v * 2).join(), f.filter(v => v !== v).length].join()",
+    )
+    == "'|1.5|NaN|-Infinity|-0|Infinity|2,3,NaN,-Infinity,0,Infinity,4,1'"
+}
