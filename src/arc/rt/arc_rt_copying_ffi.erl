@@ -6,7 +6,7 @@
          rows/2, array_of_rows/2,
          from_entries/2, for_in/2, loop/2, loop_start/2, loop_next/2, listed/3, next_listed/2, items/2, names/2,
          array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2, of_names/2,
-         shape_of/2, as_assigned/1, object_of/2, filled_from/3]).
+         shape_of/2, as_assigned/1, object_of/2, filled_from/3, without_proto/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -787,6 +787,14 @@ filled_from(St, Empty, Pairs) ->
         {Props, Seq} ->
             {setelement(?SOBJECT_PROPS, setelement(?SOBJECT_ELEMENTS, Empty, Elems), Props),
              ?SET_AGENT(?AGENT_PROP_SEQ, St, Seq)}
+    end.
+
+%% a new object with these properties and no prototype, for which there are no shapes. None
+%% when two of the names share a number
+without_proto(St, Pairs) ->
+    case filled_from(St, {?SOBJECT_TAG, ?ORDINARY, ?NONE, #{}, ?ELEMS_NONE, true}, Pairs) of
+        not_plain -> ?NONE;
+        {Cell, St1} -> {?SOME, arc_rt_store_ffi:cell_new(St1, Cell)}
     end.
 
 add_rows([KV | Left], Proto, Cells, Id, Rows) ->

@@ -1,4 +1,5 @@
-import arc/bytecode/key.{named}
+import arc/bytecode/key.{type PropertyKey}
+import arc/bytecode/names
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{
   arg_at, first_arg_or_undefined, two_args_or_undefined,
@@ -6,18 +7,21 @@ import arc/rt/builtins/helpers.{
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
+import arc/rt/iteration.{Observable, Plain}
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type Handle, type JsVal, type ObjKind,
-  type Realm, type WeakNative, KHandle, KNull, KUndef, SObject,
+  type Agent, type BuiltinPair, type Handle, type JsVal, type NativeToken,
+  type ObjKind, type Realm, type WeakNative, KHandle, SObject,
   WeakMapConstructor, WeakMapDelete, WeakMapGet, WeakMapGetOrInsert,
   WeakMapGetOrInsertComputed, WeakMapHas, WeakMapObj, WeakMapSet, WeakN,
   WeakSetAdd, WeakSetConstructor, WeakSetDelete, WeakSetHas, WeakSetObj,
   classify, mk_bool, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/bool
 import gleam/dict.{type Dict}
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 
@@ -105,9 +109,11 @@ pub fn dispatch_construct(
         fn(r: Realm) { r.weak_map.prototype },
         args,
         new_target,
-        WeakMapObj(entries: dict.new()),
+        WeakMapObj,
         "WeakMap",
-        "set",
+        names.set,
+        WeakN(WeakMapSet),
+        unseen_entries,
         iter_protocol.add_entries_from_iterable,
       )
     WeakSetConstructor ->
@@ -116,9 +122,11 @@ pub fn dispatch_construct(
         fn(r: Realm) { r.weak_set.prototype },
         args,
         new_target,
-        WeakSetObj(entries: dict.new()),
+        WeakSetObj,
         "WeakSet",
-        "add",
+        names.add,
+        WeakN(WeakSetAdd),
+        unseen_values,
         iter_protocol.add_values_from_iterable,
       )
     _ -> rt_val.throw_type_error(st, "not a constructor")
@@ -130,38 +138,87 @@ fn weak_construct(
   intrinsic: fn(Realm) -> Handle,
   args: List(JsVal),
   new_target: JsVal,
-  empty_kind: ObjKind,
+  kind: fn(Dict(JsVal, held)) -> ObjKind,
   type_name: String,
-  adder_name: String,
+  adder_name: PropertyKey,
+  adder: NativeToken,
+  unseen: fn(Agent, JsVal) -> Option(#(Dict(JsVal, held), Agent)),
   add_from_iterable: fn(Agent, JsVal, JsVal, JsVal) -> #(JsVal, Agent),
 ) -> #(Handle, Agent) {
   let #(proto, st) =
     rt_call.get_prototype_from_constructor(st, new_target, intrinsic)
-  let #(coll_h, st) = realm_ops.alloc_object(st, empty_kind, proto)
+  let iterable = first_arg_or_undefined(args)
+  use <- bool.lazy_guard(rt_val.is_nullish(iterable), fn() {
+    realm_ops.alloc_object(st, kind(dict.new()), proto)
+  })
+  let held = {
+    use _adder <- option.then(iteration.engine_method(
+      st,
+      proto,
+      adder_name,
+      adder,
+    ))
+    unseen(st, iterable)
+  }
+  use <- option.lazy_unwrap(
+    option.map(held, fn(held) {
+      realm_ops.alloc_object(held.1, kind(held.0), proto)
+    }),
+  )
+  let #(coll_h, st) = realm_ops.alloc_object(st, kind(dict.new()), proto)
   let coll = mk_object(coll_h)
-  case classify(first_arg_or_undefined(args)) {
-    KUndef | KNull -> #(coll_h, st)
-    _ -> {
-      let iterable = first_arg_or_undefined(args)
-      let #(adder, st) = rt_obj.get_prop(st, coll, named(adder_name))
-      case rt_val.is_callable(st, adder) {
-        False ->
-          rt_val.throw_type_error(
-            st,
-            "'"
-              <> adder_name
-              <> "' property of "
-              <> type_name
-              <> " is not a function",
-          )
-        True -> {
-          let #(_coll, st) = add_from_iterable(st, coll, iterable, adder)
-          #(coll_h, st)
-        }
-      }
+  let #(adder, st) = rt_obj.get_prop(st, coll, adder_name)
+  case rt_val.is_callable(st, adder) {
+    False ->
+      rt_val.throw_type_error(
+        st,
+        "'"
+          <> key.to_text(adder_name)
+          <> "' property of "
+          <> type_name
+          <> " is not a function",
+      )
+    True -> {
+      let #(_coll, st) = add_from_iterable(st, coll, iterable, adder)
+      #(coll_h, st)
     }
   }
 }
+
+// What a WeakMap made from the iterable holds, or None when somebody can see it being made
+// or one of the keys is to throw
+fn unseen_entries(
+  st: Agent,
+  iterable: JsVal,
+) -> Option(#(Dict(JsVal, JsVal), Agent)) {
+  case iteration.entries(st, iterable) {
+    Plain(values: entries, st:) ->
+      case
+        list.all(entries, fn(entry) { helpers.can_be_held_weakly(entry.0) })
+      {
+        True -> Some(#(dict.from_list(entries), st))
+        False -> None
+      }
+    Observable -> None
+  }
+}
+
+fn unseen_values(
+  st: Agent,
+  iterable: JsVal,
+) -> Option(#(Dict(JsVal, Nil), Agent)) {
+  case iteration.values(st, iterable) {
+    Plain(values:, st:) ->
+      case list.all(values, helpers.can_be_held_weakly) {
+        True -> Some(#(all_held(values, Nil), st))
+        False -> None
+      }
+    Observable -> None
+  }
+}
+
+@external(erlang, "maps", "from_keys")
+fn all_held(keys: List(JsVal), value: Nil) -> Dict(JsVal, Nil)
 
 fn weak_map_get(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use weak_map <- require_weak_map(st, this, "get")
