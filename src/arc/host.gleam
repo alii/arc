@@ -606,16 +606,17 @@ fn register(
         impl(Context(agent: st, new_target:, brand:), args, this)
       #(result, st)
     })
-  #(
-    id,
-    rt_store.with_meta(
-      st,
-      types.StoreMeta(
-        ..st.store.meta,
-        host_fns: dict.insert(st.store.meta.host_fns, id, entry),
-      ),
-    ),
-  )
+  let store = st.store
+  let host_fns = dict.insert(store.meta.host_fns, id, entry)
+  // none of them goes, so a gc needn't look into each again
+  let host = rt_gc.push_refs(entry, store.roots.host)
+  let store =
+    types.Store(
+      ..store,
+      roots: types.Roots(..store.roots, host:),
+      meta: types.StoreMeta(..store.meta, host_fns:),
+    )
+  #(id, types.Agent(..st, store:))
 }
 
 fn alloc_host_methods(

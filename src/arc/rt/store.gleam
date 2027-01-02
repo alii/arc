@@ -6,9 +6,10 @@ import arc/rt/limits
 import arc/rt/types.{
   type Agent, type Callees, type Cell, type Handle, type JsOps, type JsVal,
   type Property, type Store, type StoreMeta, type Unit, type UnitOrigin, Agent,
-  DataProperty, JsOps, SBox, Store, StoreMeta, Unit, handle_at, handle_id,
+  DataProperty, JsOps, Roots, SBox, Store, StoreMeta, Unit, handle_at, handle_id,
 }
 import gleam/dict
+import gleam/list
 import gleam/option.{type Option, None}
 import gleam/set
 
@@ -98,7 +99,7 @@ pub fn new(hooks: HostHooks) -> Store {
     global_epoch: 0,
     ops: unseeded_ops(),
     microtasks: types.job_queue_new(),
-    pinned_roots: set.new(),
+    roots: Roots(pinned: set.new(), fresh: set.new(), host: [], seen: None),
     meta: StoreMeta(
       gc_threshold:,
       live_count: 0,
@@ -255,10 +256,30 @@ pub fn cell_free(st: Agent, h: Handle) -> Agent {
 }
 
 pub fn pin_root(st: Agent, h: Handle) -> Agent {
+  pin_ids(st, [h])
+}
+
+pub fn pin_ids(st: Agent, ids: List(Handle)) -> Agent {
   let store = st.store
+  let Roots(pinned:, fresh:, ..) = store.roots
+  let pinned = list.fold(ids, pinned, set.insert)
+  let fresh =
+    list.filter(ids, fn(h) { handle_id(h) >= store.meta.young_start })
+    |> list.fold(fresh, set.insert)
   Agent(
     ..st,
-    store: Store(..store, pinned_roots: set.insert(store.pinned_roots, h)),
+    store: Store(..store, roots: Roots(..store.roots, pinned:, fresh:)),
+  )
+}
+
+pub fn unpin_ids(st: Agent, ids: List(Handle)) -> Agent {
+  let store = st.store
+  let Roots(pinned:, fresh:, ..) = store.roots
+  let pinned = list.fold(ids, pinned, set.delete)
+  let fresh = list.fold(ids, fresh, set.delete)
+  Agent(
+    ..st,
+    store: Store(..store, roots: Roots(..store.roots, pinned:, fresh:)),
   )
 }
 

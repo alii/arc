@@ -222,7 +222,7 @@ pub fn end_turn_keeps_completion_value_across_drain_test() {
   assert rt_gc.is_live(st, kept_h)
   assert !rt_gc.is_live(st, dead_h)
   assert rt_gc.stats(st).live_count <= base + 2 * threshold
-  assert !set.contains(st.store.pinned_roots, kept_h)
+  assert !set.contains(st.store.roots.pinned, kept_h)
 }
 
 pub fn end_turn_leaves_permanent_pins_alone_test() {
@@ -230,7 +230,7 @@ pub fn end_turn_leaves_permanent_pins_alone_test() {
   let #(pinned_h, pinned, st) = new_object(st)
   let st = rt_store.pin_root(st, pinned_h)
   let st = rt_helpers.end_turn(st, [pinned])
-  assert set.contains(st.store.pinned_roots, pinned_h)
+  assert set.contains(st.store.roots.pinned, pinned_h)
 }
 
 pub fn parked_frame_roots_its_registers_test() {
