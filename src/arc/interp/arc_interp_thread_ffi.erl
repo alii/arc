@@ -2508,7 +2508,19 @@ step_any(Record, St, ?ENV, Site, Done) ->
         {pair_advanced, Key, V, A1} ->
             {Pair, A2} = arc_rt_store_ffi:new_array(A1, [Key, V]),
             ?MADE_BY_STEP(Pair, [Record | St], A2);
+        {step_helper, Helper} -> step_helper(Helper, Record, St, ?ENV, Site, Done);
         Plan -> next_by(Plan, Record, St, ?ENV, Site, Done)
+    end.
+
+%% what map, filter and the like returned. Like any iterator, it isn't closed when a step
+%% of it throws
+step_helper(Helper, Record, St, ?ENV, Site, Done) ->
+    try arc_rt_helper_steps_ffi:step('arc@interp@frames':sync(F, A, ?PC1 - 1), Helper) of
+        {{?SOME, V}, A1} -> ?MADE_BY_STEP(V, [Record | St], A1);
+        {?NONE, A1} -> ?GO(Done, undefined, [undefined | St], A1)
+    catch
+        error:?JS_THROW(A1, Thrown) ->
+            threw(Thrown, [undefined | St], F, L, A1, ?FAR, C, ?RS, ?PC1 - 1)
     end.
 
 next_by(Plan, Record, St, ?ENV, Site, Done) ->

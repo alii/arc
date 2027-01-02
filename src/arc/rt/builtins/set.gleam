@@ -151,8 +151,17 @@ fn gathered_set(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
   let #(handle, st) =
     realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
   let #(rec, st) = iter_protocol.get_iterator_sync(st, iterable)
-  let so_far = iter_protocol.gathering(st, rec)
-  #(handle, add_gathered(st, SetHandle(handle:), so_far, batch))
+  let set = SetHandle(handle:)
+  case iter_protocol.helper_to_list(st, rec) {
+    Some(#(values, st)) -> {
+      let entries = list.fold(values, ordered_entries.new(), set_data_append)
+      #(handle, update_set(st, set, entries))
+    }
+    None -> {
+      let so_far = iter_protocol.gathering(st, rec)
+      #(handle, add_gathered(st, set, so_far, batch))
+    }
+  }
 }
 
 fn add_gathered(

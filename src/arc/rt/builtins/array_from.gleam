@@ -13,8 +13,8 @@ import arc/rt/gc as rt_gc
 import arc/rt/iteration.{Observable, when_observable}
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, classify, mk_int,
-  mk_object, mk_undefined,
+  type Agent, type Handle, type JsVal, type Walk, KHandle, KNull, KUndef,
+  classify, mk_int, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/list
@@ -179,7 +179,7 @@ fn from_seen(
 
 fn from_walk(
   st: Agent,
-  walk: iter_protocol.Walk,
+  walk: Walk,
   mapping: Mapping,
   target: FromTarget,
 ) -> #(JsVal, Agent) {
@@ -195,7 +195,7 @@ fn from_walk(
 /// goes on for what calls the function itself up to `idx`, whose results are `held`
 pub fn from_walk_on(
   st: Agent,
-  walk: iter_protocol.Walk,
+  walk: Walk,
   idx: Int,
   call: elements.Callback,
   held: List(JsVal),
@@ -229,7 +229,7 @@ pub fn from_like_on(
 
 fn from_steps(
   st: Agent,
-  walk: iter_protocol.Walk,
+  walk: Walk,
   mapping: Mapping,
   target: FromTarget,
 ) -> #(JsVal, Agent) {
