@@ -514,7 +514,33 @@ fn get_source(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 fn source_string(pattern: String) -> String {
   case pattern {
     "" -> "(?:)"
-    p -> escape_pattern(bit_array.from_string(p), False, "")
+    p -> {
+      let bytes = bit_array.from_string(p)
+      case needs_escape(bytes, False) {
+        True -> escape_pattern(bytes, False, "")
+        False -> p
+      }
+    }
+  }
+}
+
+// whether a literal couldn't hold the pattern as it is, for a line terminator or for
+// a slash that has no backslash and is in no class
+fn needs_escape(chars: BitArray, in_class: Bool) -> Bool {
+  case chars {
+    <<"\\\\":utf8, rest:bits>>
+    | <<"\\/":utf8, rest:bits>>
+    | <<"\\[":utf8, rest:bits>>
+    | <<"\\]":utf8, rest:bits>> -> needs_escape(rest, in_class)
+    <<"/":utf8, _:bits>> if !in_class -> True
+    <<"\n":utf8, _:bits>>
+    | <<"\r":utf8, _:bits>>
+    | <<"\u{2028}":utf8, _:bits>>
+    | <<"\u{2029}":utf8, _:bits>> -> True
+    <<"[":utf8, rest:bits>> -> needs_escape(rest, True)
+    <<"]":utf8, rest:bits>> -> needs_escape(rest, False)
+    <<_, rest:bits>> -> needs_escape(rest, in_class)
+    _ -> False
   }
 }
 
@@ -732,12 +758,19 @@ fn regexp_cell(st: Agent, source: String, flags: String) -> #(Cell, Agent) {
   case dict.get(memo(st).made, #(source, flags)) {
     Ok(cell) -> #(cell, st)
     Error(Nil) -> {
-      validate_pattern_and_flags(st, source, flags)
-      let source = case source {
-        "" -> "(?:)"
-        _ -> source
+      let parsed = or_syntax_error(st, regex.validate_flags(flags))
+      let ordered = regex.ordered_flags(flags)
+      case ordered == flags, source {
+        False, _ -> regexp_cell(st, source, ordered)
+        True, "" -> regexp_cell(st, "(?:)", flags)
+        True, _ -> {
+          let bytes = <<source:utf8>>
+          let Nil =
+            regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
+            |> or_syntax_error(st, _)
+          new_regexp(st, source, flags, NotCompiled)
+        }
       }
-      new_regexp(st, source, regex.ordered_flags(flags), NotCompiled)
     }
   }
 }
@@ -774,18 +807,12 @@ pub fn copy(st: Agent, h: Handle) -> #(Cell, Agent) {
   made(st, source, flags)
 }
 
-fn validate_pattern_and_flags(
+fn or_syntax_error(
   st: Agent,
-  pattern: String,
-  flags: String,
-) -> Nil {
-  let bytes = <<pattern:utf8>>
-  let checked = {
-    use parsed <- result.try(regex.validate_flags(flags))
-    regex.validate_pattern(bytes, 0, bit_array.byte_size(bytes), parsed)
-  }
+  checked: Result(a, regex_error.PatternError),
+) -> a {
   case checked {
-    Ok(Nil) -> Nil
+    Ok(value) -> value
     Error(err) ->
       rt_val.throw_syntax_error(st, regex_error.pattern_error_message(err))
   }
@@ -1362,23 +1389,12 @@ fn prototype_compile(
       }
     _ -> pattern_and_flags_from_strings(st, pattern_v, flags_v)
   }
-  validate_pattern_and_flags(st, source, flags)
-  let source = case source {
-    "" -> "(?:)"
-    _ -> source
-  }
+  let #(fresh, st) = regexp_cell(st, source, flags)
+  let assert SObject(kind:, ..) = fresh
   let st =
     rt_store.cell_update(st, h, fn(cell) {
       case cell {
-        SObject(kind: RegExpObj(..), ..) ->
-          SObject(
-            ..cell,
-            kind: RegExpObj(
-              source:,
-              flags: regex.ordered_flags(flags),
-              compiled: NotCompiled,
-            ),
-          )
+        SObject(kind: RegExpObj(..), ..) -> SObject(..cell, kind:)
         _ -> cell
       }
     })
