@@ -31,6 +31,14 @@ pub fn closing_test() {
   same_as_node("closing")
 }
 
+pub fn constructing_test() {
+  same_as_node("constructing")
+}
+
+pub fn copying_test() {
+  same_as_node("copying")
+}
+
 pub fn endless_test() {
   same_as_node("endless")
 }
@@ -41,6 +49,10 @@ pub fn generators_test() {
 
 pub fn iterating_test() {
   same_as_node("iterating")
+}
+
+pub fn json_test() {
+  same_as_node("json")
 }
 
 pub fn listing_test() {

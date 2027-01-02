@@ -58,6 +58,11 @@ new(St, Ctor, ?COMPILEDFN(Code, Home, Flags, Fields, DirectEntry), Args, NewTarg
                     end
             end
     end;
+new(St, Ctor, {?NATIVEFN_TAG, {array_n, Which} = Token, _, _, true, _}, Args, Ctor) ->
+    case arc_rt_plain_array_ffi:call(Which, St, Ctor, Args) of
+        {done, Array, St1} -> {Array, St1};
+        miss -> 'arc@rt@builtins':dispatch_native_construct(St, Token, Args, Ctor)
+    end;
 new(St, Ctor, {?NATIVEFN_TAG, {Group, Which} = Token, _, _, true, _}, Args, Ctor) ->
     Realm = element(?AGENT_REALM, St),
     Class = case Group of

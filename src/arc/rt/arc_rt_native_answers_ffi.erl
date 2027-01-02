@@ -7,6 +7,7 @@
 -include("arc_rt_layout.hrl").
 
 -define(REALM_OPS, 'arc@rt@builtins@realm_ops').
+-define(JSON_WRITE, 'arc@rt@builtins@json_write').
 -define(CELL_AT(St, Id), (arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)))).
 -define(UNLESS_MISS(St, Call), (case Call of miss -> miss; V -> {V, St} end)).
 -define(PLAINLY(Call), (case Call of not_plain -> miss; Answer -> Answer end)).
@@ -45,6 +46,7 @@ answer(St, {Group, Which} = Token, This, Args) ->
         data_view_n when is_tuple(Which) -> of_data_view(St, Which, This, Args);
         date_n -> of_date(St, Which, This, Args, Token);
         weak_n -> of_weak(St, Which, This, Args);
+        json_n -> of_json(St, Which, Args);
         reflect_n -> ?IF_DONE(arc_rt_object_calls_ffi:reflect(Which, St, Args));
         function_n -> of_function(St, Which, This, Args);
         generator_n when Which =:= generator_next, ?IS_HANDLE(This) ->
@@ -267,6 +269,18 @@ of_weak(_, _, _, _) -> miss.
 without_weak(St, This, Cell, Tag, Entries, Key) when is_map_key(Key, Entries) ->
     {true, with_kind(St, This, Cell, {Tag, maps:remove(Key, Entries)})};
 without_weak(St, _, _, _, _, _) -> {false, St}.
+
+%% those of the running realm
+of_json(St, {json_stringify, Realm} = Which, [V])
+  when Realm =:= element(?REALM_ID, element(?AGENT_REALM, St)) ->
+    arc_rt_string_ffi:made(?JSON_WRITE:stringify_alone(St, V), Which);
+of_json(St, {json_parse, Realm}, [S])
+  when ?IS_STR(S), Realm =:= element(?REALM_ID, element(?AGENT_REALM, St)) ->
+    case arc_rt_json_ffi:plain_parse(St, arc_rt_js_string_ffi:text(S)) of
+        {parsed, V, St1} -> {V, St1};
+        parse_miss -> miss
+    end;
+of_json(_, _, _) -> miss.
 
 of_number(St, number_prototype_to_string, This, []) when ?IS_NUM(This) ->
     {arc_rt_ops_ffi:str_of(This), St};
