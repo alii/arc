@@ -24865,8 +24865,9 @@ Object.defineProperty(process, \"config\", {
         single_executable_application: false,
         target_arch: given.arch,
         ubsan: 0,
-        v8_enable_i18n_support: 0,
+        v8_enable_i18n_support: 1,
         v8_enable_inspector: 0,
+        v8_enable_temporal_support: 1,
       },
     })),
 });
@@ -30926,6 +30927,35 @@ function isAscii(input) {
   throw invalidArgType(\"input\", [\"ArrayBuffer\", \"Buffer\", \"TypedArray\"], input);
 }
 
+const transcodes = [\"utf8\", \"utf16le\", \"latin1\", \"ascii\"];
+
+// gives the same text in another encoding, where a ? stands for a character that
+// it doesn't have
+function transcode(source, from, to) {
+  if (!isUint8Array(source)) throw invalidArgType(\"source\", [\"Buffer\", \"Uint8Array\"], source);
+  if (source.length === 0) return new FastBuffer();
+  from = normalizeEncoding(from);
+  to = normalizeEncoding(to);
+  if (!transcodes.includes(from) || !transcodes.includes(to)) {
+    throw transcodeError(\"U_ILLEGAL_ARGUMENT_ERROR\", 1);
+  }
+  if (from === \"utf8\" && to === \"utf16le\" && !bytesAreUtf8(source)) {
+    throw transcodeError(\"U_INVALID_CHAR_FOUND\", 10);
+  }
+  const { buffer, byteOffset, byteLength } = source;
+  let text = Buffer.from(buffer, byteOffset, byteLength)
+    .toString(from === \"ascii\" ? \"latin1\" : from);
+  if (from === \"ascii\" && to !== \"utf16le\") text = text.replace(/[^\\0-\\x7f]/g, \"\\ufffd\");
+  if (to === \"ascii\") text = text.replace(/[^\\0-\\x7f]/gu, \"?\");
+  if (to === \"latin1\") text = text.replace(/[^\\0-\\xff]/gu, \"?\");
+  return Buffer.from(text, to);
+}
+
+function transcodeError(code, errno) {
+  const error = new Error(`Unable to transcode Buffer [${code}]`);
+  return Object.assign(error, { code, errno });
+}
+
 function isLatin1(input) {
   validateString(input, \"input\");
   return stringIsLatin1(input);
@@ -30968,6 +30998,7 @@ module.exports = {
   kStringMaxLength,
   btoa,
   atob,
+  transcode,
 };
 
 Object.defineProperties(module.exports, {

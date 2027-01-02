@@ -1056,8 +1056,9 @@ Object.defineProperty(process, "config", {
         single_executable_application: false,
         target_arch: given.arch,
         ubsan: 0,
-        v8_enable_i18n_support: 0,
+        v8_enable_i18n_support: 1,
         v8_enable_inspector: 0,
+        v8_enable_temporal_support: 1,
       },
     })),
 });
