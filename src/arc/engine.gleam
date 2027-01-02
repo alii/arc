@@ -372,7 +372,7 @@ fn run_script(
   compile_now: Option(Set(Int)),
   drain: Option(Drain),
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   let parse = case compile_now {
     None -> parser.parse_script
     Some(compile_now) -> parser.parse_script_lazily(_, compile_now:)
@@ -444,7 +444,7 @@ pub fn eval_module_with(
   load: loader.LoadFn,
   drain: Drain,
 ) -> Result(#(EvaluatedModule, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   use bundle <- result.try(
     module.compile_bundle_with_hosts(
       specifier,
@@ -511,7 +511,7 @@ pub fn call(
   this: JsVal,
   args: List(JsVal),
 ) -> #(Outcome, Engine(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   let #(completion, st) = rt_call.try_call(engine.agent, callee, this, args)
   settle(engine, completion, st, None)
 }
@@ -524,7 +524,7 @@ pub fn call_with(
   drain: Drain,
 ) -> #(Outcome, Engine(host)) {
   let #(completion, st) = {
-    use <- rt_store.with_room
+    use <- rt_store.with_room(engine.agent)
     rt_call.try_call(engine.agent, callee, this, args)
   }
   settle(engine, completion, st, Some(drain))

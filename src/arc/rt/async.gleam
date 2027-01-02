@@ -146,7 +146,7 @@ pub fn no_drain(st: Agent) -> Agent {
 
 // gc safepoint between jobs only; called by name from arc_aot_run_ffi
 pub fn drain(st: Agent) -> Agent {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(st)
   finish_drain(drain_jobs(st, report_thrown))
 }
 
@@ -171,7 +171,7 @@ pub type Thrown =
 
 // drain, leaving unhandled rejections listed for `take_unhandled`
 pub fn drain_only(st: Agent, thrown: Thrown) -> Agent {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(st)
   drain_jobs(st, thrown)
 }
 

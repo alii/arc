@@ -471,6 +471,8 @@ fn ask_host(eng: Engine(host), io: Io) -> Engine(host) {
     HostHooks(
       can_block: engine.host_hooks(eng).can_block,
       sleep_ms: fn(_ms) { Nil },
+      // that would ask the machine for the time, not the host
+      collect_when_idle: False,
       monotonic_now: fn() { number(io.Clock) / 1_000_000 },
       wall_clock_ms: fn() { number(io.TimeOfDay) },
       time_zone: case io.now(io.LocalTimeZone) {

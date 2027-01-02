@@ -3,7 +3,7 @@
          cell_get/2, cell_kept/2, callee_get/2, opened/1, cell_new/2, cells_new/2, cell_set/3,
          kept_set/3, box_get/2, box_set/3, set_stored/3,
          global_written/1, watched/2, watched_written/2, new_iter_result/3, iter_result_shape/0, listed_written/2,
-         shared_start/1, once_for_start/2, shared_as/2, with_room/1, room_for_binaries/0, collected/0, without_garbage/1,
+         shared_start/1, once_for_start/2, shared_as/2, with_room/2, room_for_binaries/0, collected/0, without_garbage/1,
          weighed/2, with_large/3, with_shared/2, much_in/2, numbers_grown/3, weighed_text/2,
          with_joined/2, with_joined/3, with_made/2, small_promise/3, new_array/2,
          compact_array/1]).
@@ -333,9 +333,9 @@ versions(Modules) -> [erlang:module_loaded(M) andalso M:module_info(md5) || M <-
 
 %% running code makes short-lived terms without end, and a heap sized for what
 %% little it keeps would be collected every few hundred of them
-with_room(Run) ->
+with_room(CollectAfter, Run) ->
     case get(?COLLECTIONS) of
-        undefined -> given_room(Run);
+        undefined -> given_room(CollectAfter, Run);
         %% one within another has the room already, and only gives back what more it got
         Outer ->
             put(?COLLECTIONS, 0),
@@ -348,13 +348,13 @@ with_room(Run) ->
             end
     end.
 
-given_room(Run) ->
+given_room(CollectAfter, Run) ->
     try process_flag(min_heap_size, ?ROOM) of
         Words ->
             Words > ?ROOM andalso process_flag(min_heap_size, Words),
             case get(?ROOM_FOR_BINARIES) of
                 %% what every process starts with
-                ?ROOM -> in_room(Run, Words);
+                ?ROOM -> in_room(CollectAfter, Run, Words);
                 Known ->
                     Binaries = process_flag(min_bin_vheap_size, ?ROOM),
                     case max(Binaries, case Known of undefined -> ?ROOM; _ -> Known end) of
@@ -364,7 +364,7 @@ given_room(Run) ->
                     %% finding out goes through every message that waits for the process, so
                     %% only the first run does, and the others go by the last collection
                     Known =:= undefined andalso room_for_binaries(),
-                    try in_room(Run, Words)
+                    try in_room(CollectAfter, Run, Words)
                     after
                         process_flag(min_bin_vheap_size, Binaries)
                     end
@@ -374,7 +374,7 @@ given_room(Run) ->
         error:badarg -> Run()
     end.
 
-in_room(Run, Words) ->
+in_room(CollectAfter, Run, Words) ->
     put(?COLLECTIONS, 0),
     Result =
         try Run()
@@ -382,7 +382,8 @@ in_room(Run, Words) ->
             erase(?COLLECTIONS),
             process_flag(min_heap_size, Words)
         end,
-    case get(?RESTED) of
+    case CollectAfter andalso get(?RESTED) of
+        false -> ok;
         undefined -> rest(erlang:monotonic_time(), ?ROOM);
         {Due, Much} ->
             case erlang:monotonic_time() of
