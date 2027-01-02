@@ -9,7 +9,7 @@
          get_elem/3, set_elem/4, get_elem_general/3, set_elem_general/4,
          set_elem_general_strict/4,
          array_lit/2,
-         array_lit_packed/2,
+         array_lit_packed/2, pair_arrays/3,
          global_peek/2, global_get/2,
          named_write_walk/5, chain_takes_named_write/4, named_plain/2,
          chain_takes_index_write/4, index_chain_plain/3, remembering/2,
@@ -41,6 +41,16 @@ array_lit_elems([], St, Acc) -> {lists:reverse(Acc), St}.
 
 array_lit_packed(St, Bin) -> array_lit(St, binary_to_term(Bin)).
 
+%% an array [Of(K), V] for each {K, V}
+pair_arrays(St, Pairs, Of) ->
+    Proto = ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, element(?AGENT_REALM, St)),
+    %% so few items sit in a bare tuple
+    Cells = [{?SOBJECT_TAG, {?ARRAYOBJ_TAG, 2}, Proto, #{}, [], {?ELEMS_DENSE, {Of(K), V}}, true}
+             || {K, V} <- Pairs],
+    {handles(element(?AGENT_NEXT_ID, St), Cells), arc_rt_store_ffi:cells_new(St, Cells)}.
+
+handles(Id, [_ | More]) -> [{?HANDLE_TAG, Id} | handles(Id + 1, More)];
+handles(_, []) -> [].
 
 get_named(St, Recv = {?HANDLE_TAG, Id}, K, Site) ->
     Cells = element(?AGENT_CELLS, St),
@@ -1035,17 +1045,25 @@ plain_own_enum_pairs(St, {?HANDLE_TAG, Id}) when tuple_size(St) =:= ?AGENT_SIZE 
             {plain_pairs, [{?KEY_TEXT(K), ?SLOT_AT(Slots, Off)}
                            || {K, Off} <- lists:keysort(2, maps:values(Offs))]};
         {?SOBJECT_TAG, Kind, _, Props, _, ?ELEMS_NONE, _} when ?IS_PLAIN_KIND(Kind) ->
-            case lists:all(fun plain_named/1, maps:to_list(Props)) of
-                false -> miss;
-                true ->
-                    L = [{element(?DATAPROPERTY_SEQ, P), KB, element(?DATAPROPERTY_VALUE, P)}
-                         || {KB, P} <- maps:values(Props),
-                            element(?DATAPROPERTY_ENUMERABLE, P) =:= true],
-                    {plain_pairs, [{KB, V} || {_, KB, V} <- lists:keysort(1, L)]}
+            case enumerable_named(maps:to_list(Props), []) of
+                miss -> miss;
+                L -> {plain_pairs, [{KB, V} || {_, KB, V} <- lists:keysort(1, L)]}
             end;
         _ -> miss
     end;
 plain_own_enum_pairs(_, _) -> miss.
+
+%% {seq, name, value} for each, when all are named data properties
+enumerable_named([{_, {Name, P}} = Entry | Entries], Acc) ->
+    case plain_named(Entry) of
+        true when element(?DATAPROPERTY_ENUMERABLE, P) ->
+            Named = {element(?DATAPROPERTY_SEQ, P), Name, element(?DATAPROPERTY_VALUE, P)},
+            enumerable_named(Entries, [Named | Acc]);
+        true -> enumerable_named(Entries, Acc);
+        false -> miss
+    end;
+enumerable_named([], Acc) -> Acc;
+enumerable_named(_, _) -> miss.
 
 %% §10.1.8.1 over data props; a getter that returns this is the receiver
 get_symbol_data(St, {?HANDLE_TAG, Id} = Recv, Sym) ->

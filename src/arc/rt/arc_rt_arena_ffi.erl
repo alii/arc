@@ -6,7 +6,7 @@
 %% last is the last written cell, which belongs in hot and is stale there
 %% get/2 crashes on ids never minted, probe/2 is total
 -module(arc_rt_arena_ffi).
--export([new/0, get/2, get_option/2, probe/2, set/3, free/2, fold/3,
+-export([new/0, get/2, get_option/2, probe/2, set/3, add/3, free/2, fold/3,
          count/1, keep_marked/4, diff_below/3, changes/3]).
 
 -include("arc_rt_layout.hrl").
@@ -66,6 +66,32 @@ set(I, V, ?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root))
             {Shift1, Root1} = put_leaf(WarmIx, Warm, Shift, Root),
             ?ARENA(I, V, Ix, leaf(I, Low, Shift1, Root1), HotIx, Hot1, Low, Shift1, Root1)
     end.
+
+%% Cells at the ids from I on, when nothing has had any of those. A set for each would
+%% copy its leaf that often
+add(I, [Cell, _, _, _ | _] = Cells, Arena) ->
+    ?ARENA(_, _, _, Hot, _, _, _, _, _) = Opened = set(I, Cell, Arena),
+    fill(I band ?LEAF_MASK, Cells, Hot, Cell, I, Opened);
+add(I, [Cell | Cells], Arena) -> add(I + 1, Cells, set(I, Cell, Arena));
+add(_, [], Arena) -> Arena.
+
+%% Leaf will be the hot one, with Cells in it from Slot on, which is for id I
+fill(0, [A, B, C, D, E, F, G, H, J, K, L, M, N, O, P, Q | Cells], _, _, I, Arena) ->
+    Leaf = {A, B, C, D, E, F, G, H, J, K, L, M, N, O, P, Q},
+    fill(?LEAF_SIZE, Cells, Leaf, Q, I + ?LEAF_SIZE, Arena);
+fill(Slot, [A, B, C, D | Cells], Leaf, _, I, Arena)
+  when Slot band 3 =:= 0, Slot < ?LEAF_SIZE, tuple_size(Leaf) =:= ?LEAF_SIZE ->
+    Leaf1 = case Slot of
+        0 -> setelement(1, setelement(2, setelement(3, setelement(4, Leaf, D), C), B), A);
+        4 -> setelement(5, setelement(6, setelement(7, setelement(8, Leaf, D), C), B), A);
+        8 -> setelement(9, setelement(10, setelement(11, setelement(12, Leaf, D), C), B), A);
+        _ -> setelement(13, setelement(14, setelement(15, setelement(16, Leaf, D), C), B), A)
+    end,
+    fill(Slot + 4, Cells, Leaf1, D, I + 4, Arena);
+fill(Slot, [Cell | Cells], Leaf, _, I, Arena) when Slot < ?LEAF_SIZE ->
+    fill(Slot + 1, Cells, set16(Slot, Leaf, Cell), Cell, I + 1, Arena);
+fill(_, Cells, Leaf, Last, I, ?ARENA(_, _, HotIx, _, WarmIx, Warm, Low, Shift, Root)) ->
+    add(I, Cells, ?ARENA(I - 1, Last, HotIx, Leaf, WarmIx, Warm, Low, Shift, Root)).
 
 put_low(?NO_LEAF, _, Low) -> Low;
 put_low(Ix, Leaf, Low) -> setelement(Ix + 1, Low, Leaf).

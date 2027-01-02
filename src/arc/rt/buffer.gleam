@@ -204,8 +204,8 @@ pub fn write_region(
   )
 }
 
-// none when detached
-fn region_written(
+// none when detached; called by name from arc_rt_typed_calls_ffi
+pub fn region_written(
   storage: BufferStorage,
   off: Int,
   region: BitArray,

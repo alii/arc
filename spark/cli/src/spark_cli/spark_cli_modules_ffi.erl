@@ -9,6 +9,7 @@
 %% dates. The rest is loaded before the program starts, as loading many at once
 %% takes less work
 -define(RARELY_USED, [
+    'spark_cli@watch', spark_cli_watch_ffi,
     arc_regex_charset, arc_regex_prop_tables_ffi, arc_regex_props_ffi, arc_regex_uni17_ffi,
     arc_regex_vclass, arc_rt_call_ic_ffi, arc_rt_layout_root_ffi, arc_rt_obj_ic_ffi, arc_rt_sab_ffi,
     arc_rt_uri_ffi, arc_test_ffi, arc_wasm_ffi, 'arc@dis', 'arc@internal@gregorian',
@@ -35,8 +36,9 @@
     filepath, 'gleam@dynamic@decode', 'gleam@uri', node_tests, node_tests_ffi, rt_helpers_ffi,
     simplifile, simplifile_erl, 'spark@js', 'spark_cli@@main', 'spark_cli@files',
     'spark_cli@handles', 'spark_cli@load', spark_cli_http_ffi, spark_cli_load_ffi,
-    spark_cli_network_ffi, spark_idna, spark_idna_tables, spark_test_ffi, spark_zlib_ffi,
-    test262_exec_ffi,
+    spark_brotli_decode_ffi, spark_brotli_encode_ffi, spark_brotli_words_ffi,
+    spark_cli_network_ffi, spark_deflate_ffi, spark_idna, spark_idna_tables, spark_inflate_ffi,
+    spark_test_ffi, spark_zlib_ffi, test262_exec_ffi,
     wpt, wpt_ffi
 ]).
 
