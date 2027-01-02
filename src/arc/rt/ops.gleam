@@ -175,7 +175,7 @@ fn compare_bigint_num(b: Int, n: JsNum) -> Cmp {
     JInt(i) -> order_to_cmp(int.compare(b, i))
     JFloat(f) -> {
       let fl = float.floor(f)
-      case int.compare(b, float.truncate(fl)) {
+      case int.compare(b, rt_val.float_to_int(fl)) {
         order.Lt -> Lt
         order.Gt -> Gt
         order.Eq ->
@@ -711,15 +711,7 @@ fn num_exp_finite(base: JsNum, exp: JsNum) -> JsNum {
         False, False -> JPosInf
       }
     }
-    False ->
-      case bf <. 0.0 {
-        True ->
-          case rt_val.integral_int(ef) {
-            None -> JNan
-            Some(_) -> pow_total(bf, ef)
-          }
-        False -> pow_total(bf, ef)
-      }
+    False -> pow_total(bf, ef)
   }
 }
 

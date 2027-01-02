@@ -436,6 +436,9 @@
 -define(MAX_ARRAY_INDEX, 4294967294).
 %% limits.max_safe_integer, 2^53 - 1
 -define(MAX_SAFE_INT, 9007199254740991).
+%% of a float. One from 2^84 on is a multiple of 2^32, and the largest ones don't fit
+%% into the integers of the playground's VM, which have up to 256 bits
+-define(HAS_LOW_BITS(F), F < 1.9342813113834067e25, F > -1.9342813113834067e25).
 %% proto chain hops a kernel walks before it answers miss
 -define(MAX_PROTO_HOPS, 64).
 %% limits.max_shape_slots

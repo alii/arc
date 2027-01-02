@@ -9,10 +9,10 @@ import arc/rt/types.{
   type JsVal, type ObjKind, type ViewBigElement, type ViewElementType,
   type ViewNumElement, DataViewConstructor, DataViewGet, DataViewGetBuffer,
   DataViewGetByteLength, DataViewGetByteOffset, DataViewN, DataViewObj,
-  DataViewSet, Detached, JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KUndef,
-  ViewBig, ViewBigInt64, ViewBigUint64, ViewFloat16, ViewFloat32, ViewFloat64,
-  ViewInt16, ViewInt32, ViewInt8, ViewNum, ViewUint16, ViewUint32, ViewUint8,
-  classify, mk_bigint, mk_int, mk_number, mk_object, mk_undefined,
+  DataViewSet, Detached, KHandle, KUndef, ViewBig, ViewBigInt64, ViewBigUint64,
+  ViewFloat16, ViewFloat32, ViewFloat64, ViewInt16, ViewInt32, ViewInt8, ViewNum,
+  ViewUint16, ViewUint32, ViewUint8, classify, mk_bigint, mk_int, mk_number,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -412,20 +412,12 @@ fn encode_bigint(element: ViewBigElement, n: Int) -> BitArray {
 
 fn encode_number(element: ViewNumElement, num: JsNum) -> BitArray {
   case element {
-    ViewInt8 | ViewUint8 -> <<to_int_wrap(num):size(8)>>
-    ViewInt16 | ViewUint16 -> <<to_int_wrap(num):size(16)>>
-    ViewInt32 | ViewUint32 -> <<to_int_wrap(num):size(32)>>
+    ViewInt8 | ViewUint8 -> <<rt_val.num_to_int32(num):size(8)>>
+    ViewInt16 | ViewUint16 -> <<rt_val.num_to_int32(num):size(16)>>
+    ViewInt32 | ViewUint32 -> <<rt_val.num_to_int32(num):size(32)>>
     ViewFloat64 -> <<typed_array_bytes.f64_bits(num):size(64)>>
     ViewFloat32 -> <<typed_array_bytes.f32_bits(num):size(32)>>
     ViewFloat16 -> <<typed_array_bytes.f16_bits(num):size(16)>>
-  }
-}
-
-fn to_int_wrap(num: JsNum) -> Int {
-  case num {
-    JInt(i) -> i
-    JFloat(f) -> rt_val.float_to_int(f)
-    JNan | JPosInf | JNegInf -> 0
   }
 }
 

@@ -48,7 +48,8 @@ kernel(number_prototype_to_exponential, N, [Digits])
 kernel(_, _, _) -> miss.
 
 is_whole(V) when is_integer(V) -> true;
-is_whole(V) when is_float(V) -> trunc(V) == V;
+is_whole(V) when is_float(V) ->
+    V > ?MAX_SAFE_INT orelse V < -?MAX_SAFE_INT orelse trunc(V) == V;
 is_whole(_) -> false.
 
 parse_int(V, Radix) when is_binary(V) -> arc_rt_number_text_ffi:leading_int(V, Radix);

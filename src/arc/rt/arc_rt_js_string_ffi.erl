@@ -203,7 +203,8 @@ count(_, 0, N) -> N;
 count(<<C, R/binary>>, Size, N) when C band 16#C0 =:= 16#80 -> count(R, Size - 1, N);
 count(<<_, R/binary>>, Size, N) -> count(R, Size - 1, N + 1).
 
-codepoint_at(B, I) when is_binary(B) ->
+%% not left to the match alone, as the playground's VM can't make one with a huge I
+codepoint_at(B, I) when is_binary(B), I >= 0, I < byte_size(B) ->
     case B of
         <<_:I/binary, C, _/binary>> -> {?SOME, C};
         _ -> ?NONE

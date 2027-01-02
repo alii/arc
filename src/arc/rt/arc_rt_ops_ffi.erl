@@ -388,6 +388,7 @@ pow_total(Base, Exp) ->
     catch error:badarith ->
         case Base < 0.0 of
             false -> j_pos_inf;
+            true when Exp > ?MAX_SAFE_INT; Exp < -?MAX_SAFE_INT -> j_pos_inf;
             true ->
                 T = trunc(Exp),
                 if
@@ -430,7 +431,7 @@ w32(I) ->
     end.
 
 int_of(I) when is_integer(I) -> I;
-int_of(F) when is_float(F) -> trunc(F);
+int_of(F) when is_float(F), ?HAS_LOW_BITS(F) -> trunc(F);
 int_of(_) -> 0.
 i32(X) -> w32(int_of(X)).
 u32(X) -> int_of(X) band 16#FFFFFFFF.

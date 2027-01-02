@@ -17,7 +17,6 @@ import arc/rt/types.{
 }
 import arc/rt/utf8
 import gleam/bit_array
-import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -326,12 +325,8 @@ fn float_same_term(a: Float, b: Float) -> Bool
 @external(erlang, "arc_rt_val_ffi", "is_neg_zero")
 pub fn is_neg_zero(x: Float) -> Bool
 
-pub fn float_to_int(f: Float) -> Int {
-  case f <. 0.0 {
-    True -> 0 - float.truncate(float.negate(f))
-    False -> float.truncate(f)
-  }
-}
+@external(erlang, "arc_rt_val_ffi", "float_to_int")
+pub fn float_to_int(f: Float) -> Int
 
 // +. 0.0 normalises -0.0 before comparing
 pub fn integral_int(f: Float) -> Option(Int) {
@@ -360,7 +355,7 @@ pub fn num_to_int32(n: JsNum) -> Int {
   case n {
     JNan | JPosInf | JNegInf -> 0
     JInt(i) -> wrap_int32(i)
-    JFloat(f) -> wrap_int32(float.truncate(f))
+    JFloat(f) -> wrap_int32(float_to_int(f))
   }
 }
 
@@ -369,7 +364,7 @@ pub fn num_to_uint32(n: JsNum) -> Int {
   case n {
     JNan | JPosInf | JNegInf -> 0
     JInt(i) -> wrap_uint32(i)
-    JFloat(f) -> wrap_uint32(float.truncate(f))
+    JFloat(f) -> wrap_uint32(float_to_int(f))
   }
 }
 

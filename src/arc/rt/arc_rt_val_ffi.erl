@@ -13,7 +13,7 @@
     js_format_float/1,
     to_primitive/3, to_string/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
     string_to_number/1,
-    is_neg_zero/1, float_same_term/2, is_miss/1
+    is_neg_zero/1, float_same_term/2, float_to_int/1, is_miss/1
 ]).
 
 is_miss(V) -> V =:= miss.
@@ -204,8 +204,15 @@ to_number(St, V) when is_integer(V) -> {{j_int, V}, St};
 to_number(St, V) when is_float(V) -> {{j_float, V}, St};
 to_number(St, V) -> 'arc@rt@val':to_number_general(St, V).
 
+%% for a float that doesn't fit into the VM's integers (only the playground's have a
+%% limit) one that is larger than anything it could be compared with
+float_to_int(F) ->
+    try trunc(F)
+    catch error:overflow -> if F > 0 -> 1 bsl 200; true -> -(1 bsl 200) end
+    end.
+
 to_integer_or_infinity(St, V) when is_integer(V) -> {V, St};
-to_integer_or_infinity(St, V) when is_float(V) -> {trunc(V), St};
+to_integer_or_infinity(St, V) when is_float(V) -> {float_to_int(V), St};
 to_integer_or_infinity(St, undefined) -> {0, St};
 to_integer_or_infinity(St, V) -> 'arc@rt@val':to_integer_or_infinity_general(St, V).
 

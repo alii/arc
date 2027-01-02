@@ -196,7 +196,7 @@ bytes_float32(miss) -> miss;
 bytes_float32(N) -> <<N:32/little-float>>.
 
 whole(N) when is_integer(N) -> N;
-whole(N) when is_float(N) -> trunc(N);
+whole(N) when is_float(N), ?HAS_LOW_BITS(N) -> trunc(N);
 whole(_) -> 0.
 
 clamped(js_nan) -> 0;
