@@ -253,7 +253,7 @@ described_data(St, V, Meta) ->
 
 described_as(St, Step, A, B, C, D) ->
     Shapes = ?STORED(?STORE_SHAPES, St),
-    case ?SHAPED_NEXT(Shapes, 0, Step) of
+    case ?SHAPED_NEXT(Shapes, ?BEFORE_LITERALS_SHAPE, Step) of
         miss -> miss;
         Shape ->
             Proto = ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, element(?AGENT_REALM, St)),

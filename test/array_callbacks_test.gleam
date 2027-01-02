@@ -2,6 +2,7 @@
 //// is being walked.
 
 import arc/engine.{Returned}
+import gleam/int
 import gleam/list
 
 fn result(source: String) -> String {
@@ -165,8 +166,12 @@ pub fn a_walk_costs_the_same_with_a_new_function_test() {
          const m = new Set(a); let n = 0; "
       <> body
       <> " })()"
-    use <- reductions
-    let assert Ok(#(Returned(..), _)) = engine.eval(engine.new(), source)
+    let once = fn() {
+      use <- reductions
+      let assert Ok(#(Returned(..), _)) = engine.eval(engine.new(), source)
+    }
+    // collections fall differently each time, more so on a busy machine, and count too
+    int.min(once(), int.min(once(), once()))
   }
   let _loads_what_it_needs = cost("")
   let made = cost("")
@@ -187,6 +192,5 @@ pub fn a_walk_costs_the_same_with_a_new_function_test() {
       <> walk,
     )
     - made
-  // collections fall differently each time, and count too
   assert new < known + known / 4
 }

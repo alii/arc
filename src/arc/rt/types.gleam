@@ -1794,6 +1794,17 @@ pub type Cell {
   // an extensible promise with no properties that no thenable is settling. The heap
   // keeps every such promise this way, and cell_get gives an SObject
   SPromise(stage: PromiseStage, proto: Option(Handle), held: PromiseHeld)
+  // an extensible typed array of a fixed length, and an ArrayBuffer with its bytes in
+  // one piece and no maximum length, without properties of their own. The heap keeps
+  // every such one this way, and cell_get gives an SObject
+  STypedArray(
+    buffer: Handle,
+    elem_kind: TypedArrayKind,
+    byte_offset: Int,
+    length: Int,
+    proto: Handle,
+  )
+  SBuffer(bytes: BitArray, proto: Handle)
 }
 
 pub type PromiseStage {

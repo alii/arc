@@ -273,6 +273,12 @@ ic_probe(Cells, _, {?SARRAY_TAG, _, Proto}, K, Ways)
   when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
     ic_plain(Cells, Proto, Ways);
 ic_probe(Cells, _, {?SPROMISE_TAG, _, Proto, _}, _, Ways) -> ic_plain(Cells, Proto, Ways);
+ic_probe(Cells, _, {?STYPEDARRAY_TAG, _, _, _, _, Proto}, K, Ways) ->
+    case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+        true -> ic_plain(Cells, {?SOME, Proto}, Ways);
+        false -> miss
+    end;
+ic_probe(Cells, _, {?SBUFFER_TAG, _, Proto}, _, Ways) -> ic_plain(Cells, {?SOME, Proto}, Ways);
 ic_probe(_, _, _, _, _) -> miss.
 
 ic_plain(Cells, {?SOME, PId} = Proto, Ways) ->
@@ -294,6 +300,9 @@ ic_chain_ok(Cells, {?SOME, PId}, [{PId, PCell} | Rest]) ->
     end;
 ic_chain_ok(_, _, _) -> false.
 
+-define(HAS_NO_PROPERTIES(Tag),
+        (Tag =:= ?SARRAY_TAG orelse Tag =:= ?SPROMISE_TAG orelse Tag =:= ?SBUFFER_TAG)).
+
 %% resolves keybin along a plain chain, filling site when one is given
 call_via_walk(St, Recv, RCell, K, Args, Site)
   when ?IS_HANDLE(Recv), is_tuple(RCell) ->
@@ -308,10 +317,14 @@ call_via_walk(St, Recv, RCell, K, Args, Site)
                 false -> {own_named(RCell, K), none}
             end;
         ?SARRAY_TAG when ?KEY_ID(K) =:= ?KEY_ID(?LENGTH_KEY) -> {miss, none};
-        Bare when Site =:= none, (Bare =:= ?SARRAY_TAG orelse Bare =:= ?SPROMISE_TAG) ->
-            {absent, none};
-        Bare when Bare =:= ?SARRAY_TAG; Bare =:= ?SPROMISE_TAG ->
-            {absent, {Site, ?ICPLAIN_TAG, []}};
+        ?STYPEDARRAY_TAG ->
+            case ?TYPED_ARRAY_KEY_IS_PLAIN(K) of
+                true when Site =:= none -> {absent, none};
+                true -> {absent, {Site, ?ICPLAIN_TAG, []}};
+                false -> {miss, none}
+            end;
+        Bare when Site =:= none, ?HAS_NO_PROPERTIES(Bare) -> {absent, none};
+        Bare when ?HAS_NO_PROPERTIES(Bare) -> {absent, {Site, ?ICPLAIN_TAG, []}};
         Held when is_tuple(Held), Site =:= none -> {own_shaped(RCell, K), none};
         Held when is_tuple(Held) ->
             {own_shaped(RCell, K), {Site, {ic_shaped, element(1, Held)}, []}};

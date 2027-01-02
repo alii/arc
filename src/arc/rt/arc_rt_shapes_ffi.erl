@@ -20,7 +20,7 @@ rest(Shapes, First, Cells, W, Before) ->
            (_, _, Acc) -> Acc
         end, maps:from_list(Changed), Cells),
     Idle = maps:filter(
-        fun(Id, Shape) -> Id >= First andalso Id > ?ITER_RESULT_SHAPE
+        fun(Id, Shape) -> Id >= First andalso Id > ?BEFORE_LITERALS_SHAPE
                           andalso not is_map_key(Id, Used)
                           andalso tuple_size(held_or_id(Shape)) =:= 2
         end, Shapes),

@@ -30,7 +30,7 @@ type_name(<<"symbol">>) -> <<"symbol">>;
 type_name(<<"function">>) -> <<"function">>;
 type_name(Other) -> Other.
 
-%% proxy misses, §10.5.14
+%% §13.5.3
 type_of(St, Id) when ?IS_HANDLE(Id) ->
     case arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St)) of
         Cell when element(1, Cell) =:= ?SOBJECT_TAG ->
@@ -39,7 +39,11 @@ type_of(St, Id) when ?IS_HANDLE(Id) ->
                 ?BYTECODEFN_TAG -> <<"function">>;
                 ?NATIVEFN_TAG -> <<"function">>;
                 ?BOUNDFN_TAG -> <<"function">>;
-                ?PROXYOBJ_TAG -> miss;
+                ?PROXYOBJ_TAG ->
+                    case type_of(St, element(2, element(?SOBJECT_KIND, Cell))) of
+                        <<"function">> -> <<"function">>;
+                        _ -> <<"object">>
+                    end;
                 _ -> <<"object">>
             end;
         {?SCLOSURE_TAG, _, _, _, _} -> <<"function">>;
@@ -47,6 +51,8 @@ type_of(St, Id) when ?IS_HANDLE(Id) ->
         {?SARGUMENTS_TAG, _, _, _} -> <<"object">>;
         {?SGENERATOR_TAG, _, _} -> <<"object">>;
         {?SPROMISE_TAG, _, _, _} -> <<"object">>;
+        {?STYPEDARRAY_TAG, _, _, _, _, _} -> <<"object">>;
+        {?SBUFFER_TAG, _, _} -> <<"object">>;
         Cell when ?IS_SHAPED(Cell) -> <<"object">>;
         _ -> miss
     end;
@@ -154,7 +160,9 @@ chain_reaches(Cells, VId, PId, Fuel) ->
                   element(1, Cell) =:= ?SCLOSURE_TAG;
                   element(1, Cell) =:= ?SARGUMENTS_TAG;
                   element(1, Cell) =:= ?SGENERATOR_TAG;
-                  element(1, Cell) =:= ?SPROMISE_TAG ->
+                  element(1, Cell) =:= ?SPROMISE_TAG;
+                  element(1, Cell) =:= ?STYPEDARRAY_TAG;
+                  element(1, Cell) =:= ?SBUFFER_TAG ->
             above_reaches(Cells, ?PROTO_OF(Cell), PId, Fuel);
         _ -> miss
     end.

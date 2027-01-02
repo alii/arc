@@ -56,9 +56,11 @@ method(_, _, _, _) -> not_plain.
 %% the views
 
 kind(Cells, Id) ->
-    Cell = arc_rt_arena_ffi:get(Id, Cells),
-    case element(1, Cell) of
-        ?SOBJECT_TAG -> element(?SOBJECT_KIND, Cell);
+    case arc_rt_arena_ffi:get(Id, Cells) of
+        {?STYPEDARRAY_TAG, Buffer, Kind, Offset, Len, _} ->
+            {?TYPEDARRAYOBJ_TAG, Buffer, Kind, Offset, {?SOME, Len}};
+        {?SBUFFER_TAG, Bytes, _} -> {?ARRAYBUFFEROBJ_TAG, {bytes, Bytes, ?NONE}};
+        {?SOBJECT_TAG, Kind, _, _, _, _} -> Kind;
         _ -> none
     end.
 
@@ -94,9 +96,7 @@ read(Storage, From, Count) ->
 written(St, _, _, _, <<>>) -> St;
 written(St, Buffer, Storage, At, Bytes) ->
     {?SOME, Storage1} = ?BUFFER:region_written(Storage, At, Bytes),
-    Cell = arc_rt_arena_ffi:get(Buffer, element(?AGENT_CELLS, St)),
-    Cell1 = setelement(?SOBJECT_KIND, Cell, {?ARRAYBUFFEROBJ_TAG, Storage1}),
-    arc_rt_store_ffi:cell_set(St, Buffer, Cell1).
+    arc_rt_buffer_ffi:stored(St, Buffer, Storage1).
 
 new_object(St, Kind, Pair) ->
     'arc@rt@builtins@realm_ops':alloc_object(St, Kind, element(?BUILTINPAIR_PROTOTYPE, Pair)).
