@@ -44,6 +44,17 @@ pub fn target_is_weak_test() {
   assert classify(got) == KUndef
 }
 
+pub fn a_gc_asked_for_in_a_run_frees_what_was_made_before_it_test() {
+  let st = agent()
+  let #(target, st) = rt_obj.new_object_literal(st)
+  let #(ref, st) = new_weak_ref(st, target)
+  let st = rt_gc.end_job(st) |> rt_gc.collect_soon
+  let st = rt_gc.collect_in_run(st, [handle(ref)], st.next_id)
+  assert rt_gc.is_live(st, handle(target))
+  let st = rt_gc.maybe_collect(st)
+  assert !rt_gc.is_live(st, handle(target))
+}
+
 fn run(eng: Engine(Nil), source: String) -> #(String, Engine(Nil)) {
   let assert Ok(#(Returned(value:), eng)) = engine.eval(eng, source)
   #(engine.inspect(eng, value), eng)
