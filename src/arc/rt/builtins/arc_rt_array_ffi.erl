@@ -321,13 +321,12 @@ push_one(St, Id, {?SARRAY_TAG, Items, Proto}, V) ->
     Cells = element(?AGENT_CELLS, St),
     case ?ITEM_COUNT(Items) of
         Len when Len < ?MAX_DENSE_INDEX ->
-            case chain_free(St, Cells, Proto, Len, 1) of
-                false -> push_miss;
-                Free ->
+            case ?WITH_FREE_INDEX(St, Cells, Proto, Len) of
+                miss -> push_miss;
+                St1 ->
                     Cell = {?SARRAY_TAG, arc_tree_array_ffi:set(Len, V, Items), Proto},
-                    St1 = setelement(?AGENT_CELLS, arc_rt_obj_ffi:remembering(Free, St),
-                                     arc_rt_arena_ffi:set(Id, Cell, Cells)),
-                    {pushed, Len + 1, ?GROWN(St1, Len, Len + 1)}
+                    St2 = setelement(?AGENT_CELLS, St1, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                    {pushed, Len + 1, ?GROWN(St2, Len, Len + 1)}
             end;
         _ -> push_miss
     end;

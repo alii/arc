@@ -68,9 +68,20 @@ cp_length_mb(<<C, _/binary>> = Bin, N) when C < 16#80 -> cp_length(Bin, N);
 cp_length_mb(<<>>, N) -> N;
 cp_length_mb(Bin, _) -> erlang:error({invalid_utf8, Bin}).
 
-has_byte(<<C, _/binary>>, C) -> true;
-has_byte(<<_, R/binary>>, C) -> has_byte(R, C);
-has_byte(<<>>, _) -> false.
+%% a byte as often as a word has room for, and whether none of seven is that one
+-define(SEVEN(C), ((C) * 16#01010101010101)).
+-define(LACKS(W, Seven),
+        ((((W) bxor (Seven)) - 16#01010101010101) band bnot ((W) bxor (Seven))
+         band 16#80808080808080 =:= 0)).
+
+has_byte(Bin, C) -> has_byte(Bin, C, ?SEVEN(C)).
+
+has_byte(<<W:56, R/binary>>, C, Seven)
+  when is_integer(Seven), 0 =< Seven, Seven < 1 bsl 56, ?LACKS(W, Seven) ->
+    has_byte(R, C, Seven);
+has_byte(<<C, _/binary>>, C, _) -> true;
+has_byte(<<_, R/binary>>, C, Seven) -> has_byte(R, C, Seven);
+has_byte(<<>>, _, _) -> false.
 
 %% whether Needle begins at byte From or after
 contains(_Hay, <<>>, _) -> true;
@@ -89,21 +100,27 @@ is_at(Hay, Needle, At) ->
 %% compiles its pattern every time, which a short search does not make up for
 find(Hay, <<First, Rest/binary>>, From) when byte_size(Hay) - From =< ?SHORT_SEARCH ->
     <<_:From/binary, Tail/binary>> = Hay,
-    scan(Tail, First, Rest, byte_size(Rest), From);
+    scan(Tail, First, Rest, byte_size(Rest), From, ?SEVEN(First));
 find(Hay, Needle, From) ->
     case binary:match(Hay, Needle, [{scope, {From, byte_size(Hay) - From}}]) of
         {At, _} -> At;
         nomatch -> nomatch
     end.
 
-scan(<<First, _/binary>>, First, _, 0, At) -> At;
-scan(<<First, Tail/binary>>, First, Rest, Size, At) ->
+scan(<<W:56, Tail/binary>>, First, Rest, Size, At, Seven)
+  when is_integer(Seven), 0 =< Seven, Seven < 1 bsl 56, ?LACKS(W, Seven) ->
+    scan(Tail, First, Rest, Size, At + 7, Seven);
+scan(Bin, First, Rest, Size, At, Seven) -> scan_each(Bin, First, Rest, Size, At, Seven).
+
+scan_each(<<First, _/binary>>, First, _, 0, At, _) -> At;
+scan_each(<<First, Tail/binary>>, First, Rest, Size, At, Seven) ->
     case Tail of
         <<Rest:Size/binary, _/binary>> -> At;
-        _ -> scan(Tail, First, Rest, Size, At + 1)
+        _ -> scan(Tail, First, Rest, Size, At + 1, Seven)
     end;
-scan(<<_, Tail/binary>>, First, Rest, Size, At) -> scan(Tail, First, Rest, Size, At + 1);
-scan(<<>>, _, _, _, _) -> nomatch.
+scan_each(<<_, Tail/binary>>, First, Rest, Size, At, Seven) ->
+    scan_each(Tail, First, Rest, Size, At + 1, Seven);
+scan_each(<<>>, _, _, _, _, _) -> nomatch.
 
 index_of(Hay, <<>>, From) ->
     {some, clamp_cp(Hay, From)};
