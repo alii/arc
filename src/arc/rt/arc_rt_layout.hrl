@@ -468,6 +468,22 @@
              Sixtyfours -> arc_rt_store_ffi:weighed(St, Sixtyfours bsl 8)
          end)).
 
+%% and after an object kept as a dictionary got one more than the Size properties it had,
+%% of which each takes as much as 4 elements
+-define(DICTIONARY_GROWN(St, Size),
+        (case (Size) band 63 of
+             63 -> arc_rt_store_ffi:weighed(St, 256);
+             _ -> St
+         end)).
+
+%% what comes behind an entry of a map, as {Key, Value, Rest} or none. The vm reads many at
+%% once, so it's mostly there already, which saves a call for each
+-define(NEXT_ENTRY(Rest),
+        (case Rest of
+             {_, _, _} -> Rest;
+             _ -> maps:next(Rest)
+         end)).
+
 %% shared kernels; each module instantiates them as one-line locals
 
 %% the agent with Cell written at Id and next_id bumped

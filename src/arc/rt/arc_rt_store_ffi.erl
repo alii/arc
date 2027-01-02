@@ -32,6 +32,8 @@ cell_new(St, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _}
           when ?IS_TABLE(Tag), element(?ORDERED_NEXT_SEQ, Table) > 0 ->
             {{?HANDLE_TAG, Id}, weighed(St1, element(?ORDERED_NEXT_SEQ, Table) bsl 2)};
+        {?SOBJECT_TAG, ?ORDINARY, _, Props, _, _, _} when map_size(Props) > 64 ->
+            {{?HANDLE_TAG, Id}, weighed(St1, map_size(Props) bsl 2)};
         _ -> {{?HANDLE_TAG, Id}, St1}
     end.
 
@@ -183,6 +185,16 @@ cell_set(St, {?HANDLE_TAG, Id}, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _, _} when ?IS_TABLE(Tag) ->
             St2 = case arena_get(Id, element(?AGENT_CELLS, St)) of
                 {?SOBJECT_TAG, {Tag, Was}, _, _, _, _, _} -> ?TABLE_GROWN(St1, Was, Table);
+                _ -> St1
+            end,
+            forget(St2, Store, Id);
+        {?SOBJECT_TAG, _, _, Props, _, _, _} when map_size(Props) >= 64 ->
+            Had = case arena_get(Id, element(?AGENT_CELLS, St)) of
+                {?SOBJECT_TAG, _, _, Was, _, _, _} -> map_size(Was);
+                _ -> 0
+            end,
+            St2 = case (map_size(Props) bsr 6) - (Had bsr 6) of
+                Sixtyfours when Sixtyfours > 0 -> weighed(St1, Sixtyfours bsl 8);
                 _ -> St1
             end,
             forget(St2, Store, Id);

@@ -529,6 +529,8 @@ p_made(<<R/binary>>, Bin, P, Stack, St, Seen, Cell) when tuple_size(St) =:= ?AGE
     St2 = case Cell of
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, _, _, _} when Len > 64 ->
             arc_rt_store_ffi:weighed(St1, Len);
+        {?SOBJECT_TAG, _, _, Props, _, _, _} when map_size(Props) > 64 ->
+            arc_rt_store_ffi:weighed(St1, map_size(Props) bsl 2);
         _ -> St1
     end,
     p_next(R, Bin, P, Stack, St2, Seen, {?HANDLE_TAG, Id}).

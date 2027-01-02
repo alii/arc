@@ -459,7 +459,8 @@ put_new(St, Cells, Id, Cell, Slot, Text, V) when tuple_size(St) =:= ?AGENT_SIZE 
     NewCell = {?SOBJECT_TAG, Kind, Proto,
                Props#{Slot => {Text, ?PLAIN_PROPERTY(V, Seq)}},
                Sym, Elems, Ext},
-    setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1).
+    St1 = setelement(?AGENT_PROP_SEQ, set_plain(St, Id, NewCell, Cells, Kind), Seq + 1),
+    ?DICTIONARY_GROWN(St1, map_size(Props)).
 
 %% some objects are read past, which a write puts an end to
 set_plain(St, Id, Cell, Cells, ?GLOBALOBJ) when tuple_size(St) =:= ?AGENT_SIZE ->
@@ -504,9 +505,8 @@ define_field(St, {?HANDLE_TAG, Id}, K, V)
                                Props#{?KEY_ID(K) =>
                                           ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))},
                                Sym, Elems, true},
-                    setelement(?AGENT_PROP_SEQ,
-                               setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
-                               Seq + 1)
+                    St1 = setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
+                    ?DICTIONARY_GROWN(setelement(?AGENT_PROP_SEQ, St1, Seq + 1), map_size(Props))
             end;
         _ -> miss
     end;

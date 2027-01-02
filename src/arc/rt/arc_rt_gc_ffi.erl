@@ -25,7 +25,15 @@ push_refs(_, Acc) -> Acc.
 push_tuple_refs(_, 0, Acc) -> Acc;
 push_tuple_refs(T, I, Acc) -> push_tuple_refs(T, I - 1, push_refs(element(I, T), Acc)).
 
+push_props_refs(Props, Acc) when map_size(Props) > 32 ->
+    push_entry_refs(maps:next(maps:iterator(Props)), Acc);
 push_props_refs(Props, Acc) -> push_prop_list_refs(maps:values(Props), Acc).
+
+push_entry_refs({_, {_, {?DATAPROPERTY_TAG, V, _, _, _, _}}, Rest}, Acc) ->
+    push_entry_refs(?NEXT_ENTRY(Rest), val(V, 0, Acc));
+push_entry_refs({_, {_, Prop}, Rest}, Acc) ->
+    push_entry_refs(?NEXT_ENTRY(Rest), push_prop_refs(Prop, Acc));
+push_entry_refs(none, Acc) -> Acc.
 
 push_symbol_props_refs([{_, P} | T], Acc) -> push_symbol_props_refs(T, push_prop_refs(P, Acc));
 push_symbol_props_refs([], Acc) -> Acc.
@@ -62,13 +70,17 @@ diff_changed([_ | _] = Old, [_ | _] = New, Acc) when length(Old) > 0, length(New
     Length = length(New),
     diff_list(Old, New, Length - length(Old), Length, Acc);
 diff_changed(Old, New, Acc) when is_map(Old), is_map(New) ->
-    maps:fold(fun(K, V, A) ->
-                  case Old of
-                      #{K := OV} -> diff_refs(OV, V, A);
-                      _ -> push_refs(V, push_refs(K, A))
-                  end
-              end, [-map_size(New) - 1 | Acc], New);
+    diff_map(maps:next(maps:iterator(New)), Old, [-map_size(New) - 1 | Acc]);
 diff_changed(_, New, Acc) -> push_refs(New, Acc).
+
+diff_map({K, V, Rest}, Old, Acc) ->
+    Acc1 = case Old of
+        #{K := V} -> Acc;
+        #{K := OV} -> diff_changed(OV, V, Acc);
+        _ -> push_refs(V, push_refs(K, Acc))
+    end,
+    diff_map(?NEXT_ENTRY(Rest), Old, Acc1);
+diff_map(none, _, Acc) -> Acc.
 
 %% a list mostly grows or shrinks at the front, and then is only measured, which
 %% is far quicker than going through it
@@ -210,6 +222,8 @@ weight({?SOBJECT_TAG, _, _, _, _, {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}}, 
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
 weight({?SOBJECT_TAG, _, _, _, _, {?ELEMS_SHIFTED, _, Slots}, _}) ->
     1 + (arc_tree_array_ffi:size(Slots) bsr ?ELEMENTS_PER_CELL_BITS);
+weight({?SOBJECT_TAG, _, _, Props, _, _, _}) when map_size(Props) > 64 ->
+    1 + (map_size(Props) bsr (?ELEMENTS_PER_CELL_BITS - 2));
 weight(_) -> 1.
 
 proto({?SOME, {?HANDLE_TAG, Id}}, W, Acc) when Id >= W -> [Id | Acc];

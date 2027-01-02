@@ -249,7 +249,7 @@ set_prop_new(St, Cells, Id, Cell, K, V)
     NewCell = with_props(Cell, Props#{?KEY_ID(K) =>
                                           ?NAMED_ENTRY(K, ?PLAIN_PROPERTY(V, Seq))}),
     St1 = store_put_seq(St, arc_rt_arena_ffi:set(Id, NewCell, Cells), Seq + 1),
-    noticed(St1, Id, Cell).
+    noticed(?DICTIONARY_GROWN(St1, map_size(Props)), Id, Cell).
 
 %% true when no proto can intercept a plain write at k, memo in plain_write_protos
 chain_takes_named_write(_, _, ?NONE, _) -> true;
@@ -371,7 +371,8 @@ create_data_prop(St, Recv = {?HANDLE_TAG, Id}, Key, V) ->
         miss -> 'arc@rt@obj':create_data_prop_general(St, Recv, Key, V);
         {seq, NewCell, Seq} ->
             St1 = store_put_seq(St, arc_rt_arena_ffi:set(Id, NewCell, Cells), Seq),
-            {true, noticed(St1, Id, NewCell)};
+            Size = map_size(element(?SOBJECT_PROPS, NewCell)) - 1,
+            {true, noticed(?DICTIONARY_GROWN(St1, Size), Id, NewCell)};
         NewCell ->
             St1 = with_cells(St, arc_rt_arena_ffi:set(Id, NewCell, Cells)),
             {true, noticed(St1, Id, NewCell)}
@@ -695,7 +696,7 @@ index_prop_write(St, Cells, Id, Cell, Idx, V) ->
                     St1 = store_put_seq(remembering(Free, St),
                                            arc_rt_arena_ffi:set(Id, NewCell, Cells),
                                            Seq + 1),
-                    noticed(St1, Id, Cell)
+                    noticed(?DICTIONARY_GROWN(St1, map_size(Props)), Id, Cell)
             end;
         _ -> miss
     end.
@@ -882,7 +883,11 @@ plain_copy_data_props(St, {?HANDLE_TAG, TId}, {?HANDLE_TAG, SId})
     Source = arc_rt_arena_ffi:get(SId, Cells),
     case shared_copy(Target, Source) of
         miss -> copy_each(St, Cells, TId, Target, Source);
-        NewCell -> {copied, with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells))}
+        NewCell ->
+            %% it takes little until one of the two is written to
+            Much = map_size(element(?SOBJECT_PROPS, NewCell)) bsr 2,
+            St1 = with_cells(St, arc_rt_arena_ffi:set(TId, NewCell, Cells)),
+            {copied, arc_rt_store_ffi:weighed(St1, Much)}
     end;
 plain_copy_data_props(_, _, _) -> copy_miss.
 
@@ -903,7 +908,7 @@ shared_copy(_, _) -> miss.
 
 %% every entry is a string-keyed property as an assignment makes them
 all_as_assigned({Slot, {_, ?PLAIN_PROPERTY(_, _)}, Rest}) when Slot < 0; Slot band 1 =:= 0 ->
-    all_as_assigned(maps:next(Rest));
+    all_as_assigned(?NEXT_ENTRY(Rest));
 all_as_assigned(End) -> End =:= none.
 
 copy_each(St, Cells, TId, Target, Source) ->
@@ -916,8 +921,8 @@ copy_each(St, Cells, TId, Target, Source) ->
                         miss -> copy_miss;
                         {TProps2, Seq} ->
                             NewCell = setelement(?SOBJECT_PROPS, TCell, TProps2),
-                            {copied, store_put_seq(St,
-                                arc_rt_arena_ffi:set(TId, NewCell, Cells), Seq)}
+                            St1 = store_put_seq(St, arc_rt_arena_ffi:set(TId, NewCell, Cells), Seq),
+                            {copied, arc_rt_store_ffi:weighed(St1, length(Pairs) bsl 2)}
                     end
             end;
         {?SSHAPEDOBJECT_TAG, TSid, TProto, TSlots, TOffs} ->
