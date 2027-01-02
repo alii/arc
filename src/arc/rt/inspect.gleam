@@ -5,6 +5,7 @@ import arc/rt/buffer
 import arc/rt/elements
 import arc/rt/error_stack
 import arc/rt/intl_data
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -111,7 +112,8 @@ fn inspect_object(
         AsyncGeneratorObj(_) -> "Object [AsyncGenerator] {}"
         ArgumentsObj(length:, ..) ->
           "[Arguments] " <> inspect_array(st, elements, length, depth, visited)
-        StringObj(value: s) -> "[String: '" <> escape_string(s) <> "']"
+        StringObj(value:) ->
+          "[String: '" <> escape_string(js_string.text(value)) <> "']"
         NumberObj(value: n) -> "[Number: " <> rt_val.jsnum_to_string(n) <> "]"
         BooleanObj(value: True) -> "[Boolean: true]"
         BooleanObj(value: False) -> "[Boolean: false]"

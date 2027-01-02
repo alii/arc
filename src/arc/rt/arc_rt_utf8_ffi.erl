@@ -242,11 +242,18 @@ cp_off(<<C, _, _, _, R/binary>>, N, Off) when N >= 1, C >= 16#F0 ->
 cp_off(<<>>, _N, Off) -> Off;
 cp_off(_Bin, 0, Off) -> Off.
 
-ascii_upper(Bin) -> ascii_map(Bin, 16#1F1F1F1F1F1F1F, 16#05050505050505).
-ascii_lower(Bin) -> ascii_map(Bin, 16#3F3F3F3F3F3F3F, 16#25252525252525).
+-define(UPPER_LO, 16#1F1F1F1F1F1F1F).
+-define(UPPER_HI, 16#05050505050505).
+-define(LOWER_LO, 16#3F3F3F3F3F3F3F).
+-define(LOWER_HI, 16#25252525252525).
+
+ascii_upper(Bin) -> ascii_map(Bin, ?UPPER_LO, ?UPPER_HI).
+ascii_lower(Bin) -> ascii_map(Bin, ?LOWER_LO, ?LOWER_HI).
 
 -define(IS_ASCII(W), (W) band 16#80808080808080 =:= 0).
--define(RECASED(W), ((W) bxor (((((W) + Lo) band (bnot ((W) + Hi))) band 16#80808080808080) bsr 2))).
+-define(RECASED(W), ?RECASED(W, Lo, Hi)).
+-define(RECASED(W, L, H),
+        ((W) bxor (((((W) + (L)) band (bnot ((W) + (H)))) band 16#80808080808080) bsr 2))).
 
 %% up to four words are made at once, with no binary to grow
 ascii_map(Bin, Lo, Hi) when byte_size(Bin) =< 7 ->
@@ -286,25 +293,62 @@ ascii_map(<<C, Rest/binary>>, Lo, Hi, Acc) when C < 16#80 ->
 ascii_map(<<>>, _Lo, _Hi, Acc) -> {some, Acc};
 ascii_map(_Bin, _Lo, _Hi, _Acc) -> none.
 
-%% the case pairs of latin-1 are 32 apart and all begin with 16#C3. From the first
-%% character past it, otp does the rest
+%% the case pairs of latin-1 are 32 apart and all begin with 16#C3, those of
+%% cyrillic up to U+045F are 32 or 80 apart. Otp does the rest from the first
+%% character that is neither one of them nor one without a case
+-define(CASELESS_2(C1, C2), C1 =:= 16#C2, C2 =/= 16#B5).
+%% some punctuation and symbols, kana, han and hangul
+-define(CASELESS_3(C1, C2, C3),
+        C1 >= 16#E3, C1 =< 16#E9; C1 >= 16#EB, C1 =< 16#ED; C1 =:= 16#EA, C2 >= 16#B0;
+        C1 =:= 16#E2, C2 >= 16#94, C2 =< 16#9F; C1 =:= 16#E2, C2 =:= 16#80;
+        C1 =:= 16#E2, C2 =:= 16#82; C1 =:= 16#EF, C2 =:= 16#BC, C3 < 16#A1).
+
 uppercase(Bin) -> ?SETTLED(upper(Bin, <<>>)).
 lowercase(Bin) -> ?SETTLED(lower(Bin, <<>>)).
 
+upper(<<W:56, R/binary>>, Acc) when ?IS_ASCII(W) ->
+    upper(R, <<Acc/binary, (?RECASED(W, ?UPPER_LO, ?UPPER_HI)):56>>);
 upper(<<C, R/binary>>, Acc) when C >= $a, C =< $z -> upper(R, <<Acc/binary, (C - 32)>>);
 upper(<<C, R/binary>>, Acc) when C < 16#80 -> upper(R, <<Acc/binary, C>>);
 upper(<<"ß"/utf8, R/binary>>, Acc) -> upper(R, <<Acc/binary, "SS">>);
 upper(<<16#C3, C, R/binary>>, Acc) when C >= 16#A0, C < 16#BF, C =/= 16#B7 ->
     upper(R, <<Acc/binary, 16#C3, (C - 32)>>);
 upper(<<16#C3, C, R/binary>>, Acc) when C < 16#BF -> upper(R, <<Acc/binary, 16#C3, C>>);
+upper(<<16#D0, C, R/binary>>, Acc) when C >= 16#B0 ->
+    upper(R, <<Acc/binary, 16#D0, (C - 32)>>);
+upper(<<16#D0, C, R/binary>>, Acc) -> upper(R, <<Acc/binary, 16#D0, C>>);
+upper(<<16#D1, C, R/binary>>, Acc) when C < 16#90 ->
+    upper(R, <<Acc/binary, 16#D0, (C + 32)>>);
+upper(<<16#D1, C, R/binary>>, Acc) when C < 16#A0 ->
+    upper(R, <<Acc/binary, 16#D0, (C - 16)>>);
+upper(<<C1, C2, R/binary>>, Acc) when ?CASELESS_2(C1, C2) ->
+    upper(R, <<Acc/binary, C1, C2>>);
+upper(<<C1, C2, C3, R/binary>>, Acc) when ?CASELESS_3(C1, C2, C3) ->
+    upper(R, <<Acc/binary, C1, C2, C3>>);
+upper(<<16#F0, 16#9F, C:16, R/binary>>, Acc) -> upper(R, <<Acc/binary, 16#F0, 16#9F, C:16>>);
 upper(<<>>, Acc) -> Acc;
 upper(Rest, Acc) -> <<Acc/binary, (string:uppercase(Rest))/binary>>.
 
+lower(<<W:56, R/binary>>, Acc) when ?IS_ASCII(W) ->
+    lower(R, <<Acc/binary, (?RECASED(W, ?LOWER_LO, ?LOWER_HI)):56>>);
 lower(<<C, R/binary>>, Acc) when C >= $A, C =< $Z -> lower(R, <<Acc/binary, (C + 32)>>);
 lower(<<C, R/binary>>, Acc) when C < 16#80 -> lower(R, <<Acc/binary, C>>);
 lower(<<16#C3, C, R/binary>>, Acc) when C < 16#9F, C =/= 16#97 ->
     lower(R, <<Acc/binary, 16#C3, (C + 32)>>);
 lower(<<16#C3, C, R/binary>>, Acc) -> lower(R, <<Acc/binary, 16#C3, C>>);
+lower(<<16#D0, C, R/binary>>, Acc) when C < 16#90 ->
+    lower(R, <<Acc/binary, 16#D1, (C + 16)>>);
+lower(<<16#D0, C, R/binary>>, Acc) when C < 16#A0 ->
+    lower(R, <<Acc/binary, 16#D0, (C + 32)>>);
+lower(<<16#D0, C, R/binary>>, Acc) when C < 16#B0 ->
+    lower(R, <<Acc/binary, 16#D1, (C - 32)>>);
+lower(<<16#D0, C, R/binary>>, Acc) -> lower(R, <<Acc/binary, 16#D0, C>>);
+lower(<<16#D1, C, R/binary>>, Acc) when C < 16#A0 -> lower(R, <<Acc/binary, 16#D1, C>>);
+lower(<<C1, C2, R/binary>>, Acc) when ?CASELESS_2(C1, C2) ->
+    lower(R, <<Acc/binary, C1, C2>>);
+lower(<<C1, C2, C3, R/binary>>, Acc) when ?CASELESS_3(C1, C2, C3) ->
+    lower(R, <<Acc/binary, C1, C2, C3>>);
+lower(<<16#F0, 16#9F, C:16, R/binary>>, Acc) -> lower(R, <<Acc/binary, 16#F0, 16#9F, C:16>>);
 lower(<<>>, Acc) -> Acc;
 lower(Rest, Acc) -> <<Acc/binary, (string:lowercase(Rest))/binary>>.
 
@@ -331,9 +375,12 @@ trim_trailing_js_ws(Bin) ->
         Keep -> binary:part(Bin, 0, Keep)
     end.
 
+%% the playground's vm gives the bytes from 16#80 up as negative numbers
+-define(BYTE_AT(Bin, Off), (binary:at(Bin, Off) band 16#FF)).
+
 trail(_Bin, 0) -> 0;
 trail(Bin, N) ->
-    case binary:at(Bin, N - 1) of
+    case ?BYTE_AT(Bin, N - 1) of
         C when C =:= 16#20; C >= 16#09, C =< 16#0D -> trail(Bin, N - 1);
         C when C >= 16#80, N >= 2 ->
             case ws_tail(Bin, N, C) of
@@ -345,9 +392,9 @@ trail(Bin, N) ->
 
 %% byte length of a multi-byte js whitespace char ending at n, or 0
 ws_tail(Bin, N, 16#A0) ->
-    case binary:at(Bin, N - 2) of 16#C2 -> 2; _ -> 0 end;
+    case ?BYTE_AT(Bin, N - 2) of 16#C2 -> 2; _ -> 0 end;
 ws_tail(Bin, N, C) when N >= 3 ->
-    case {binary:at(Bin, N - 3), binary:at(Bin, N - 2), C} of
+    case {?BYTE_AT(Bin, N - 3), ?BYTE_AT(Bin, N - 2), C} of
         {16#E1, 16#9A, 16#80} -> 3;
         {16#E2, 16#80, X} when X >= 16#80, X =< 16#8A; X =:= 16#A8; X =:= 16#A9;
                                X =:= 16#AF -> 3;

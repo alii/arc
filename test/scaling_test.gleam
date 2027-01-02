@@ -251,3 +251,22 @@ pub fn searching_backwards_test() {
   assert_linear(text_of_n <> search)
   assert_linear("let text = 'word and '.repeat(n / 9);" <> search)
 }
+
+pub fn trimming_what_is_left_test() {
+  assert_linear(text_of_n <> "text = ' '.concat(text, ' ');
+        while (text.length > 9) text = text.slice(3, -3).trimStart().trimEnd()")
+}
+
+pub fn padding_and_joining_text_test() {
+  assert_linear(
+    "let text = 'é'; for (let i = 0; i < n; i++) text = text.padStart(i + 1, 'é')",
+  )
+  assert_linear(
+    "let text = 'é'; for (let i = 0; i < n; i++) text = text.concat('a', 'é')",
+  )
+}
+
+pub fn reading_a_string_object_test() {
+  assert_linear(text_of_n <> "const object = new String(text);
+        for (let i = 0; i < object.length; i++) object[i]")
+}

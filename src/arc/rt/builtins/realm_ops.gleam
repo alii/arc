@@ -58,7 +58,7 @@ pub fn alloc_object(
 pub fn wrap_primitive(st: Agent, v: JsVal) -> #(Handle, Agent) {
   case classify(v) {
     KHandle(h) -> #(h, st)
-    KStr(s) -> alloc_object(st, StringObj(s), st.realm.string.prototype)
+    KStr(_) -> alloc_object(st, StringObj(v), st.realm.string.prototype)
     KNum(n) -> alloc_object(st, NumberObj(n), st.realm.number.prototype)
     KBool(b) -> alloc_object(st, BooleanObj(b), st.realm.boolean.prototype)
     KSym(id) -> alloc_object(st, SymbolObj(id), st.realm.symbol.prototype)

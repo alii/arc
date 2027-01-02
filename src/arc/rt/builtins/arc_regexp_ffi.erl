@@ -565,13 +565,7 @@ run({MP, _, CanSkipCheck}, GroupCount, String, Offset, Sticky, Checked) ->
 %% so only in the release it was read in
 can_skip_check() -> erlang:system_info(otp_release) =:= "29".
 
-is_well_formed(<<W1:56, W2:56, W3:56, W4:56, R/binary>>)
-  when (W1 bor W2 bor W3 bor W4) band 16#80808080808080 =:= 0 ->
-    is_well_formed(R);
-is_well_formed(<<W:56, R/binary>>) when W band 16#80808080808080 =:= 0 -> is_well_formed(R);
-is_well_formed(<<_/utf8, R/binary>>) -> is_well_formed(R);
-is_well_formed(<<>>) -> true;
-is_well_formed(_) -> false.
+is_well_formed(Text) -> is_binary(unicode:characters_to_binary(Text)).
 
 pad_captures(Caps, N) when length(Caps) >= N -> Caps;
 pad_captures(Caps, N) -> Caps ++ lists:duplicate(N - length(Caps), {-1, 0}).

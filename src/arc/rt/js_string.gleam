@@ -36,6 +36,15 @@ pub fn index_of(hay: JsVal, needle: String, from: Int) -> Option(Int)
 @external(erlang, "arc_rt_js_string_ffi", "last_index_of")
 pub fn last_index_of(hay: JsVal, needle: String, from: Int) -> Option(Int)
 
+@external(erlang, "arc_rt_js_string_ffi", "trim")
+pub fn trim(s: JsVal) -> JsVal
+
+@external(erlang, "arc_rt_js_string_ffi", "trim_start")
+pub fn trim_start(s: JsVal) -> JsVal
+
+@external(erlang, "arc_rt_js_string_ffi", "trim_end")
+pub fn trim_end(s: JsVal) -> JsVal
+
 /// every character as a string of its own
 @external(erlang, "arc_rt_js_string_ffi", "chars")
 pub fn chars(s: JsVal) -> List(JsVal)
