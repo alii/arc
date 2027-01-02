@@ -1,5 +1,6 @@
 import arc/engine.{type Engine, Returned}
 import arc/host.{Context}
+import arc/rt/builtins
 import arc/rt/gc as rt_gc
 import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
@@ -145,3 +146,19 @@ pub fn a_realm_is_saved_with_the_engine_test() {
   let #(_, eng) = run(eng, "add = null; 0")
   assert realms(full_gc(eng)) == 1
 }
+
+pub fn a_new_realm_names_nothing_of_another_test() {
+  let first = engine.agent(new())
+  let #(realm, agent) = builtins.create_realm(first)
+  assert agent.next_id - first.next_id == first_realm(first)
+  assert names_outside(agent, first.next_id) == []
+  assert types.handle_id(realm.id) >= first.next_id
+}
+
+// every cell of an engine that ran nothing yet is its realm's
+fn first_realm(agent: Agent) -> Int {
+  rt_gc.stats(agent).live_count
+}
+
+@external(erlang, "arc_rt_layout_root_ffi", "names_outside")
+fn names_outside(agent: Agent, first: Int) -> List(Int)

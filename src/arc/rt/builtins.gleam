@@ -67,7 +67,11 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 
 pub fn new_agent(hooks: HostHooks) -> Agent {
-  let st = {
+  seed_ops(rt_store.with_hooks(start(hooks), hooks))
+}
+
+fn start(hooks: HostHooks) -> Agent {
+  {
     use <- shared_start
     let #(realm, st) = init_realm(seed_ops(rt_store.new_agent(hooks)))
     let regexp_statics =
@@ -77,7 +81,6 @@ pub fn new_agent(hooks: HostHooks) -> Agent {
     |> known_from_the_start
     |> rt_gc.keep_all
   }
-  seed_ops(rt_store.with_hooks(st, hooks))
 }
 
 @external(erlang, "arc_rt_iteration_ffi", "known_from_the_start")
@@ -284,12 +287,14 @@ fn init_realm(st: Agent) -> #(Realm, Agent) {
 
 /// a realm besides the running one. It goes once nothing names it any more
 pub fn create_realm(st: Agent) -> #(Realm, Agent) {
-  let origin = st.realm
-  let roots = st.store.roots
-  let #(realm, st) = init_realm(Agent(..st, realm: types.unset_realm()))
-  let store = Store(..st.store, roots:)
-  #(realm, Agent(..st, realm: origin, globals: dict.new(), store:))
+  let #(realm, st) = copied(start(st.store.meta.hooks), st)
+  let meta = st.store.meta
+  let realms = [realm.id, ..meta.realms]
+  #(realm, rt_store.with_meta(st, types.StoreMeta(..meta, realms:)))
 }
+
+@external(erlang, "arc_rt_copied_realm_ffi", "copied")
+fn copied(start: Agent, st: Agent) -> #(Realm, Agent)
 
 pub fn seed_ops(st: Agent) -> Agent {
   let store = st.store
