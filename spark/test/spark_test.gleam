@@ -6387,6 +6387,66 @@ pub fn the_serializer_writes_what_node_does_test() {
     ]
 }
 
+pub fn plain_data_is_serialized_as_in_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+      const v8 = require('v8');
+      const shared = { é: 1 };
+      const rows = [];
+      for (let i = 0; i < 20; i++) rows.push({ id: i * 50, name: 'n' + i, at: i + 0.5, tags: ['a', -i], shared });
+      const plain = {
+        rows, 7: 'seven', long: '√'.repeat(70), latin: 'ÿ'.repeat(130), big: -(2n ** 65n),
+        map: new Map([[shared, new Set([-0, 'x', shared])]]), dates: [new Date(5), new Date(NaN)],
+        odd: Buffer.from('abc'), floats: new Float64Array([1.5, -0]), numbers: [1, NaN, -0, 2 ** 31],
+      };
+      plain.self = plain;
+      const bytes = v8.serialize(plain);
+      out.push(require('crypto').createHash('sha1').update(bytes).digest('hex'), bytes.length);
+      const copy = v8.deserialize(bytes);
+      out.push(copy.self === copy, copy.rows[3].shared === copy.rows[9].shared, copy.map.get(copy.rows[0].shared).size);
+      out.push(Object.keys(copy.rows[19]), copy.rows[19].tags[1], copy[7], copy.long === plain.long, copy.latin === plain.latin, copy.big);
+      out.push(copy.odd, Buffer.isBuffer(copy.odd), copy.odd.buffer === bytes.buffer, copy.floats, Object.is(copy.numbers[2], -0), copy.dates[1].getTime());
+      // objects that an earlier value had are known by number
+      const serializer = new v8.DefaultSerializer();
+      serializer.writeHeader();
+      serializer.writeValue([shared, 'x']);
+      serializer.writeValue({ again: shared });
+      const two = serializer.releaseBuffer();
+      out.push(two.toString('hex'));
+      const deserializer = new v8.DefaultDeserializer(two);
+      deserializer.readHeader();
+      const [first] = deserializer.readValue();
+      out.push(deserializer.readValue().again === first);
+      try { v8.deserialize(bytes.subarray(0, 300)); } catch (error) { out.push(error.message); }
+      ",
+    )
+  assert out_lines(rt)
+    == [
+      "4721caa20e7692c3abfdffd1f6b1a8d66ec2b8af",
+      "1685",
+      "true",
+      "true",
+      "3",
+      "id,name,at,tags,shared",
+      "-19",
+      "seven",
+      "true",
+      "true",
+      "-36893488147419103232",
+      "abc",
+      "true",
+      "true",
+      "1.5,0",
+      "true",
+      "NaN",
+      "ff0f41026f2201e949027b012201782400026f2205616761696e5e017b01",
+      "true",
+      "Unable to deserialize cloned data.",
+    ]
+}
+
 // what node's own parser says of each
 const http_messages = [
   #(
