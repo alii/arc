@@ -270,7 +270,7 @@
 -define(ITEM_COUNT(Items),
         (case Items of
              {?VEC_TAG, ItemCount, _, _, _, _} -> ItemCount;
-             _ -> tuple_size(Items)
+             _ when is_tuple(Items) -> tuple_size(Items)
          end)).
 
 %% a function of the interpreter's that is as it was made, and made without a
