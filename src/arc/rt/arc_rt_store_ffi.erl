@@ -20,6 +20,11 @@
 -define(MANY_COLLECTIONS, 4).
 -define(COLLECTIONS, arc_collections).
 -define(ROOM_FOR_BINARIES, arc_room_for_binaries).
+%% how many small collections the VM had since its last full one, how many old words there
+%% may be before the next, and how many that one kept, or {swept, How many} right after one
+-define(OLD_WORDS, arc_old_words).
+%% so few that it doesn't matter how many more there are of garbage
+-define(MUCH, 500000).
 -define(IS_TABLE(Tag), (Tag =:= ?MAPOBJ_TAG orelse Tag =:= ?SETOBJ_TAG)).
 
 cell_get(St, Id) when ?IS_HANDLE(Id) ->
@@ -378,10 +383,36 @@ room_for_binaries() ->
                 {_, 1} -> Old;
                 _ -> unknown
             end,
-            make_room(Held, Room)
+            make_room(Held, Room),
+            _ = swept(proplists:get_value(minor_gcs, Flags), maps:from_list(Info)),
+            nil
     catch
         %% something else that atomvm doesn't have
         error:badarg -> nil
+    end.
+
+%% A full collection of the VM's leaves a block as big as all that there was before it, so
+%% long as a quarter of that is alive, and the next one only comes when the block is full
+%% again. Where the last one freed more than half and hardly more is alive than at the one
+%% before, this one comes as soon as there is as much garbage as there was alive
+swept(0, _) ->
+    case get(?OLD_WORDS) of
+        {_, _, Alive} -> put(?OLD_WORDS, {swept, Alive});
+        Swept -> Swept
+    end;
+swept(Minors, #{old_heap_size := Used, old_heap_block_size := Block}) ->
+    case get(?OLD_WORDS) of
+        {Before, Room, Alive} when Minors >= Before, Used > Room ->
+            put(?OLD_WORDS, {swept, Alive}),
+            erlang:garbage_collect();
+        {Before, Room, Alive} when Minors >= Before -> put(?OLD_WORDS, {Minors, Room, Alive});
+        undefined -> put(?OLD_WORDS, {Minors, Block, Used});
+        Last ->
+            Room = case 5 * element(tuple_size(Last), Last) > 4 * Used of
+                true when Block > 2 * Used, Used > ?MUCH -> 2 * Used;
+                _ -> Block
+            end,
+            put(?OLD_WORDS, {Minors, Room, Used})
     end.
 
 make_room(unknown, _) -> nil;
