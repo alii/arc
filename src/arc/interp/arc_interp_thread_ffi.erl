@@ -407,6 +407,9 @@ op_reads_arguments(_) -> false.
 knows_more({new_object_shaped, _, _}) -> true;
 knows_more({call, _}) -> true;
 knows_more({call_new, _}) -> true;
+knows_more({call_constructor, _}) -> true;
+knows_more({call_constructor_spread, 1}) -> true;
+knows_more(get_super_value) -> true;
 knows_more({get_boxed_once, _}) -> true;
 knows_more({get_env_boxed_once, _}) -> true;
 knows_more(Op) -> field_use(Op) =/= none.
@@ -446,10 +449,23 @@ hints(A, #func_template{bytecode = Ops}, Notes, L) ->
                    Hint <- [case Own of
                                 none when Recv =:= miss, not is_map_key(K, ByKey) -> guessed(A, Op, K);
                                 none -> maps:get(K, ByKey, none);
-                                _ -> Own
+                                _ -> own_method(A, Op, Own, Recv)
                             end],
                    Hint =/= none]
         ++ [{Pc, Hint} || {Pc, Op} <- Learning, Hint <- [learnt(A, Op, Pc, Ops, L)], Hint =/= none].
+
+%% for a call of a method that the receiver has itself, where to find what the call takes
+own_method(A, Op, {Shape, At} = Own, Recv) when is_integer(Shape), is_integer(At), At >= 0 ->
+    case calls_field(element(1, Op)) andalso arc_interp_ffi:cell_of(A, Recv) of
+        Cell when ?IS_SHAPED(Cell), ?SHAPE_ID(Cell) =:= Shape ->
+            Fn = ?SLOT_AT(Cell, At),
+            case ?IS_HANDLE(Fn) andalso callee(A, Fn) of
+                Facts when is_tuple(Facts) -> {own, Shape, At, Fn, Facts};
+                _ -> Own
+            end;
+        _ -> Own
+    end;
+own_method(_, _, Own, _) -> Own.
 
 learning([{call_method, _} = Op | Ops], Pc) -> [{Pc, Op} | learning(Ops, Pc + 1)];
 learning([Op | Ops], Pc) ->
@@ -465,6 +481,9 @@ learnt(A, Op, Pc, Ops, L) ->
         {call, Arity} -> called(A, Pc, Arity, Ops, L);
         {call_method, Arity} -> called(A, Pc, Arity, Ops, L);
         {call_new, Arity} -> makes(A, Pc, Arity, Ops, L);
+        {call_constructor, Arity} -> supers(A, Pc, Arity, Ops, L);
+        {call_constructor_spread, 1} -> supers(A, Pc, 1, Ops, L);
+        get_super_value -> above(A, Pc, Ops, L);
         {get_env_boxed_once, I} -> settled(A, element(I, element(1, L)));
         {get_boxed_once, I} -> settled(A, element(I, L));
         _ -> none
@@ -482,8 +501,10 @@ settled(A, Box) ->
         _ -> none
     end.
 
-%% the hints by pc, with {callee, Fn, Facts} now {known, Place, Id}, {makes, Fn, _, _}
-%% now {makes, Place, Id}, and what is on
+%% the hints by pc, with {callee, Fn, Facts} now {known, Place, Id}, {makes, How, Fn, _, _}
+%% now {makes, How, Place, Id}, {supers, How, Fn, _, Target, Made} now
+%% {supers, How, Place, Id, Target, Made}, {own, Shape, At, Fn, _} now
+%% {own, Shape, At, Place, Id}, and what is on
 %% a prototype {the receiver's shape, its prototype, {the value, Place, Id}}
 placed(Hints, A) ->
     {Placed, A1} = lists:mapfoldl(fun({Pc, Hint}, Acc) ->
@@ -502,10 +523,16 @@ placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
                                  Facts),
     {{Seen, P, {V, Place, Id}}, A1};
-placed_one({makes, Fn, Through, Facts}, A) ->
+placed_one({makes, How, Fn, Through, Facts}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {Fn, new},
                                  Through, Fn, Facts),
-    {{makes, Place, Id}, A1};
+    {{makes, How, Place, Id}, A1};
+placed_one({own, Shape, At, Fn, Facts}, A) ->
+    {Place, Id, A1} = remembered(A, Fn, [], Fn, Facts),
+    {{own, Shape, At, Place, Id}, A1};
+placed_one({supers, How, Fn, Facts, Target, Made}, A) ->
+    {Place, Id, A1} = remembered(A, {Target, {super, Fn}}, [], Fn, Facts),
+    {{supers, How, Place, Id, Target, Made}, A1};
 placed_one({settled, Box, _} = Hint, A) ->
     Meta = #store_meta{boxes_known = Known} = ?META(A),
     {Hint, with_meta(A, Meta#store_meta{boxes_known = max(Known, Box + 1)})};
@@ -520,9 +547,48 @@ remembered(A, Sought, Through, Found, Facts) ->
 makes(A, Pc, Arity, Ops, L) ->
     case called(A, Pc, Arity, Ops, L) of
         {callee, Fn, Facts} when ?IS_HANDLE(Fn) ->
-            case ?CALLS:prototype_from(Fn, arc_interp_ffi:cell_of(A, Fn)) of
+            Cell = arc_interp_ffi:cell_of(A, Fn),
+            case ?CALLS:prototype_from(Fn, Cell) of
                 none -> none;
-                Through -> {makes, Fn, Through, Facts}
+                {_, Through} -> {makes, constructed(Cell), Fn, Through, Facts}
+            end;
+        _ -> none
+    end.
+
+%% the same for super() in a class, which makes an object for that class or one below it
+supers(A, Pc, Arity, Ops, L) ->
+    case {called(A, Pc, Arity + 1, Ops, L), maker(Pc - 1, Arity, Ops)} of
+        {{callee, Fn, Facts}, From} when ?IS_HANDLE(Fn), From =/= none ->
+            Target = pushed(From, Ops, A, L, 1),
+            case ?CALLS:prototype_from(Target, arc_interp_ffi:cell_of(A, Target)) of
+                {Made, []} ->
+                    case constructed(arc_interp_ffi:cell_of(A, Fn)) of
+                        none -> none;
+                        How -> {supers, How, Fn, Facts, Target, Made}
+                    end;
+                _ -> none
+            end;
+        _ -> none
+    end.
+
+constructed(Cell) ->
+    case ?CALLS:closure_in(Cell) of
+        none -> none;
+        Closure -> ?CALLS:constructs(Closure)
+    end.
+
+%% what super.name at Pc finds, and by way of which prototypes, or none
+above(A, Pc, Ops, L) ->
+    case Pc > 2 andalso element(Pc - 1, Ops) of
+        {push_const, Name} when is_binary(Name) ->
+            Base = pushed(Pc - 2, Ops, A, L, 2),
+            case arc_rt_val_ffi:property_key_of(Name) of
+                {?KEY_NAMED, _, _} = K when ?IS_HANDLE(Base) ->
+                    case found(A, {?SOME, Base}, K, 3, []) of
+                        none -> none;
+                        Found -> {super, Base, Found}
+                    end;
+                _ -> none
             end;
         _ -> none
     end.
@@ -573,6 +639,9 @@ moves(Op) ->
         {get_elem_locals, _, _} -> {0, 1};
         {get_elem_post_inc, _, _} -> {0, 1};
         {make_closure, _} -> {0, 1};
+        spread_arguments -> {0, 1};
+        get_prototype_of -> {1, 1};
+        get_super_value -> {3, 1};
         {get_local_field_keep, _, _} -> {0, 2};
         {inc_local, _} -> {0, 0};
         {dec_local, _} -> {0, 0};
@@ -616,6 +685,19 @@ pushed(Pc, Ops, A, L, Back) ->
         {get_env_boxed_once, I} -> arc_interp_ffi:box_get(A, element(I, element(1, L)));
         {get_global, K} ->
             arc_interp_prop_ffi:get_global(A, element(?REALM_LEXICAL_GLOBALS, A#agent.realm), K);
+        get_prototype_of -> prototype(arc_interp_ffi:cell_of(A, pushed(Pc - 1, Ops, A, L, Back - 1)));
+        get_super_value ->
+            case above(A, Pc, Ops, L) of
+                {super, _, {found, _, V, _, _}} -> V;
+                none -> miss
+            end;
+        _ -> miss
+    end.
+
+prototype(Cell) ->
+    case Cell of
+        {?SOBJECT_TAG, _, {?SOME, Proto}, _, _, _} -> Proto;
+        #s_closure{} -> element(2, ?PROTO_OF(Cell));
         _ -> miss
     end.
 
@@ -685,9 +767,10 @@ guessed(A, Op, K) ->
     end.
 
 is_method_use(Name) ->
-    Name =:= get_local_field_call orelse Name =:= get_field_call orelse
-        Name =:= get_field_call1 orelse Name =:= get_local_field_keep orelse
-        Name =:= get_field_keep.
+    calls_field(Name) orelse Name =:= get_local_field_keep orelse Name =:= get_field_keep.
+
+calls_field(Name) ->
+    Name =:= get_local_field_call orelse Name =:= get_field_call orelse Name =:= get_field_call1.
 
 %% {what V is, its prototype} when it has no K of its own, or own
 unshaped(A, V, _) when ?IS_STR(V) ->
@@ -829,7 +912,11 @@ shape_after([{K, _} | Fields], Shapes, {From, _}) ->
 shape_after(_, _, Reached) -> Reached.
 
 %% a function that makes nothing itself leaves collecting to one that does
-returns(#func_template{is_derived_constructor = true}) -> derived;
+returns(#func_template{is_derived_constructor = true, bytecode = Ops}) ->
+    case [I || {put_local_check_init, I} <- tuple_to_list(Ops)] of
+        [Slot | _] -> {derived, Slot};
+        [] -> {derived, none}
+    end;
 returns(#func_template{is_generator = true}) -> generator;
 returns(#func_template{bytecode = Ops}) ->
     case lists:any(fun makes/1, tuple_to_list(Ops)) of
@@ -1175,7 +1262,13 @@ given(#func_template{arity = Arity} = Template) ->
     end.
 
 %% the property K, whose name is Text, of the prototype in T for the object below it
-super_value(Text, K, N, Pc) ->
+super_value(Text, K, N, Pc, {super, Base, {V, Place, Id}}) when ?IS_HANDLE(Base) ->
+    Otherwise = super_value(Text, K, N, Pc, none),
+    fun(T, [_ | St], ?ENV) when T =:= Base, element(1, element(Place, ?CALLEES(A))) =:= Id ->
+            ?GO(N, V, St);
+       (T, St, ?ENV) -> ?GO(Otherwise, T, St)
+    end;
+super_value(Text, K, N, Pc, _) ->
     ?FN ->
         case arc_interp_prop_ffi:get_field(A, T, K) of
             miss ->
@@ -1385,7 +1478,7 @@ op({push_const, V}, Pc, c, #cx{ops = Ops} = X)
   when is_binary(V), element(Pc + 1, Ops) =:= get_super_value ->
     N = from(Pc + 2, c, X),
     case arc_rt_val_ffi:property_key_of(V) of
-        {?KEY_NAMED, _, _} = K -> super_value(V, key(K, X), N, Pc + 1);
+        {?KEY_NAMED, _, _} = K -> super_value(V, key(K, X), N, Pc + 1, hint(Pc + 1, X));
         _ -> ?FN -> via(get_super_value, [V, T | St], ?ENV, N, Pc + 1, c) end
     end;
 op({push_const, V}, Pc, S, X) ->
@@ -1718,14 +1811,14 @@ taking({call_method, Arity}, Pc, X) ->
     ?CALLS:call_method(Arity, site(?ON(c), Pc, X), hint(Pc, X));
 taking({call_new, Arity}, Pc, X) -> ?CALLS:call_new(Arity, site(?ON(c), Pc, X), hint(Pc, X));
 taking({call_constructor, Arity}, Pc, X) ->
-    ?CALLS:call_constructor(Arity, site(?ON(c), Pc, X));
+    ?CALLS:call_constructor(Arity, site(?ON(c), Pc, X), hint(Pc, X));
 taking({apply_arguments, Slot, _}, Pc, X) ->
     ?CALLS:apply_arguments(Slot, site(?ON(c), Pc, X));
 taking({call_spread, Count}, Pc, X) -> ?CALLS:call_spread(Count, site(?ON(c), Pc, X));
 taking({call_method_spread, Count}, Pc, X) ->
     ?CALLS:call_method_spread(Count, site(?ON(c), Pc, X));
 taking({call_constructor_spread, Count}, Pc, X) ->
-    ?CALLS:call_constructor_spread(Count, site(?ON(c), Pc, X));
+    ?CALLS:call_constructor_spread(Count, site(?ON(c), Pc, X), hint(Pc, X));
 taking({bin_op, Op}, Pc, X) -> ?ARITH:binop(Op, stack, none, c, ?ON(c), Pc);
 taking({bin_op_const, Op, V}, Pc, X) ->
     ?ARITH:binop(Op, const, compared(V), c, ?ON(c), Pc);

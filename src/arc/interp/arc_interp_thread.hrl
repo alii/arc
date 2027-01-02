@@ -394,12 +394,23 @@
 
 -define(CALLEES(A), A#agent.store#store.callees).
 
+%% whether what a call gives is all that the run with this frame would give, to To, so
+%% that the callee can go back there itself
+-define(ENDS_IN(To, Depth),
+        is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
+        element(#saved_frame.expects, To) =:= any_value, element(1, To) =/= saved_cont).
+-define(LEFT(A, Depth),
+        (case A of
+             #agent{call_depth = Depth} -> ?CALLS:leave(A, Depth);
+             _ -> A
+         end)).
+
 %% calls the method known as Id at Place from a site of Next, Pc1 and Mode: Slow when it
-%% is no longer found there, and Fast when it is but takes more than entering it. Classes
-%% can't be called
--define(CALL_METHOD(IsAt, Place, Id, Fast, Slow),
+%% is no longer found there, and Fast when it is but takes more than entering it. Fn is
+%% Method, or _ where nothing else can be there. Classes can't be called
+-define(CALL_METHOD(Fn, IsAt, Place, Id, Fast, Slow),
         (case element(Place, ?CALLEES(A)) of
-             {Id, _, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table}
+             {Id, Fn, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table}
                when IsAt, Takes =/= constructor ->
                  case F of
                      #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
@@ -412,10 +423,15 @@
                          end,
                          Entry(Recv, Args, ?CALLEE_FRAME(Saved, Depth + 1), Env, A, ?NEAR1, Table,
                                Method, Home, undefined, Start);
+                     #frame{began = Began, depth = Depth, unit = #unit{realm = Realm},
+                            try_stack = [], return_to = To}
+                       when Mode >= ?KEEP_NOTHING, ?ENDS_IN(To, Depth) ->
+                         Entry(Recv, Args, ?CALLEE_FRAME(To, Depth), Env, ?LEFT(A, Depth), ?NEAR1,
+                               Table, Method, Home, undefined, Start);
                      _ -> Fast
                  end;
-             {Id, _} when IsAt -> Fast;
-             {Id, _, builtin, Token} when IsAt ->
+             {Id, Fn} when IsAt -> Fast;
+             {Id, Fn, builtin, Token} when IsAt ->
                  ?CALLS:call_native(Method, St, ?ENV1, Site, Args, Recv, Token);
              _ -> Slow
          end)).

@@ -1,10 +1,10 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/3, call_method/3, call_new/3, call_constructor/2, apply_arguments/2,
-         call_spread/2, call_method_spread/2, call_constructor_spread/2,
+-export([call/3, call_method/3, call_new/3, call_constructor/3, apply_arguments/2,
+         call_spread/2, call_method_spread/2, call_constructor_spread/3,
          return/2, entry/3, draft_entry/3, laid_out/1]).
 -export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1,
-         prototype_from/2, call_native/22, call_general/21, closure_in/1, prepare_call/4]).
+         prototype_from/2, constructs/1, leave/2, call_native/22, call_general/21, closure_in/1, prepare_call/4]).
 
 -include("arc_interp_thread.hrl").
 
@@ -223,17 +223,6 @@ call_method_spread(Count, Site) ->
         call(Fn, St1, ?ENV, Site, Args, This)
     end.
 
-call_constructor_spread(1, Site) ->
-    ?FN ->
-        [NewTarget, Fn | St1] = St,
-        construct(Fn, St1, ?ENV, Site, arguments(T), NewTarget)
-    end;
-call_constructor_spread(Count, Site) ->
-    ?FN ->
-        {Args, [NewTarget, Fn | St1]} = ?CORE:values_of(Count - 1, St, arguments(T)),
-        construct(Fn, St1, ?ENV, Site, Args, NewTarget)
-    end.
-
 arguments(Values) when is_list(Values) -> Values;
 arguments(T) -> [T].
 
@@ -353,6 +342,19 @@ settled(A, Fn, #s_closure{template = Template} = Closure) ->
                 end;
             _ -> call(Fn, St, ?ENV, Site, Args, This)
         end).
+%% the same as the last thing that a strict function does
+-define(END_IN_KNOWN(Fn, St, Args, This, IsThis),
+        case element(Place, ?CALLEES(A)) of
+            {Id, Fn, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsThis ->
+                case F of
+                    #frame{began = Began, depth = Depth, unit = #unit{realm = Realm},
+                           try_stack = [], return_to = To} when ?ENDS_IN(To, Depth) ->
+                        Entry(This, Args, ?CALLEE_FRAME(To, Depth), Env, ?LEFT(A, Depth), ?NEAR,
+                              Table, Fn, Home, undefined, Start);
+                    _ -> call(Fn, St, ?ENV, Site, Args, This)
+                end;
+            _ -> call(Fn, St, ?ENV, Site, Args, This)
+        end).
 -define(CALLS_KNOWN(Mode, Saved),
 known(0, {Next, Pc1, _, Mode} = Site, Place, Id) ->
     ?FN -> ?CALL_KNOWN(Saved, T, St, [], undefined, Takes =:= as_given) end;
@@ -389,12 +391,36 @@ known_method(3, {Next, Pc1, _, Mode} = Site, Place, Id) ->
 ?CALLS_KNOWN(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
 ?CALLS_KNOWN(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
 ?CALLS_KNOWN(?KEEP_ALL_REGS, ?SAVED_ALL_REGS(any_value, Next, Pc1));
-known(Arity, Site, _, _) -> call(Arity, Site, {none, 0}).
+known(0, Site, Place, Id) ->
+    ?FN -> ?END_IN_KNOWN(T, St, [], undefined, Takes =:= as_given) end;
+known(1, Site, Place, Id) ->
+    fun(T, [Fn | St], ?ENV) -> ?END_IN_KNOWN(Fn, St, [T], undefined, Takes =:= as_given) end;
+known(2, Site, Place, Id) ->
+    fun(T, [X, Fn | St], ?ENV) ->
+        ?END_IN_KNOWN(Fn, St, [X, T], undefined, Takes =:= as_given)
+    end;
+known(3, Site, Place, Id) ->
+    fun(T, [Y, X, Fn | St], ?ENV) ->
+        ?END_IN_KNOWN(Fn, St, [X, Y, T], undefined, Takes =:= as_given)
+    end.
 
 ?CALLS_KNOWN_METHOD(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
 ?CALLS_KNOWN_METHOD(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
 ?CALLS_KNOWN_METHOD(?KEEP_ALL_REGS, ?SAVED_ALL_REGS(any_value, Next, Pc1));
-known_method(Arity, Site, _, _) -> call_method(Arity, Site, {none, 0}).
+known_method(0, Site, Place, Id) ->
+    fun(T, [This | St], ?ENV) -> ?END_IN_KNOWN(T, St, [], This, ?GIVEN(Takes, This)) end;
+known_method(1, Site, Place, Id) ->
+    fun(T, [Fn, This | St], ?ENV) ->
+        ?END_IN_KNOWN(Fn, St, [T], This, ?GIVEN(Takes, This))
+    end;
+known_method(2, Site, Place, Id) ->
+    fun(T, [X, Fn, This | St], ?ENV) ->
+        ?END_IN_KNOWN(Fn, St, [X, T], This, ?GIVEN(Takes, This))
+    end;
+known_method(3, Site, Place, Id) ->
+    fun(T, [Y, X, Fn, This | St], ?ENV) ->
+        ?END_IN_KNOWN(Fn, St, [X, Y, T], This, ?GIVEN(Takes, This))
+    end.
 
 %% what ?KNOWN_CALLEE needs of a function past its number, {} before its first call
 %% has compiled it, or none when calls of it aren't plain
@@ -403,25 +429,30 @@ callee(#s_closure{template = #func_template{code = ?CODE(Takes, Entry, Start, Ta
                   env = Env, home_object = Home, unit = #unit{realm = Realm} = Unit})
   when is_atom(Takes), Takes =/= special ->
     {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
-%% for `new` alone
+%% for `new` and super() alone
 callee(#s_closure{template = #func_template{code = ?CODE(_, Entry, Start, Table),
-                                            is_class_constructor = true,
-                                            is_derived_constructor = false} = Template,
+                                            is_class_constructor = true} = Template,
                   env = Env, home_object = {?SOME, _} = Home, unit = #unit{realm = Realm} = Unit}) ->
     {constructor, Template, Env, Home, Realm, Unit, Entry, Start, Table};
 callee(_) -> none.
 
-%% the objects that say which prototype `new Fn` uses and can name another later, when
-%% for now it is the one Fn has as its home, or none. A class always keeps its own
+%% the prototype that `new Fn` uses, as a home object, and the objects that can name
+%% another later, when for now it is the one Fn has as its home, or none. A class always
+%% keeps its own
 prototype_from(Fn, {?SOBJECT_TAG, #bytecode_fn{template = Template, home_object = {?SOME, _} = Home},
                     _, Props, _, _})
-  when Template#func_template.is_constructor, not Template#func_template.is_derived_constructor ->
+  when Template#func_template.is_constructor ->
     case made_with(Props, Home) of
-        Home when Template#func_template.is_class_constructor -> [];
-        Home -> [Fn];
+        Home when Template#func_template.is_class_constructor -> {Home, []};
+        Home -> {Home, [Fn]};
         _ -> none
     end;
 prototype_from(_, _) -> none.
+
+%% how a function starts as a constructor, or none when it isn't one
+constructs(#s_closure{template = #func_template{is_derived_constructor = true}}) -> derived;
+constructs(#s_closure{template = #func_template{is_constructor = true}}) -> base;
+constructs(_) -> none.
 
 %% the function in a cell, or none
 closure_in(#s_closure{} = Closure) -> Closure;
@@ -910,37 +941,60 @@ step_into(Fn, St, ?ENV, Site, Args, This) ->
     Called = 'arc@interp@call':call_from(State, Fn, This, Args, St, ?MODE >= ?KEEP_NOTHING),
     ?CORE:stepped(Called, ?KEPT, ?NEXT, Pc, c).
 
-%% `new` of Fn, left at Place as Id
--define(NEW_KNOWN(Fn, St, Args),
+%% Enter, which goes into Fn, left at Place as Id, to make an object for Target, when Is
+%% is so
+-define(CONSTRUCT_KNOWN(Is, Enter, Fn, Target, St, Args),
         case element(Place, ?CALLEES(A)) of
-            {Id, Fn, _, Template, Env, {?SOME, _} = Home, Realm, Unit, Entry, Start, Table} ->
+            {Id, Fn, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when Is ->
                 case F of
                     #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
-                      when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
-                        #agent{cells = Cells, next_id = This} = A,
-                        Cell = {?RECEIVER_HELD, Home},
-                        A1 = A#agent{cells = arc_rt_arena_ffi:set(This, Cell, Cells),
-                                     next_id = This + 1},
-                        Saved = case Mode band (?KEEP_NOTHING - 1) of
-                            ?KEEP_REGS -> ?SAVED_REGS({instance, This}, Next, Pc1);
-                            ?KEEP_PLAIN -> ?SAVED_PLAIN({instance, This}, Next, Pc1);
-                            _ -> ?SAVED_ALL_REGS({instance, This}, Next, Pc1)
-                        end,
-                        F1 = ?CALLEE_FRAME(Saved, Depth + 1),
-                        ?BRING(This, Cell),
-                        Entry(This, Args, F1, Env, A1, ?NEAR1, Table, Fn, Home, Fn, Start);
-                    _ -> construct(Fn, St, ?ENV, Site, Args, Fn)
+                      when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH -> Enter;
+                    _ -> construct(Fn, St, ?ENV, Site, Args, Target)
                 end;
-            _ -> construct(Fn, St, ?ENV, Site, Args, Fn)
+            _ -> construct(Fn, St, ?ENV, Site, Args, Target)
         end).
-call_new(0, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
-    ?FN -> ?NEW_KNOWN(T, St, []) end;
-call_new(1, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
-    fun(T, [Fn | St], ?ENV) -> ?NEW_KNOWN(Fn, St, [T]) end;
-call_new(2, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
-    fun(T, [X, Fn | St], ?ENV) -> ?NEW_KNOWN(Fn, St, [X, T]) end;
-call_new(3, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
-    fun(T, [Y, X, Fn | St], ?ENV) -> ?NEW_KNOWN(Fn, St, [X, Y, T]) end;
+-define(SAVED_BY(Mode, Expects),
+        (case Mode band (?KEEP_NOTHING - 1) of
+             ?KEEP_REGS -> ?SAVED_REGS(Expects, Next, Pc1);
+             ?KEEP_PLAIN -> ?SAVED_PLAIN(Expects, Next, Pc1);
+             _ -> ?SAVED_ALL_REGS(Expects, Next, Pc1)
+         end)).
+%% a base constructor is given the object, whose prototype Made has as a home object
+-define(ENTER_BASE(Fn, Target, Made, St, Args),
+        begin
+            #agent{cells = Cells, next_id = This} = A,
+            Cell = {?RECEIVER_HELD, Made},
+            A1 = A#agent{cells = arc_rt_arena_ffi:set(This, Cell, Cells), next_id = This + 1},
+            F1 = ?CALLEE_FRAME(?SAVED_BY(Mode, {instance, This}), Depth + 1),
+            ?BRING(This, Cell),
+            Entry(This, Args, F1, Env, A1, ?NEAR1, Table, Fn, Home, Target, Start)
+        end).
+-define(ENTER_DERIVED(Fn, Target, St, Args),
+        begin
+            F1 = ?CALLEE_FRAME(?SAVED_BY(Mode, any_value), Depth + 1),
+            Entry(js_tdz, Args, F1, Env, A, ?NEAR, Table, Fn, Home, Target, Start)
+        end).
+-define(NEW_BASE(Fn, St, Args),
+        ?CONSTRUCT_KNOWN(element(1, Home) =:= ?SOME, ?ENTER_BASE(Fn, Fn, Home, St, Args),
+                         Fn, Fn, St, Args)).
+-define(NEW_DERIVED(Fn, St, Args),
+        ?CONSTRUCT_KNOWN(true, ?ENTER_DERIVED(Fn, Fn, St, Args), Fn, Fn, St, Args)).
+call_new(0, {Next, Pc1, _, Mode} = Site, {makes, base, Place, Id}) ->
+    ?FN -> ?NEW_BASE(T, St, []) end;
+call_new(1, {Next, Pc1, _, Mode} = Site, {makes, base, Place, Id}) ->
+    fun(T, [Fn | St], ?ENV) -> ?NEW_BASE(Fn, St, [T]) end;
+call_new(2, {Next, Pc1, _, Mode} = Site, {makes, base, Place, Id}) ->
+    fun(T, [X, Fn | St], ?ENV) -> ?NEW_BASE(Fn, St, [X, T]) end;
+call_new(3, {Next, Pc1, _, Mode} = Site, {makes, base, Place, Id}) ->
+    fun(T, [Y, X, Fn | St], ?ENV) -> ?NEW_BASE(Fn, St, [X, Y, T]) end;
+call_new(0, {Next, Pc1, _, Mode} = Site, {makes, derived, Place, Id}) ->
+    ?FN -> ?NEW_DERIVED(T, St, []) end;
+call_new(1, {Next, Pc1, _, Mode} = Site, {makes, derived, Place, Id}) ->
+    fun(T, [Fn | St], ?ENV) -> ?NEW_DERIVED(Fn, St, [T]) end;
+call_new(2, {Next, Pc1, _, Mode} = Site, {makes, derived, Place, Id}) ->
+    fun(T, [X, Fn | St], ?ENV) -> ?NEW_DERIVED(Fn, St, [X, T]) end;
+call_new(3, {Next, Pc1, _, Mode} = Site, {makes, derived, Place, Id}) ->
+    fun(T, [Y, X, Fn | St], ?ENV) -> ?NEW_DERIVED(Fn, St, [X, Y, T]) end;
 call_new(Arity, Site, _) -> call_new(Arity, Site).
 
 call_new(0, Site) ->
@@ -968,8 +1022,50 @@ new_popping(_, [Fn | St], ?ENV, Site, Args, 0) ->
 new_popping(T, [X | St], ?ENV, Site, Args, Left) ->
     new_popping(T, St, ?ENV, Site, [X | Args], Left - 1).
 
-call_constructor(Arity, Site) ->
+%% super(): Target is the class that an object was last made for here
+-define(SUPER_BASE(Fn, NewTarget, St, Args),
+        ?CONSTRUCT_KNOWN(NewTarget =:= Target, ?ENTER_BASE(Fn, NewTarget, Made, St, Args),
+                         Fn, NewTarget, St, Args)).
+-define(SUPER_DERIVED(Fn, NewTarget, St, Args),
+        ?CONSTRUCT_KNOWN(NewTarget =:= Target, ?ENTER_DERIVED(Fn, NewTarget, St, Args),
+                         Fn, NewTarget, St, Args)).
+call_constructor(0, {Next, Pc1, _, Mode} = Site, {supers, base, Place, Id, Target, Made}) ->
+    fun(T, [Fn | St], ?ENV) -> ?SUPER_BASE(Fn, T, St, []) end;
+call_constructor(1, {Next, Pc1, _, Mode} = Site, {supers, base, Place, Id, Target, Made}) ->
+    fun(T, [To, Fn | St], ?ENV) -> ?SUPER_BASE(Fn, To, St, [T]) end;
+call_constructor(2, {Next, Pc1, _, Mode} = Site, {supers, base, Place, Id, Target, Made}) ->
+    fun(T, [X, To, Fn | St], ?ENV) -> ?SUPER_BASE(Fn, To, St, [X, T]) end;
+call_constructor(3, {Next, Pc1, _, Mode} = Site, {supers, base, Place, Id, Target, Made}) ->
+    fun(T, [Y, X, To, Fn | St], ?ENV) -> ?SUPER_BASE(Fn, To, St, [X, Y, T]) end;
+call_constructor(0, {Next, Pc1, _, Mode} = Site, {supers, derived, Place, Id, Target, _}) ->
+    fun(T, [Fn | St], ?ENV) -> ?SUPER_DERIVED(Fn, T, St, []) end;
+call_constructor(1, {Next, Pc1, _, Mode} = Site, {supers, derived, Place, Id, Target, _}) ->
+    fun(T, [To, Fn | St], ?ENV) -> ?SUPER_DERIVED(Fn, To, St, [T]) end;
+call_constructor(2, {Next, Pc1, _, Mode} = Site, {supers, derived, Place, Id, Target, _}) ->
+    fun(T, [X, To, Fn | St], ?ENV) -> ?SUPER_DERIVED(Fn, To, St, [X, T]) end;
+call_constructor(3, {Next, Pc1, _, Mode} = Site, {supers, derived, Place, Id, Target, _}) ->
+    fun(T, [Y, X, To, Fn | St], ?ENV) -> ?SUPER_DERIVED(Fn, To, St, [X, Y, T]) end;
+call_constructor(Arity, Site, _) ->
     ?FN -> constructor_popping(T, [T | St], ?ENV, Site, [], Arity) end.
+
+call_constructor_spread(1, {Next, Pc1, _, Mode} = Site, {supers, base, Place, Id, Target, Made}) ->
+    fun(T, [To, Fn | St], ?ENV) when is_list(T) -> ?SUPER_BASE(Fn, To, St, T);
+       (T, [To, Fn | St], ?ENV) -> construct(Fn, St, ?ENV, Site, [T], To)
+    end;
+call_constructor_spread(1, {Next, Pc1, _, Mode} = Site, {supers, derived, Place, Id, Target, _}) ->
+    fun(T, [To, Fn | St], ?ENV) when is_list(T) -> ?SUPER_DERIVED(Fn, To, St, T);
+       (T, [To, Fn | St], ?ENV) -> construct(Fn, St, ?ENV, Site, [T], To)
+    end;
+call_constructor_spread(1, Site, _) ->
+    ?FN ->
+        [NewTarget, Fn | St1] = St,
+        construct(Fn, St1, ?ENV, Site, arguments(T), NewTarget)
+    end;
+call_constructor_spread(Count, Site, _) ->
+    ?FN ->
+        {Args, [NewTarget, Fn | St1]} = ?CORE:values_of(Count - 1, St, arguments(T)),
+        construct(Fn, St1, ?ENV, Site, Args, NewTarget)
+    end.
 
 constructor_popping(_, [NewTarget, Fn | St], ?ENV, Site, Args, 0) ->
     construct(Fn, St, ?ENV, Site, Args, NewTarget);
@@ -1254,7 +1350,37 @@ leave(A, _) -> A.
 return(plain, Pc) -> ?OP(?RETURN(Synced =:= Depth));
 return(collecting, Pc) ->
     ?OP(?RETURN(Synced =:= Depth orelse ?DUE_IN_RUN(Id, Due, Began)));
-return(derived, Pc) -> ?FN -> return_derived(T, St, ?ENV, Pc) end;
+return({derived, none}, Pc) -> ?FN -> return_derived(T, St, ?ENV, Pc) end;
+%% Slot has this, in no box
+return({derived, Slot}, Pc) ->
+    ?FN ->
+        V = case T of
+            undefined -> element(Slot, L);
+            _ -> T
+        end,
+        case F of
+            #frame{return_to = Saved, began = Began, depth = Depth} when ?IS_HANDLE(V) ->
+                #agent{call_depth = Synced, next_id = Id, gc_at = Due} = A,
+                case Saved of
+                    _ when Synced =:= Depth orelse ?DUE_IN_RUN(Id, Due, Began) ->
+                        return_derived(T, St, ?ENV, Pc);
+                    #saved_thread{caller = F1, stack = St1, locals = L1,
+                                  expects = any_value, code = C1, next = N} ->
+                        N(V, St1, F1, L1, A, ?NEAR, C1, ?RS);
+                    #saved_regs{caller = F1, stack = St1, locals = L1,
+                                expects = any_value, code = C1,
+                                r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, next = N} ->
+                        N(V, St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, R4, R5, R6, R7);
+                    #saved_all_regs{caller = F1, stack = St1, locals = L1,
+                                    expects = any_value, code = C1,
+                                    r0 = Q0, r1 = Q1, r2 = Q2, r3 = Q3, r4 = Q4, r5 = Q5, r6 = Q6,
+                                    r7 = Q7, next = N} ->
+                        N(V, St1, F1, L1, A, ?NEAR, C1, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7);
+                    _ -> return_derived(T, St, ?ENV, Pc)
+                end;
+            _ -> return_derived(T, St, ?ENV, Pc)
+        end
+    end;
 return(generator, Pc) ->
     ?FN ->
         case F of
@@ -1461,6 +1587,12 @@ entry(Keeps, N, Arity, 3) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, 
 entry(Keeps, N, Arity, 4) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U});
 entry(Keeps, N, Arity, 5) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U, ?U, ?U})).
 
+-define(OWNED_ENTRIES(N, Arity, EnvPattern, ArgsPattern, First),
+entry(owned, N, Arity, 0) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First});
+entry(owned, N, Arity, 1) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U});
+entry(owned, N, Arity, 2) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U});
+entry(owned, N, Arity, 3) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, ?U, ?U})).
+
 -define(E1, E1).
 -define(E2, E1, E2).
 -define(A1, X).
@@ -1489,6 +1621,20 @@ entry(Keeps, N, Arity, 5) -> ?ENTRY(Arity, EnvPattern, ArgsPattern, {First, ?U, 
 -define(NOTHING_2_2, ?E2, ?A2).
 -define(NOTHING_2_3, ?E2, ?A3).
 -define(NOTHING_2_4, ?E2, ?A4).
+
+-define(LEXICALS, This, Fn, home_object(Home), NewTarget).
+-define(OWNED_0_0, ?LEXICALS).
+-define(OWNED_0_1, ?LEXICALS, ?A1).
+-define(OWNED_0_2, ?LEXICALS, ?A2).
+-define(OWNED_0_3, ?LEXICALS, ?A3).
+-define(OWNED_1_0, ?E1, ?LEXICALS).
+-define(OWNED_1_1, ?E1, ?LEXICALS, ?A1).
+-define(OWNED_1_2, ?E1, ?LEXICALS, ?A2).
+-define(OWNED_1_3, ?E1, ?LEXICALS, ?A3).
+-define(OWNED_2_0, ?E2, ?LEXICALS).
+-define(OWNED_2_1, ?E2, ?LEXICALS, ?A1).
+-define(OWNED_2_2, ?E2, ?LEXICALS, ?A2).
+-define(OWNED_2_3, ?E2, ?LEXICALS, ?A3).
 
 %% Entry, and the slot of the parameter that it hands to Start in T, out of those that
 %% Moved lists, or 0 for none. Reads says whether the function's ops ask for the
@@ -1519,6 +1665,7 @@ entry(#func_template{is_generator = true} = Template) ->
     end;
 entry(#func_template{arity = Arity, local_count = Count} = Template) ->
     case laid_out(Template) of
+        {owned, N} when Count - N - 4 - Arity =< 3 -> entry(owned, N, Arity, Count - N - 4 - Arity);
         {owned, _} -> fun entry_general/14;
         {this, N} -> entry(this, N, Arity, Count - N - 1 - Arity);
         {nothing, N} -> entry(nothing, N, Arity, Count - N - Arity)
@@ -1567,16 +1714,28 @@ entry(nothing, 0, 0, Count) when Count < 8 ->
 ?ENTRIES(nothing, 2, 2, {?E2}, [?A2 | _], ?NOTHING_2_2);
 ?ENTRIES(nothing, 2, 3, {?E2}, [?A3 | _], ?NOTHING_2_3);
 ?ENTRIES(nothing, 2, 4, {?E2}, [?A4 | _], ?NOTHING_2_4);
+?OWNED_ENTRIES(0, 0, _, [], ?OWNED_0_0);
+?OWNED_ENTRIES(0, 1, _, [?A1 | _], ?OWNED_0_1);
+?OWNED_ENTRIES(0, 2, _, [?A2 | _], ?OWNED_0_2);
+?OWNED_ENTRIES(0, 3, _, [?A3 | _], ?OWNED_0_3);
+?OWNED_ENTRIES(1, 0, {?E1}, _, ?OWNED_1_0);
+?OWNED_ENTRIES(1, 1, {?E1}, [?A1 | _], ?OWNED_1_1);
+?OWNED_ENTRIES(1, 2, {?E1}, [?A2 | _], ?OWNED_1_2);
+?OWNED_ENTRIES(1, 3, {?E1}, [?A3 | _], ?OWNED_1_3);
+?OWNED_ENTRIES(2, 0, {?E2}, _, ?OWNED_2_0);
+?OWNED_ENTRIES(2, 1, {?E2}, [?A1 | _], ?OWNED_2_1);
+?OWNED_ENTRIES(2, 2, {?E2}, [?A2 | _], ?OWNED_2_2);
+?OWNED_ENTRIES(2, 3, {?E2}, [?A3 | _], ?OWNED_2_3);
 entry(_, _, _, _) -> fun entry_general/14.
 
 entry_general(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start) ->
     #func_template{arity = Arity, local_count = Count, lexical = Lexical} = F#frame.func,
-    HomeObject = case Home of
-        {?SOME, Object} -> Object;
-        ?NONE -> undefined
-    end,
-    ?START(arc_interp_locals_ffi:frame_locals(Env, Lexical, This, Fn, HomeObject, NewTarget,
-                                              Args, Arity, Count)).
+    ?START(arc_interp_locals_ffi:frame_locals(Env, Lexical, This, Fn, home_object(Home),
+                                              NewTarget, Args, Arity, Count)).
+
+-compile({inline, [home_object/1]}).
+home_object({?SOME, Object}) -> Object;
+home_object(?NONE) -> undefined.
 
 %% Entry, which Args has too few for, or anything at all when it wants none
 enter_fitting(This, Args, F, Env, A, ?NEAR, C, Fn, Home, NewTarget, Start, Entry, Arity)
