@@ -5,6 +5,7 @@
 -define(COMPILE_TASK_THRESHOLD, 262144).         %% bytes
 -define(LARGE_YOUNG_WORDS, 1000000).
 -define(COMPILE_HEAP_MAX_WORDS, 134217728).      %% ~1GB
+-define(OWN_PROCESS, '$arc_compile_task').
 
 run(SourceBytes, _, Task) when SourceBytes < ?COMPILE_TASK_THRESHOLD ->
     Task();
@@ -14,6 +15,7 @@ run(SourceBytes, WordsPerByte, Task) ->
     Ref = make_ref(),
     {Pid, MRef} = spawn_opt(
         fun() ->
+            put(?OWN_PROCESS, true),
             make_room_for_text(),
             watch_caller(Self, self()),
             Reply = try {ok, Task()}
@@ -60,9 +62,10 @@ after_full_collection() ->
         _ -> nil
     end.
 
-%% Once a program is read, little of what reading it made is wanted
+%% Once a program is read, little of what reading it made is wanted. What a shorter one
+%% made is little next to what the engine has, which is alive and would be copied too
 between_steps() ->
-    case process_info(self(), total_heap_size) of
+    case get(?OWN_PROCESS) =:= true andalso process_info(self(), total_heap_size) of
         {_, Total} when Total >= 3 * ?LARGE_YOUNG_WORDS ->
             collect([{type, major}]),
             after_full_collection();
