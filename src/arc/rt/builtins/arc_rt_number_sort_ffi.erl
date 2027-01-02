@@ -23,7 +23,7 @@ element_size({_, Kind}) ->
     case Kind of
         _ when Kind =:= float64_kind; Kind =:= big_int64_kind; Kind =:= big_uint64_kind -> 8;
         _ when Kind =:= float32_kind; Kind =:= int32_kind; Kind =:= uint32_kind -> 4;
-        _ when Kind =:= int16_kind; Kind =:= uint16_kind -> 2;
+        _ when Kind =:= float16_kind; Kind =:= int16_kind; Kind =:= uint16_kind -> 2;
         _ -> 1
     end.
 
@@ -37,7 +37,8 @@ runs(Kind, Bin, Bytes, Runs, Apart) ->
             {[Run | Runs], Apart1}
     end.
 
-run({_, Float} = Kind, Bin, Apart) when Float =:= float64_kind; Float =:= float32_kind ->
+run({_, Float} = Kind, Bin, Apart)
+  when Float =:= float64_kind; Float =:= float32_kind; Float =:= float16_kind ->
     {Numbers, Apart1} = finite(decoded(Kind, Bin), [], Apart),
     {encoded(Kind, lists:sort(Numbers), <<>>), Apart1};
 run(Kind, Bin, Apart) -> {encoded(Kind, lists:sort(decoded(Kind, Bin)), <<>>), Apart}.

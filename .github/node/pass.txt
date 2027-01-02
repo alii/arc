@@ -1322,6 +1322,7 @@ test-querystring-escape.js
 test-querystring-maxKeys-non-finite.js
 test-querystring-multichar-separator.js
 test-querystring.js
+test-queue-microtask.js
 test-readable-from-iterator-closing.js
 test-readable-from-web-enqueue-then-close.js
 test-readable-from.js
