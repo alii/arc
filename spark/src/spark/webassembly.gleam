@@ -1,6 +1,7 @@
 import arc/host.{type Context, type HostMethod, Context, HostMethod, Untraced}
 import arc/internal/tree_array
-import arc/rt/types.{type JsVal, mk_bool, mk_int, mk_string, mk_undefined}
+import arc/internal/tuple_array
+import arc/rt/types.{type JsVal, mk_bool, mk_int, mk_string, mk_undefined} as _
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -8,16 +9,19 @@ import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/js
 import spark/natives
+import spark/wasm/code.{type Value}
 import spark/wasm/instance.{
   type Hooks, type Item, Exception, ExceptionItem, FunctionItem, GlobalItem,
-  Hooks, HooksItem, MemoryItem, ModuleItem, TableItem, TagItem,
+  Hooks, HooksItem, KnownItem, MemoryItem, ModuleItem, TableItem, TagItem,
 }
 import spark/wasm/link.{Given, LinkProblem, NotLinked, Threw}
 import spark/wasm/module.{type ValueType, GlobalType, Limits, TableType}
+import spark/wasm/types.{type Known}
 
 /// the `WebAssembly` global. Its code runs as Erlang functions that are made of each
-/// WebAssembly function when it's first called. There is no SIMD, and there are no
-/// threads, garbage-collected types or modules with more than one memory
+/// WebAssembly function when it's first called. Structs and arrays are objects in arc's
+/// heap, and go when nothing has them any more. Types can have v128 in them, but there
+/// are no SIMD instructions, threads or modules with more than one memory
 pub fn builtin() -> Builtin(host) {
   Builtin(
     specifier: "spark:webassembly",
@@ -36,8 +40,10 @@ type Answer =
 fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
   let native = fn(name, arity, body: fn(Context(Item), List(JsVal)) -> Answer) {
     HostMethod(name, arity, fn(ctx: Context(host), args, _this) {
-      let #(result, inside) = body(host.from_agent(ctx.agent, brand), args)
-      #(result, Context(..ctx, agent: inside.agent))
+      // so that nothing holds on to the heap as it was
+      let Context(agent:, new_target:, brand: outside) = ctx
+      let #(result, inside) = body(host.from_agent(agent, brand), args)
+      #(result, Context(agent: inside.agent, new_target:, brand: outside))
     })
   }
   // those that make or look at values that js has an object for need the hooks
@@ -52,25 +58,39 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
     // item of WebAssembly.JSTag
     native("start", 5, fn(ctx, args) {
       let assert [function, item_of, exception, exception_of, error] = args
-      let type_ = module.FuncType(params: [module.extern_ref], results: [])
+      let #(type_, known) =
+        types.signature(types.new(), tag_type([module.extern_ref]))
       let #(js_tag, ctx) = alloc(ctx, TagItem(type_:))
+      let #(known, ctx) = alloc(ctx, KnownItem(Untraced(known)))
       let #(hooks, ctx) =
-        Hooks(function:, item_of:, exception:, exception_of:, error:, js_tag:)
+        Hooks(
+          function:,
+          item_of:,
+          exception:,
+          exception_of:,
+          error:,
+          js_tag:,
+          known:,
+        )
         |> HooksItem
         |> alloc(ctx, _)
       array(ctx, [hooks, js_tag])
     }),
     // the module's item, or what's wrong with the bytes
-    native("compile", 1, fn(ctx, args) {
+    hooked("compile", 2, fn(ctx, hooks, args) {
       use bytes, ctx <- natives.bytes(ctx, args, 0)
-      case link.compile(bytes) {
-        Ok(compiled) -> given(alloc(ctx, ModuleItem(Untraced(compiled))))
+      case link.compile(bytes, known(ctx, hooks)) {
+        Ok(#(compiled, known)) -> {
+          let ctx = with_known(ctx, hooks, known)
+          given(alloc(ctx, ModuleItem(Untraced(compiled))))
+        }
         Error(message) -> #(Ok(mk_string(message)), ctx)
       }
     }),
-    native("isValid", 1, fn(ctx, args) {
+    hooked("isValid", 2, fn(ctx, hooks, args) {
       use bytes, ctx <- natives.bytes(ctx, args, 0)
-      #(Ok(mk_bool(result.is_ok(link.compile(bytes)))), ctx)
+      let compiled = link.compile(bytes, known(ctx, hooks))
+      #(Ok(mk_bool(result.is_ok(compiled))), ctx)
     }),
     // module, name and kind of each, its type if it's a function or a global,
     // whether it's a global that can change, and where in the bytes it is
@@ -84,7 +104,7 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
               type_name(value),
               is_mutable,
             )
-            module.FuncExtern(type_:) -> #(signature(type_), False)
+            module.FuncExtern(type_:) -> #(signature(type_.type_), False)
             _ -> #("", False)
           }
           let #(import_, ctx) =
@@ -205,33 +225,38 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
       #(Ok(mk_undefined()), ctx)
     }),
     // the element's type, initial and maximum size, false, whether its indices have
-    // 64 bits, and a value
+    // 64 bits, and a value. Like the others that get a value here, it gives a message
+    // if that doesn't fit
     hooked("newTable", 6, fn(ctx, hooks, args) {
       use name, ctx <- natives.text(ctx, args, 0)
       use limits, ctx <- limits(ctx, args, 1)
       let element = type_of(name)
       use value, ctx <- value(ctx, hooks, element, args, 5)
       let type_ = TableType(element:, limits:)
-      given(instance.new_table(ctx, type_, limits.min, value))
+      given(instance.new_table(ctx, type_, tuple_array.from_list([]), value))
     }),
     native("tableSize", 1, fn(ctx, args) {
       let assert TableItem(entries:, ..) = item(ctx, args, 0)
       #(Ok(mk_int(tree_array.size(entries))), ctx)
     }),
-    // the element's type, and whether indices have 64 bits
+    // the element's type, whether indices have 64 bits, and whether there has to be
+    // a value for each entry
     native("tableType", 1, fn(ctx, args) {
-      let assert TableItem(type_:, ..) = item(ctx, args, 0)
-      let name = type_name(type_.element)
-      array(ctx, [mk_string(name), mk_bool(type_.limits.is_64)])
+      let assert TableItem(type_:, name:, ..) = item(ctx, args, 0)
+      array(ctx, [
+        mk_string(name),
+        mk_bool(type_.limits.is_64),
+        mk_bool(!module.has_default(type_.element)),
+      ])
     }),
     hooked("tableGet", 3, fn(ctx, hooks, args) {
-      let assert TableItem(type_:, entries:) = item(ctx, args, 0)
+      let assert TableItem(type_:, entries:, ..) = item(ctx, args, 0)
       use at, ctx <- natives.whole(ctx, args, 1)
       let assert Some(value) = tree_array.get(at, entries)
       given(instance.to_js(ctx, hooks, type_.element, value))
     }),
     hooked("tableSet", 4, fn(ctx, hooks, args) {
-      let assert TableItem(type_:, entries:) = item(ctx, args, 0)
+      let assert TableItem(type_:, entries:, ..) = item(ctx, args, 0)
       use at, ctx <- natives.whole(ctx, args, 1)
       use value, ctx <- value(ctx, hooks, type_.element, args, 2)
       let entries = tree_array.set(at, value, entries)
@@ -240,7 +265,7 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
     }),
     // gives whether there was room
     hooked("tableGrow", 4, fn(ctx, hooks, args) {
-      let assert TableItem(type_:, entries:) = item(ctx, args, 0)
+      let assert TableItem(type_:, entries:, ..) = item(ctx, args, 0)
       use by, ctx <- natives.whole(ctx, args, 1)
       use value, ctx <- value(ctx, hooks, type_.element, args, 2)
       let most = option.unwrap(type_.limits.max, 0xffffffff)
@@ -278,27 +303,35 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
       #(Ok(mk_undefined()), ctx)
     }),
     // the types of its parameters
-    native("newTag", 1, fn(ctx, args) {
+    hooked("newTag", 2, fn(ctx, hooks, args) {
       use names, ctx <- natives.texts(ctx, args, 0)
-      let params = list.map(names, type_of)
-      given(alloc(ctx, TagItem(module.FuncType(params:, results: []))))
+      let type_ = tag_type(list.map(names, type_of))
+      let #(type_, known) = types.signature(known(ctx, hooks), type_)
+      given(alloc(with_known(ctx, hooks, known), TagItem(type_:)))
     }),
     native("tagSize", 1, fn(ctx, args) {
       let assert TagItem(type_:) = item(ctx, args, 0)
-      #(Ok(mk_int(list.length(type_.params))), ctx)
+      #(Ok(mk_int(list.length(type_.type_.params))), ctx)
     }),
     // a tag and its values
     hooked("newException", 3, fn(ctx, hooks, args) {
-      let assert TagItem(type_:) = item(ctx, args, 0)
-      case instance.all_to_wasm(ctx, hooks, type_.params, list.drop(args, 1)) {
-        #(Ok(values), ctx) -> {
+      let assert TagItem(type_: module.Signature(type_:, ..)) =
+        item(ctx, args, 0)
+      let #(ctx, values) =
+        list.zip(type_.params, list.drop(args, 1))
+        |> list.map_fold(ctx, fn(ctx, value) {
+          let #(value, ctx) = converted(ctx, hooks, value.0, value.1)
+          #(ctx, value)
+        })
+      case result.all(values) {
+        Ok(values) -> {
           let tag = host.first_arg(args)
           Exception(tag:, type_:, values:, thrown: None)
           |> ExceptionItem
           |> alloc(ctx, _)
           |> given
         }
-        #(Error(thrown), ctx) -> #(Error(thrown), ctx)
+        Error(answer) -> #(answer, ctx)
       }
     }),
     native("isOfTag", 2, fn(ctx, args) {
@@ -313,7 +346,43 @@ fn natives(brand: host.Brand(Item)) -> List(HostMethod(host)) {
         list.drop(list.zip(type_.params, values), at)
       given(instance.to_js(ctx, hooks, type_, value))
     }),
+    // an array of i16, and from where to where the text is in it
+    hooked("arrayText", 4, fn(ctx, hooks, args) {
+      use from, ctx <- natives.whole(ctx, args, 1)
+      use to, ctx <- natives.whole(ctx, args, 2)
+      case instance.text(ctx, host.first_arg(args), from, to) {
+        Ok(text) -> #(Ok(mk_string(text)), ctx)
+        Error(trap) -> trapped(ctx, hooks, trap)
+      }
+    }),
+    // such an array, where in it to put a text, and that. Gives its length
+    hooked("textToArray", 4, fn(ctx, hooks, args) {
+      use at, ctx <- natives.whole(ctx, args, 1)
+      use text, ctx <- natives.text(ctx, args, 2)
+      case instance.with_text(ctx, host.first_arg(args), at, text) {
+        Ok(#(length, ctx)) -> #(Ok(mk_int(length)), ctx)
+        Error(trap) -> trapped(ctx, hooks, trap)
+      }
+    }),
   ]
+}
+
+fn trapped(ctx: Context(Item), hooks: Hooks, name: String) -> Answer {
+  let #(thrown, ctx) = instance.error(ctx, hooks, name)
+  #(Error(thrown), ctx)
+}
+
+fn known(ctx: Context(Item), hooks: Hooks) -> Known {
+  let assert KnownItem(Untraced(known)) = instance.read(ctx, hooks.known)
+  known
+}
+
+fn with_known(ctx: Context(Item), hooks: Hooks, known: Known) -> Context(Item) {
+  host.write_host(ctx, hooks.known, KnownItem(Untraced(known)))
+}
+
+fn tag_type(params: List(ValueType)) -> module.FuncType {
+  module.FuncType(params:, results: [])
 }
 
 fn alloc(ctx: Context(Item), item: Item) -> #(JsVal, Context(Item)) {
@@ -362,9 +431,28 @@ fn value(
   at: Int,
   next,
 ) -> Answer {
-  case instance.to_wasm(ctx, hooks, type_, host.arg_at(args, at)) {
+  case converted(ctx, hooks, type_, host.arg_at(args, at)) {
     #(Ok(value), ctx) -> next(value, ctx)
-    #(Error(thrown), ctx) -> #(Error(thrown), ctx)
+    #(Error(answer), ctx) -> #(answer, ctx)
+  }
+}
+
+// or what to answer: why a reference can't be one of that type, or what js throws
+fn converted(
+  ctx: Context(Item),
+  hooks: Hooks,
+  type_: ValueType,
+  value: JsVal,
+) -> #(Result(Value, Result(JsVal, JsVal)), Context(Item)) {
+  case type_ {
+    module.Ref(nullable:, heap:) -> {
+      let #(result, ctx) = instance.referred(ctx, hooks, nullable, heap, value)
+      #(result.map_error(result, fn(why) { Ok(mk_string(why)) }), ctx)
+    }
+    _ -> {
+      let #(result, ctx) = instance.to_wasm(ctx, hooks, type_, value)
+      #(result.map_error(result, Error), ctx)
+    }
   }
 }
 
@@ -377,15 +465,26 @@ fn type_of(name: String) -> ValueType {
     "f64" -> module.F64
     "externref" -> module.extern_ref
     "exnref" -> module.exn_ref
+    "anyref" -> module.Ref(nullable: True, heap: module.Any)
+    "eqref" -> module.Ref(nullable: True, heap: module.Eq)
+    "i31ref" -> module.Ref(nullable: True, heap: module.I31)
+    "structref" -> module.Ref(nullable: True, heap: module.AnyStruct)
+    "arrayref" -> module.Ref(nullable: True, heap: module.AnyArray)
     _ -> module.func_ref
   }
 }
 
+/// as `strings` in webassembly.js has it
 fn signature(type_: module.FuncType) -> String {
   let names = fn(types) {
     list.map(types, fn(type_) {
       case type_ {
         module.Ref(nullable: False, heap: module.AnyExtern) -> "(ref extern)"
+        module.Ref(nullable: True, heap: module.Of(defined)) ->
+          case types.is_chars(defined) {
+            True -> "(ref null chars)"
+            False -> "other"
+          }
         _ -> type_name(type_)
       }
     })
@@ -394,16 +493,18 @@ fn signature(type_: module.FuncType) -> String {
   names(type_.params) <> "->" <> names(type_.results)
 }
 
+/// what js has to know of it
 fn type_name(type_: ValueType) -> String {
   case type_ {
     module.I32 -> "i32"
     module.I64 -> "i64"
     module.F32 -> "f32"
     module.F64 -> "f64"
+    module.V128 -> "v128"
     module.Ref(heap: module.AnyExtern, ..)
     | module.Ref(heap: module.NoExtern, ..) -> "externref"
     module.Ref(heap: module.AnyExn, ..) | module.Ref(heap: module.NoExn, ..) ->
       "exnref"
-    module.Ref(..) -> "funcref"
+    module.Ref(..) -> "other"
   }
 }

@@ -144,12 +144,13 @@ is_above(Cells, Id, Cell) ->
         {?SOME, Next} -> is_above(Cells, Id, arc_rt_arena_ffi:get(Next, Cells))
     end.
 
-%% no traps answer for the object and no module's bindings are behind it
+%% no traps answer for the object, no module's bindings are behind it, and it is not one
+%% that throws at every change
 asks_nobody(St, Id) -> asks_nobody(arc_rt_arena_ffi:get(Id, element(?AGENT_CELLS, St))).
 
 asks_nobody({?SOBJECT_TAG, Kind, _, _, _, _}) when not is_atom(Kind) ->
     element(1, Kind) =/= ?PROXYOBJ_TAG andalso element(1, Kind) =/= ?MODULENS_TAG;
-asks_nobody(_) -> true.
+asks_nobody(Cell) -> not ?IS_SHAPED(Cell) orelse ?SHAPE_ID(Cell) =/= ?OPAQUE_SHAPE.
 
 made({made, Id, St}) -> {done, Id, St};
 made(not_plain) -> miss.

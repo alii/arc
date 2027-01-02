@@ -4,7 +4,7 @@
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2, in_node/2]}).
--export([new/0, from_list/1, from_parts/2, nothing_yet/0, with_more/2, whole/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, from_parts/2, nothing_yet/0, with_more/2, whole/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, set_list/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
          range_list/3, list_from/2, between/3, map_leaves/3, drop_first/3, moved/2,
          inserted/3, prepend/3, splice/5]).
@@ -208,6 +208,30 @@ overwrite(I, V, T) when is_tuple(T), I < tuple_size(T), I >= 0 ->
         _ -> setelement(I + 1, T, V)
     end;
 overwrite(_, _, _) -> hole.
+
+%% with Values from slot I on, which has to have all of these slots already
+set_list(_, [], A) -> A;
+set_list(I, [V], A) -> set(I, V, A);
+set_list(I, Values, {?VEC_TAG, Size, S, N, HotIx, Hot}) ->
+    {S, N1} = put_leaf(HotIx bsl ?LEVEL_BITS, Hot, S, N),
+    N2 = set_leaves(I, Values, S, N1),
+    {?VEC_TAG, Size, S, N2, HotIx, leaf(HotIx bsl ?LEVEL_BITS, S, N2)};
+set_list(I, Values, T) when is_tuple(T) ->
+    {Before, After} = lists:split(I, tuple_to_list(T)),
+    list_to_tuple(Before ++ Values ++ lists:nthtail(length(Values), After)).
+
+set_leaves(_, [], _, N) -> N;
+set_leaves(I, Values, S, N) ->
+    {Leaf, Rest} = set_in_leaf((I band ?MASK) + 1, Values, leaf(I, S, N)),
+    {S, N1} = put_leaf(I band bnot ?MASK, Leaf, S, N),
+    set_leaves((I bor ?MASK) + 1, Rest, S, N1).
+
+set_in_leaf(1, [V1, V2, V3, V4, V5, V6, V7, V8,
+                V9, V10, V11, V12, V13, V14, V15, V16 | Rest], _) ->
+    {{V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16}, Rest};
+set_in_leaf(K, [V | Values], Leaf) when K =< ?FANOUT ->
+    set_in_leaf(K + 1, Values, setelement(K, Leaf, V));
+set_in_leaf(_, Rest, Leaf) -> {Leaf, Rest}.
 
 indexed([X | Xs], K) -> [{K, X} | indexed(Xs, K + 1)];
 indexed([], _) -> [].

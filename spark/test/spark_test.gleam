@@ -6796,6 +6796,231 @@ pub fn web_assembly_matches_node_test() {
     ]
 }
 
+// test/wasm_gc.wat, from `wasm-tools parse` and `wasm-tools strip -a`
+const wasm_gc_module =
+  "
+AGFzbQEAAAABrQEaUABfAn8BfwFPAQBfA38BfwFvAE4CXwNjAgB+AGMDAF5jAgFfBHgBdwF9AHwAXngBXn4BXm4BXwJ7AH8BYAF/AX9eYwAAYAFuAW9gAAF/
+YAJ/fwFkAGADf39vAWQBYAFjAAF/YAJkAH8AYAJ/fwZ/f39/fXxgAW8Bf2ABfwN/f39gAm1tAX9gAn9/AWQFYAJjBX8Cf39gAWoBf2ABfwF+YAJjCX8Bf2AB
+fwJ+fwIVAgJqcwRob2xkAAsCanMEbGl2ZQAMAxUUDQ4PEAsREhMUFRYXGAkLDAkJGRoEDAFAAG0BAglBe/scCwYMAWMAAUEBQQL7AAALB6IBFQRsYXN0AwAF
+dGFibGUBAAVwb2ludAACBW5hbWVkAAMBeAAEBG1vdmUABQRuYW1lAAYFc21hbGwABwRraW5kAAgDaTMxAAkEc2FtZQAKBHRleHQACwRieXRlAAwEc2l6ZQAN
+BWJsZW5kAA4MZnJvbUVsZW1lbnRzAA8FaG9sZHMAEAR3aWRlABEGZG91YmxlABMFY2FsbHMAFAVjaHVybgAVCRQCBWMAAkEHQQj7AAAL0HELAwABEgwBAQry
+BBQJACAAIAH7AAALCwAgACABIAL7AAELCAAgAPsCAAALEQAgACAA+wIAACABavsFAAALCwAgAPsWAfsCAQILPgEBZAT7AQQhAiACIAD7BQQAIAIgAfsFBAEg
+AvsDBAAgAvsEBAAgAvsDBAEgAvsEBAEgAvsCBAIgAvsCBAMLTgEBbiAA+xohASAB0QRAQQYPCyAB+xQBBEBBAQ8LAmQAIAH7GAEAbgBBAyAB+xVsDQEaQQQg
+AfsVag0BGkEFIAH7FWsNARpBBw8LGkECCxkBAWwgAPscIQEgAfsdIAH7HiABIAD7HNMLBwAgACAB0wsKACAAIAH7CQUACxAAIAAgAfsMBSAAIAH7DQULBgAg
+APsPC1wDAWQGAX8BfkJ/IAD7BgYhASABQQFCgKCUpY0dIABBAmv7EAYgAUEAIAFBAkEC+xEGBiABQQNCBfsOBgNAIANCA34gASAC+wsGfCEDIAJBAWoiAiAA
+SQ0ACyADCxMAQQBBAvsKCgAgAPsLCvsCAAELLgEBZAcgAEED+xz7AQD7CAcDIQEgAUECIAH7DgcgAUEC+wsH+xYHQQD7CwcQAAsJAPsBCPsCCAELBwAgAEEC
+bAsIACAA0hIUCQsIACABIAAUCQubAQMBYwIBfwF+A0ADQANAA0ADQANAA0ADQANAA0ADQANAA0ADQANAA0ADQANAA0ADQANAA0ADQANA0AIhAUEUIQIDQCAB
+IAKsQQL7BwP7AAIhASACQQFrIgINAAsgAEEBayIADQALCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsDQCADIAH7AgIBfCEDIAH7AgIAIgHRRQ0ACyADEAELCxsB
+ARhzb21lIGJ5dGVzIGluIHRoZSBtb2R1bGU="
+
+const wasm_gc_script =
+  "
+const show = (v) => typeof v === 'object' && v !== null && !Array.isArray(v) ? (Object.getPrototypeOf(v) ? JSON.stringify(v) : 'opaque') : Array.isArray(v) ? '[' + v.map(show).join() + ']' : Object.is(v, -0) ? '-0' : typeof v === 'bigint' ? v + 'n' : typeof v === 'function' ? 'function' : typeof v === 'string' ? v : String(v);
+const t = (label, f) => { try { out.push(label + ' ' + show(f())); } catch (e) { out.push(label + ' ! ' + e.name + ': ' + e.message); } };
+let held;
+const x = new WebAssembly.Instance(new WebAssembly.Module(bytes), { js: { hold(v) { held = v; return { given: v }; }, live: () => typeof cells === 'undefined' ? 0 : cells() } }).exports;
+const p = x.point(3, 4), n = x.named(5, 6, { who: 'n' }), text = x.text(5, 5);
+t('fields', () => { x.move(p, 10); x.move(n, -1); return [x.x(p), x.x(n), x.name(n), x.x(x.last.value), x.small(200, 40000), x.wide()]; });
+t('kinds', () => [n, p, 5, text, x.point(1, 1), null, 'x', 1.5, 2 ** 30, -0, x.fromElements].map(x.kind));
+t('i31', () => [x.i31(-1), x.i31(2 ** 30), x.same(p, p), x.same(p, x.point(13, 4)), x.same(4, 4), x.same(null, null)]);
+t('arrays', () => [x.size(text), [0, 1, 4].map((i) => String.fromCharCode(x.byte(text, i)[0])), x.blend(8), x.blend(100), x.fromElements(0)]);
+t('functions', () => [x.double(21), x.calls(x.double, 4)]);
+t('held', () => { const o = { in: 'js' }; return [x.holds(o).given === o, held === o, x.holds(n).given === n, x.holds(7)]; });
+t('table', () => { x.table.set(1, n); x.table.grow(2, p); x.table.grow(1); return [x.table.length, x.table.get(0), x.table.get(1) === n, x.table.get(3) === p, x.table.get(4)]; });
+t('global', () => { x.last.value = n; return [x.last.value === n, x.x(x.last.value)]; });
+for (const [label, f] of Object.entries({
+  null: () => x.x(null), cast: () => x.name(p), bounds: () => x.byte(text, 5), data: () => x.text(20, 9), fill: () => x.blend(1),
+  element: () => x.fromElements(1), number: () => x.x(4), other: () => x.x(text), object: () => x.same({}, null), func: () => x.calls(null, 1), global: () => { x.last.value = text; }, table: () => x.table.set(0, {}),
+  signature: () => x.calls(x.x, 1),
+})) t('wrong ' + label, f);
+t('opaque', () => [typeof p, Object.getPrototypeOf(p), p.x, 'x' in p, Object.keys(p), Object.isFrozen(p), Object.isExtensible(p), JSON.stringify([p, { p }]), { ...p }, new Map([[p, 1]]).get(p), Object.create(p).x]);
+for (const [label, f] of Object.entries({
+  set: () => { p.x = 1; }, index: () => { p[0] = 1; }, delete: () => delete p.x, define: () => Object.defineProperty(p, 'x', { value: 1 }), reflect: () => Reflect.set(p, 'x', 1), remove: () => Reflect.deleteProperty(p, 'x'),
+  prototype: () => Object.setPrototypeOf(p, {}), freeze: () => Object.freeze(p), proxy: () => { new Proxy(p, {}).x = 1; }, string: () => p + '', clone: () => structuredClone(p), serialize: () => require('v8').serialize({ p }), private: () => { class C extends function () { return p; } { #a = 1; } new C(); },
+})) t('refuses ' + label, f);
+t('inspects', () => require('util').inspect({ p, list: [text] }));
+"
+
+fn run_wasm_gc(script: String) -> Runtime(Nil) {
+  start_on(blank_engine(), [cells_builtin(), ..builtins()])
+  |> run_commonjs(
+    "const bytes = Buffer.from(`" <> wasm_gc_module <> "`, 'base64');" <> script,
+  )
+}
+
+// structs, arrays, i31, casts and what js can do with them. This is what node
+// 26.15.1 printed
+pub fn wasm_gc_matches_node_test() {
+  assert out_lines(run_wasm_gc(wasm_gc_script))
+    == [
+      "fields [13,4,{\"who\":\"n\"},1,[-56,200,-25536,40000,0,0],0]",
+      "kinds [1,2,3,4,2,6,7,7,7,7,7]",
+      "i31 [[-1,2147483647,1],[-1073741824,1073741824,1],1,0,1,1]",
+      "arrays [5,[b,y,s],3198000000000404n,-1051358886907623036n,8]",
+      "functions [42,8]",
+      "held [true,true,true,{\"given\":7}]",
+      "table [5,-5,true,true,null]",
+      "global [true,4]",
+      "wrong null ! RuntimeError: dereferencing a null pointer",
+      "wrong cast ! RuntimeError: illegal cast",
+      "wrong bounds ! RuntimeError: array element access out of bounds",
+      "wrong data ! RuntimeError: data segment out of bounds",
+      "wrong fill ! RuntimeError: array element access out of bounds",
+      "wrong element ! RuntimeError: dereferencing a null pointer",
+      "wrong number ! TypeError: type incompatibility when transforming from/to JS",
+      "wrong other ! TypeError: type incompatibility when transforming from/to JS",
+      "wrong object ! TypeError: type incompatibility when transforming from/to JS",
+      "wrong func ! RuntimeError: dereferencing a null pointer",
+      "wrong global ! TypeError: set WebAssembly.Global.value): object is not a subtype of expected type",
+      "wrong table ! TypeError: WebAssembly.Table.set(): Argument 1 is invalid for table: eqref object must be null (if nullable), or a wasm struct/array, or a Number that fits in i31ref range",
+      "wrong signature ! TypeError: type incompatibility when transforming from/to JS",
+      "opaque [object,null,undefined,false,[],true,false,[null,{}],{},1,undefined]",
+      "refuses set ! TypeError: WebAssembly objects are opaque",
+      "refuses index ! TypeError: WebAssembly objects are opaque",
+      "refuses delete ! TypeError: WebAssembly objects are opaque",
+      "refuses define ! TypeError: WebAssembly objects are opaque",
+      "refuses reflect ! TypeError: WebAssembly objects are opaque",
+      "refuses remove ! TypeError: WebAssembly objects are opaque",
+      "refuses prototype ! TypeError: WebAssembly objects are opaque",
+      "refuses freeze ! TypeError: WebAssembly objects are opaque",
+      "refuses proxy ! TypeError: WebAssembly objects are opaque",
+      "refuses string ! TypeError: Cannot convert object to primitive value",
+      "refuses clone ! DataCloneError: [object Object] could not be cloned.",
+      "refuses serialize ! Error: [object Object] could not be cloned.",
+      "refuses private ! TypeError: WebAssembly objects are opaque",
+      "inspects {",
+      "  p: [Object: null prototype] {},",
+      "  list: [ [Object: null prototype] {} ]",
+      "}",
+    ]
+}
+
+// it does so in 24 loops inside each other. Each doubles what hangs on the
+// functions that run them, so this never ends if the gc follows those
+pub fn a_long_wasm_call_frees_what_it_drops_test() {
+  let rt =
+    run_wasm_gc(
+      "
+      const x = new WebAssembly.Instance(new WebAssembly.Module(bytes), { js: { hold() {}, live: cells } }).exports;
+      const before = cells();
+      const [sum, after] = x.churn(5000);
+      out.push(sum, after - before < 20000);
+      ",
+    )
+  assert out_lines(rt) == ["210", "true"]
+}
+
+// a few bytes each, nearly all wrong in their types, casts, structs or arrays
+const wrong_wasm_gc_modules =
+  "
+AGFzbQEAAAABDgNgAABgAX8AYAFjAQF/AwIBAgoGAQQAIAALAA4EbmFtZQQHAgABYQEBZg==
+AGFzbQEAAAABDgNgAABfAX8AYAFjAQF/AwIBAgoGAQQAIAALAA4EbmFtZQQHAgABYQEBcw==
+AGFzbQEAAAABDgNgAABfAX8AYAFkAQF/AwIBAgoGAQQAIAALAA4EbmFtZQQHAgABYQEBcw==
+AGFzbQEAAAABCwJfAX8AYAFkAAF/AwIBAQoRAQ8AIAD7AgAAGkIB+wIAAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABDAJfAX8AUAEAXwF/AAALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABDgJQAF8BfwBQAQBfAX4AAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCgJfAX8AYAFkAAADAgEBCgwBCgAgAEEB+wUAAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABCgJfAXgAYAFkAAADAgEBCgsBCQAgAPsCAAAaCwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABCgJfAX8AYAFkAAADAgEBCgsBCQAgAPsDAAAaCwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABCQJfAWRuAGAAAAMCAQEKCAEGAPsBABoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCAJeZG4AYAAAAwIBAQoKAQgAQQH7BwAaCwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABCQJefwBgAWMAAAMCAQEKDQELACAAQQFBAfsOAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABCQJebgFgAWMAAAMCAQEMAQEKEgEQACAAQQFBAUEBQQH7EgAACwsEAQEBYQALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABBQFgAW8AAwIBAAoKAQgAIAD7FG4aCw==
+AGFzbQEAAAABBQFgAW8AAwIBAAoKAQgAIAD7Fm4aCw==
+AGFzbQEAAAABBQFgAXAAAwIBAAoKAQgAIAAgANMaCw==
+AGFzbQEAAAABBgFgAW4BfwMCAQAKFAESAAJkcCAA+xgBAG5sAAsaQQEL
+AGFzbQEAAAABBgFgAW4BfwMCAQAKFAESAAJkbCAA+xgDAG5wAAsaQQEL
+AGFzbQEAAAABBQFfAX8ABggBZAAA+wAACwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABBAFeeAAGDQFkAABBAEEB+wkAAAsLBgEBA2FiYwALBG5hbWUEBAEAAWE=
+AGFzbQEAAAABBAFecAAGDQFkAABBAEEB+woAAAsJBAEBAAAACwRuYW1lBAQBAAFh
+AGFzbQEAAAABBQFfAX8ABg0BfwBBAfsAAPsCAAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAAGCgF/AEEB+xz7HQs=
+AGFzbQEAAAABBQFfAX8ABgoBZAAAQgH7AAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBQFfAX8ABgkBfwBBAfsAAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAAGCgFkbgDQbtBu0ws=
+AGFzbQEAAAABCAJfAX8AYAAAAwIBAQoLAQkA0AD7AgABGgsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABCAJfAX8AYAAAAwIBAQoJAQcA0AD7DxoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCAJfAX8AYAAAAwIBAQoMAQoA0ABBAPsLABoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwBgAAADAgEBCgsBCQDQAPsCAAAaCwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABCAJfAX8AYAAAAwIBAQoLAQkA0AD7AgQAGgsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABBwJefwBgAAADAgEBCgwBCgDQAEEA+wsEGgsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABBwJefwBgAAADAgEBCgoBCADQAPsLABoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwBgAAADAgEBCgsBCQBBAPsIAAIaCwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABBwJefwBgAAADAgEBCg0BCwBBAEIA+wgAAhoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJeeABgAAADAgEBCgwBCgDQAEEA+wsAGgsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABBwJefwBgAAADAgEBCgwBCgDQAEEA+w0AGgsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABBwJefwFgAAADAgEBCg8BDQDQAEEAQgBBAPsQAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABBwJefwBgAAADAgEBCg8BDQDQAEEAQQBBAPsQAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABBwJefwBgAAADAgEBChIBEADQAEEA0ABBAEEA+xEAAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABCgNefwFefgFgAAADAgECChIBEADQAEEA0AFBAEEA+xEAAQsADgRuYW1lBAcCAAFzAQFi
+AGFzbQEAAAABBwJefwFgAAADAgEBDAEAChABDgDQAEEAQQBBAPsSAAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwFgAAADAgEBDAEBChABDgDQAEEAQQBBAPsSAAELCwQBAQFhAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwFgAAADAgEBCQQBAQAAChABDgDQAEEAQQBBAPsTAAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJebwFgAAADAgEBCQQBAQAAChABDgDQAEEAQQBBAPsTAAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJebwFgAAADAgEBCQQBAQAAChABDgDQAEEAQQBBAPsTAAELAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJebwBgAAADAgEBDAEBCg0BCwBBAEEA+wkAABoLCwQBAQFhAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJebwBgAAADAgEBCQQBAQAACg0BCwBBAEEA+woAABoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwBgAAADAgEBCQQBAQAACg0BCwBBAEEA+woAABoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwBgAAADAgEBDAEBCg0BCwBBAEEA+wkAAxoLCwQBAQFhAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJebwFgAAADAgEBDAEBChABDgDQAEEAQQBBAPsSAAALCwQBAQFhAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwBgAAADAgEBDAEBChABDgDQAEEAQQBBAPsSAAALCwQBAQFhAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBAFgAAADAgEACgkBBwBCAPscGgs=
+AGFzbQEAAAABBAFgAAADAgEACgkBBwDQbvsdGgs=
+AGFzbQEAAAABBAFgAAADAgEACgkBBwDQbvsaGgs=
+AGFzbQEAAAABBAFgAAADAgEACgkBBwDQb/sbGgs=
+AGFzbQEAAAABBAFgAAADAgEACgoBCABBAPsUbBoL
+AGFzbQEAAAABBAFgAAADAgEACgoBCADQbvsWBxoL
+AGFzbQEAAAABBQFgAW4AAwIBAAoRAQ8AAmwgAPsYAwBubQALGgs=
+AGFzbQEAAAABBQFgAW4AAwIBAAoRAQ8AAm0gAPsYAwVubQALGgs=
+AGFzbQEAAAABBQFgAW8AAwIBAAoRAQ8AAm0gAPsYAwBubQALGgs=
+AGFzbQEAAAABBQFgAW4AAwIBAAoRAQ8AAm0gAPsZAwBubQALGgs=
+AGFzbQEAAAABBQFgAW4AAwIBAAoQAQ4AAkAgAPsYAwBubQALCw==
+AGFzbQEAAAABCgJgAW4AYAACf20DAgEAChIBEAACASAA+xgDAG5tAAsaGgs=
+AGFzbQEAAAABCAJfAX8AYAAAAwIBAQoMAQoA0ABBAPsFAAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCAJfAX8BYAAAAwIBAQoMAQoA0ABBAPsFAAMLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCAJfAX8BYAAAAwIBAQoMAQoA0ABCAPsFAAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCAJfAX8BYAAAAwIBAQoKAQgAQQD7BQAACwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABCAJfAX8BYAAAAwIBAQoMAQoAQQBCAfsAABoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJefwFgAAADAgEBCgoBCADQAPsWcBoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBQFgAXAAAwIBAAoRAQ8AAnAgAPsYAwBucAALGgs=
+AGFzbQEAAAABCQJfAWRuAGAAAAMCAQEKCAEGAPsBABoLAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCAJeZG4AYAAAAwIBAQoKAQgAQQH7BwAaCwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABBQFgAXAAAwIBAAoKAQgAIADQbdMaCw==
+AGFzbQEAAAABBQFgAXAAAwIBAAoKAQgA0G0gANMaCw==
+AGFzbQEAAAABBQFgAXAAAwIBAAoIAQYA0G3TGgs=
+AGFzbQEAAAABCgNeeAFedwFgAAADAgECChIBEADQAEEA0AFBAEEA+xEAAQsADgRuYW1lBAcCAAFzAQF0
+AGFzbQEAAAABBwJeeABgAAADAgEBCg0BCwDQAEEAQQD7DgALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABBwJeeABgAAADAgEBCgwBCgDQAPsIAJFOGgsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABBAFgAAADAgEACgkBBwDQb/sPGgs=
+AGFzbQEAAAABBgJgAABfAAMCAQAKCAEGANABFAELAA4EbmFtZQQHAgABZgEBcw==
+AGFzbQEAAAABBgJgAABfAAMCAQAEBAFwAAEKCQEHAEEAEQEACwAOBG5hbWUEBwIAAWYBAXM=
+AGFzbQEAAAABBAFgAAADAgEACgkBBwAA+wIHAAs=
+AGFzbQEAAAABCQJfAX8AYAABfwMCAQEKCQEHAAD7AgAACwALBG5hbWUEBAEAAXM=
+AGFzbQEAAAABCAJefwBgAAF/AwIBAQwBAQoLAQkAQQH7CQAAGgsLBAEBAXgACwRuYW1lBAQBAAFz
+AGFzbQEAAAABCQJfAXgAYAABfgMCAQEKCgEIANAA+wMAAAsACwRuYW1lBAQBAAFz
+AGFzbQEAAAABCgJfAWMAAGAAAX4DAgEBCgoBCADQAPsCAAALAAsEbmFtZQQEAQABcw==
+AGFzbQEAAAABCAJeZHAAYAAAAwMCAQEEBAFwAAEJFQMGAEEAC3AB0gALAQABAAVwAdIACwoQAgIACwsAQQBBAfsKAAEaCwAbBG5hbWUBBAEAAWYEBAEAAWEICAIBAWUCAmUy
+AGFzbQEAAAABCAJeZHAAYAAAAwMCAQEJBwEFcAHSAAsKEAICAAsLAEEAQQH7CgAAGgsAGARuYW1lAQQBAAFmBAQBAAFhCAUBAAJlMg==
+"
+
+// a hash of the messages of node 26.15.1
+pub fn wrong_wasm_gc_modules_match_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "const lines = `"
+        <> wrong_wasm_gc_modules
+        <> "`.trim().split('\\n').map((text) => {
+        try { new WebAssembly.Module(Buffer.from(text, 'base64')); return 'ok'; } catch (error) { return error.message; }
+      });
+      let hash = 2166136261;
+      for (const byte of Buffer.from(lines.join('\\n'))) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
+      out.push(lines.length, hash);",
+    )
+  assert out_lines(rt) == ["89", "1561948326"]
+}
+
 // the object is only in a local of the code that waits
 pub fn a_waiting_wasm_call_keeps_its_objects_test() {
   let rt =

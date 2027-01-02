@@ -51613,6 +51613,7 @@ function described(value, itsKind) {
     return Function.prototype.toString.call(value);
   }
   switch (itsKind) {
+    case \"opaque\":
     case \"symbol_object\":
     case \"generator_object\":
     case \"array_iterator\":
@@ -61945,6 +61946,9 @@ const traps = {
   float_unrepresentable: \"float unrepresentable in integer range\",
   table_out_of_bounds: \"table index is out of bounds\",
   elements_out_of_bounds: \"element segment out of bounds\",
+  data_out_of_bounds: \"data segment out of bounds\",
+  array_out_of_bounds: \"array element access out of bounds\",
+  array_too_large: \"requested new array is too large\",
   signature_mismatch: \"function signature mismatch\",
   null_reference: \"dereferencing a null pointer\",
   rethrow_null: \"rethrowing null value\",
@@ -61977,6 +61981,12 @@ function trapped(name) {
   return new RuntimeError(traps[name] ?? name);
 }
 
+function errorOf(name) {
+  const error = trapped(name);
+  if (name !== \"cannot_suspend\") final.add(error);
+  return error;
+}
+
 // --- the functions of instances
 
 const functions = new SafeWeakMap();
@@ -62001,11 +62011,7 @@ const { 0: hooks, 1: jsTagItem } = native.start(
   (value) => (isObject(value) ? functions.get(value) : undefined),
   (item) => hold(ObjectSetPrototypeOf({}, Exception.prototype), Exception, item),
   (thrown) => (isOne(Exception, thrown) ? items.get(thrown) : isFinal(thrown)),
-  (name) => {
-    const error = trapped(name);
-    if (name !== \"cannot_suspend\") final.add(error);
-    return error;
-  },
+  errorOf,
 );
 
 // --- checks
@@ -62090,12 +62096,17 @@ function is64Of(what, descriptor) {
   return name === \"i64\";
 }
 
-const isFunctionType = (type) => type === \"funcref\" || type === \"anyfunc\";
-const notFunction =
-  \"function-typed object must be null (if nullable) or a Wasm function object\";
+// what there is for a reference where none is given
+const nothing = (type) => (type === \"externref\" ? undefined : null);
 
-const isFunctionOrNull = (value) =>
-  value === null || (typeof value === \"function\" && functions.has(value));
+// the value that a table or global of this type gets, if one was given. Programs can't
+// hold references to exceptions, not even null
+function valueOr(type, isGiven, value, what) {
+  if (!isGiven) return nothing(type);
+  if (type === \"exnref\" && value === null)
+    throw new TypeError(`${what}: invalid type (ref null exn)`);
+  return value;
+}
 
 // --- modules
 
@@ -62129,7 +62140,7 @@ function Module(source, _options) {
 function moduleOf(what, source, options, object) {
   const bytes = bytesOf(what, source);
   const asked = askedFor(options);
-  const item = native.compile(bytes);
+  const item = native.compile(hooks, bytes);
   const problem = typeof item === \"string\" ? item : provide(item, asked, object);
   if (problem !== undefined) throw new CompileError(`${what}: ${problem}`);
   return hold(object, Module, item);
@@ -62210,16 +62221,14 @@ ObjectSetPrototypeOf(Module.prototype, AbstractModuleSource.prototype);
 
 // the imports that `builtins: [\"js-string\"]` is for
 
-const illegalCast = () => new RuntimeError(\"illegal cast\");
-
 function string(value) {
-  if (typeof value !== \"string\") throw illegalCast();
+  if (typeof value !== \"string\") throw errorOf(\"illegal_cast\");
   return value;
 }
 
 function codeUnit(text, at, read) {
   const unit = read(string(text), at >>> 0);
-  if (unit === undefined || unit !== unit) throw new RuntimeError(\"string offset out of bounds\");
+  if (unit === undefined || unit !== unit) throw errorOf(\"string offset out of bounds\");
   return unit;
 }
 
@@ -62234,9 +62243,18 @@ const strings = {
     type: \"i32->(ref extern)\",
     call(point) {
       point >>>= 0;
-      if (point > 0x10ffff) throw new RuntimeError(`Invalid code point ${point}`);
+      if (point > 0x10ffff) throw errorOf(`Invalid code point ${point}`);
       return StringFromCodePoint(point);
     },
+  },
+  fromCharCodeArray: {
+    type: \"(ref null chars),i32,i32->(ref extern)\",
+    call: (array, start, end) => native.arrayText(hooks, array, start >>> 0, end >>> 0),
+  },
+  intoCharCodeArray: {
+    type: \"externref,(ref null chars),i32->i32\",
+    call: (text, array, start) =>
+      native.textToArray(hooks, array, start >>> 0, string(text)),
   },
   charCodeAt: {
     type: \"externref,i32->i32\",
@@ -62450,6 +62468,9 @@ prototype(Memory, {
 
 const mostEntries = 10000000;
 
+// the types of references that programs can ask for besides those of functions
+const referenceTypes = [\"externref\", \"anyref\", \"eqref\", \"i31ref\", \"structref\", \"arrayref\"];
+
 function Table(descriptor, _value) {
   needsNew(\"Table\", new.target);
   const what = \"WebAssembly.Table()\";
@@ -62457,28 +62478,20 @@ function Table(descriptor, _value) {
     throw new TypeError(`${what}: Argument 0 must be a table descriptor`);
   const { element } = descriptor;
   const type = `${element}`;
-  if (type !== \"anyfunc\" && type !== \"externref\")
+  if (type !== \"anyfunc\" && !ArrayPrototypeIncludes(referenceTypes, type))
     throw new TypeError(
       `${what}: Descriptor property 'element' must be a WebAssembly reference type`,
     );
   const is64 = is64Of(what, descriptor);
   const initial = initialOf(what, descriptor, mostEntries, is64);
   const maximum = limit(what, descriptor, \"maximum\", initial, longest, is64);
-  let value = arguments[1];
-  if (type === \"anyfunc\" && !isFunctionOrNull((value ??= null)))
+  const value = arguments[1] === undefined ? nothing(type) : arguments[1];
+  const item = native.newTable(hooks, type, initial, maximum, false, is64, value);
+  if (typeof item === \"string\")
     throw new TypeError(
-      `${what}: Argument 2 must be undefined or a value of type compatible with the type of the new table: ${notFunction}.`,
+      `${what}: Argument 2 must be undefined or a value of type compatible with the type of the new table: ${item}.`,
     );
-  hold(this, Table, native.newTable(hooks, type, initial, maximum, false, is64, value));
-}
-
-// an entry for a table, which for functions is null if there is none
-function entry(what, item, args, at, words) {
-  const { 0: type } = native.tableType(item);
-  if (!isFunctionType(type)) return args[at];
-  const value = args.length > at ? args[at] : null;
-  if (!isFunctionOrNull(value)) throw new TypeError(`${what}: Argument 1 ${words}: ${notFunction}`);
-  return value;
+  hold(this, Table, item);
 }
 
 function place(what, item, index) {
@@ -62500,30 +62513,44 @@ prototype(Table, {
   grow(delta) {
     const what = \"WebAssembly.Table.grow()\";
     const item = own(what, Table, this);
-    const { 1: is64 } = native.tableType(item);
+    const { 0: type, 1: is64, 2: needsValue } = native.tableType(item);
     const by = address(`${what}: Argument 0`, delta, is64);
-    const value = entry(what, item, arguments, 1, \"is invalid\");
+    if (needsValue && arguments.length < 2)
+      throw new TypeError(`${what}: Argument 1 must be specified for non-nullable element type`);
+    const problem = `${what}: Argument 1 is invalid`;
+    const value = valueOr(type, arguments.length > 1, arguments[1], problem);
     const before = native.tableSize(item);
-    if (by > mostEntries || !native.tableGrow(hooks, item, by, value))
-      throw new RangeError(`${what}: failed to grow table by ${by}`);
+    const made = native.tableGrow(hooks, item, by > mostEntries ? mostEntries + 1 : by, value);
+    if (typeof made === \"string\") throw new TypeError(`${problem}: ${made}`);
+    if (!made) throw new RangeError(`${what}: failed to grow table by ${by}`);
     return is64 ? BigInt(before) : before;
   },
   set(index) {
     const what = \"WebAssembly.Table.set()\";
     const item = own(what, Table, this);
     const at = place(what, item, index);
-    native.tableSet(hooks, item, at, entry(what, item, arguments, 1, \"is invalid for table\"));
+    const { 0: type, 2: needsValue } = native.tableType(item);
+    if (needsValue && arguments.length < 2)
+      throw new TypeError(`${what}: Table of non-defaultable type ${type} needs explicit element`);
+    const problem = `${what}: Argument 1 is invalid for table`;
+    const value = valueOr(type, arguments.length > 1, arguments[1], problem);
+    const misfit = native.tableSet(hooks, item, at, value);
+    if (misfit !== undefined) throw new TypeError(`${problem}: ${misfit}`);
   },
   get(index) {
     const what = \"WebAssembly.Table.get()\";
     const item = own(what, Table, this);
-    return native.tableGet(hooks, item, place(what, item, index));
+    const at = place(what, item, index);
+    if (native.tableType(item)[0] === \"exnref\")
+      throw new TypeError(`${what}: invalid type exnref`);
+    return native.tableGet(hooks, item, at);
   },
 });
 
 // --- globals
 
 const numberTypes = [\"i32\", \"i64\", \"f32\", \"f64\"];
+const valueTypes = [...numberTypes, ...referenceTypes, \"anyfunc\", \"exnref\"];
 
 function Global(descriptor, _value) {
   needsNew(\"Global\", new.target);
@@ -62537,13 +62564,14 @@ function Global(descriptor, _value) {
     throw new TypeError(`${what}: A global of type 'v128' cannot be created in JavaScript`);
   if (ArrayPrototypeIncludes(numberTypes, type)) {
     value ??= value === undefined ? (type === \"i64\" ? 0n : 0) : value;
-  } else if (type === \"anyfunc\" || type === \"exnref\") {
-    value ??= null;
-    if (!isFunctionOrNull(value)) throw new TypeError(`${what}: ${notFunction}`);
-  } else if (type !== \"externref\") {
+  } else if (ArrayPrototypeIncludes(valueTypes, type)) {
+    value = valueOr(type, arguments.length > 1, value, what);
+  } else {
     throw new TypeError(`${what}: Descriptor property 'value' must be a WebAssembly type`);
   }
-  hold(this, Global, native.newGlobal(hooks, type, isMutable, value));
+  const item = native.newGlobal(hooks, type, isMutable, value);
+  if (typeof item === \"string\") throw new TypeError(`${what}: ${item}`);
+  hold(this, Global, item);
 }
 
 function valueOf(what, item) {
@@ -62568,15 +62596,12 @@ prototype(Global, {
     if (!isMutable)
       throw new TypeError(`${what}: Can't set the value of an immutable global.`);
     if (arguments.length === 0) throw new TypeError(`${what}: Argument 0 is required`);
-    if (isFunctionType(type) && !isFunctionOrNull(value))
-      throw new TypeError(`${what}: ${notFunction}`);
-    native.globalSet(hooks, item, value);
+    const problem = native.globalSet(hooks, item, valueOr(type, true, value, what));
+    if (problem !== undefined) throw new TypeError(`${what}: ${problem}`);
   },
 });
 
 // --- tags and exceptions
-
-const valueTypes = [...numberTypes, \"externref\", \"anyfunc\", \"exnref\"];
 
 function Tag(type) {
   needsNew(\"Tag\", new.target);
@@ -62595,7 +62620,7 @@ function Tag(type) {
       );
     names += `${name}\\0`;
   }
-  hold(this, Tag, native.newTag(names));
+  hold(this, Tag, native.newTag(hooks, names));
 }
 
 const jsTag = hold(ObjectSetPrototypeOf({}, Tag.prototype), Tag, jsTagItem);
@@ -62615,7 +62640,9 @@ function Exception(tag, values) {
     throw new TypeError(
       `${what}: Number of exception values does not match signature length`,
     );
-  hold(this, Exception, native.newException(hooks, item, ...new SafeArrayIterator(list)));
+  const made = native.newException(hooks, item, ...new SafeArrayIterator(list));
+  if (typeof made === \"string\") throw new TypeError(`${what}: ${made}`);
+  hold(this, Exception, made);
   const options = arguments[2];
   if (isObject(options) && options.traceStack) {
     const trace = {};
@@ -62726,8 +62753,8 @@ const functionsOfIt = {
   validate(source) {
     const bytes = bytesOf(\"WebAssembly.validate()\", source);
     const asked = askedFor(arguments[1]);
-    if (asked === undefined) return native.isValid(bytes);
-    const item = native.compile(bytes);
+    if (asked === undefined) return native.isValid(hooks, bytes);
+    const item = native.compile(hooks, bytes);
     return typeof item !== \"string\" && provide(item, asked, {}) === undefined;
   },
   instantiate(source) {

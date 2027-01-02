@@ -74,6 +74,7 @@ function described(value, itsKind) {
     return Function.prototype.toString.call(value);
   }
   switch (itsKind) {
+    case "opaque":
     case "symbol_object":
     case "generator_object":
     case "array_iterator":

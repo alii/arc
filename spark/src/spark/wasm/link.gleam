@@ -3,13 +3,14 @@
 import arc/host.{type Context, Untraced}
 import arc/internal/tree_array
 import arc/internal/tuple_array
-import arc/rt/types.{type JsVal, KBig, KHandle, KNum, classify, mk_string}
+import arc/rt/types.{type JsVal, KBig, KNum, classify, mk_string} as _
 import gleam/bool
 import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import spark/wasm/code.{type Value}
 import spark/wasm/decode
 import spark/wasm/instance.{
@@ -23,18 +24,21 @@ import spark/wasm/module.{
   Declared, FuncExtern, FuncKind, GlobalExtern, GlobalKind, MemoryExtern,
   MemoryKind, Passive, Problem, TableExtern, TableKind, TagExtern, TagKind,
 }
+import spark/wasm/types.{type Known}
 
-/// the module, or what's wrong with it
-pub fn compile(bytes: BitArray) -> Result(Compiled, String) {
+/// the module, or what's wrong with it. Its types are known from then on
+pub fn compile(
+  bytes: BitArray,
+  known: Known,
+) -> Result(#(Compiled, Known), String) {
   use <- bool.guard(bytes == <<>>, Error("BufferSource argument is empty"))
   {
-    use module <- result.try(
-      decode.decode(bytes, fn(module, code, type_) {
+    use #(module, known) <- result.try(
+      decode.decode(bytes, known, fn(module, code, type_) {
         lower.constant(module, code, type_) |> result.replace(Nil)
       }),
     )
     let declared = lower.declared(module)
-    use declared <- result.try(declared)
     let imported =
       tuple_array.size(module.functions) - tuple_array.size(module.bodies)
     use Nil <- result.map(functions(
@@ -44,7 +48,7 @@ pub fn compile(bytes: BitArray) -> Result(Compiled, String) {
       0,
       lower.NoHandling,
     ))
-    Compiled(module:, bytes:, declared:)
+    #(Compiled(module:, bytes:, declared:), known)
   }
   |> result.map_error(fn(problem) {
     problem.message <> " @+" <> int.to_string(problem.offset)
@@ -153,8 +157,9 @@ fn import_one(
   }
   let item = host.read_host(ctx, given.value)
   case type_, item {
-    FuncExtern(type_:), Some(instance.FunctionItem(reference)) ->
-      case reference.type_ == type_ {
+    FuncExtern(type_: wanted), Some(instance.FunctionItem(reference)) -> {
+      let Untraced(signature) = reference.type_
+      case module.descends(signature.defined, from: wanted.defined) {
         True -> {
           let functions = [WasmFunction(reference), ..so_far.functions]
           #(Ok(Imports(..so_far, functions:)), ctx)
@@ -164,8 +169,10 @@ fn import_one(
           ctx,
         )
       }
-    FuncExtern(type_:), _ -> {
+    }
+    FuncExtern(type_: wanted), _ -> {
       let Given(value:, is_suspending:) = given
+      let type_ = wanted.type_
       let function = JsFunction(function: value, type_:, is_suspending:)
       let functions = [function, ..so_far.functions]
       #(Ok(Imports(..so_far, functions:)), ctx)
@@ -178,7 +185,7 @@ fn import_one(
       }
       #(result, ctx)
     }
-    TableExtern(type_: wanted), Some(TableItem(type_:, entries:)) -> {
+    TableExtern(type_: wanted), Some(TableItem(type_:, entries:, ..)) -> {
       let at = int.to_string(index)
       let size = tree_array.size(entries)
       let result = case type_.element == wanted.element {
@@ -214,29 +221,15 @@ fn import_one(
       #(result, ctx)
     }
     GlobalExtern(type_: wanted), _ -> {
-      use <- bool.guard(!fits_global(wanted.value, given.value), #(
-        mismatch(
-          "global import must be a number, valid Wasm reference, or WebAssembly.Global object",
-        ),
-        ctx,
-      ))
-      let #(value, ctx) =
-        instance.to_wasm(ctx, hooks, wanted.value, given.value)
-      case value {
-        Ok(value) -> {
-          let globals = [Fixed(value), ..so_far.globals]
-          #(Ok(Imports(..so_far, globals:)), ctx)
-        }
-        Error(_thrown) -> #(
-          mismatch("imported global does not match the expected type"),
-          ctx,
-        )
+      let #(value, ctx) = global_value(ctx, hooks, wanted.value, given.value)
+      let fixed = fn(value) {
+        Imports(..so_far, globals: [Fixed(value), ..so_far.globals])
       }
+      #(result.map(value, fixed) |> result.try_recover(mismatch), ctx)
     }
-    TagExtern(type_: wanted), Some(TagItem(type_:)) if type_ == wanted -> #(
-      Ok(Imports(..so_far, tags: [given.value, ..so_far.tags])),
-      ctx,
-    )
+    TagExtern(type_: wanted), Some(TagItem(type_:))
+      if type_.defined.id == wanted.defined.id
+    -> #(Ok(Imports(..so_far, tags: [given.value, ..so_far.tags])), ctx)
     TagExtern(..), _ -> #(
       mismatch("imported tag does not match the expected type"),
       ctx,
@@ -246,14 +239,31 @@ fn import_one(
   }
 }
 
-fn fits_global(type_: ValueType, value: JsVal) -> Bool {
-  case type_, classify(value) {
-    module.I32, KNum(_) | module.F32, KNum(_) | module.F64, KNum(_) -> True
-    module.I64, KBig(_) -> True
-    module.Ref(heap: module.AnyExtern, ..), _ -> True
-    module.Ref(..), KHandle(_) -> True
-    module.Ref(..), types.KNull -> True
-    _, _ -> False
+/// of a js value, or why there is none
+fn global_value(
+  ctx: Context(Item),
+  hooks: Hooks,
+  type_: ValueType,
+  value: JsVal,
+) -> #(Result(Value, String), Context(Item)) {
+  let is_number = case classify(value) {
+    KNum(_) -> type_ != module.I64
+    KBig(_) -> type_ == module.I64
+    _ -> False
+  }
+  case type_ {
+    module.Ref(nullable:, heap:) ->
+      instance.referred(ctx, hooks, nullable, heap, value)
+    _ if is_number -> {
+      let #(result, ctx) = instance.to_wasm(ctx, hooks, type_, value)
+      #(result.map_error(result, string.inspect), ctx)
+    }
+    _ -> #(
+      Error(
+        "global import must be a number, valid Wasm reference, or WebAssembly.Global object",
+      ),
+      ctx,
+    )
   }
 }
 
@@ -326,10 +336,10 @@ fn table_problem(size: Int, has: Limits, wanted: Limits) -> Option(String) {
 }
 
 type Start {
-  SetGlobal(index: Int, value: code.Expression)
-  FillNewTable(table: Int, value: code.Expression)
-  PlaceElements(index: Int, table: Int, offset: code.Expression)
-  PlaceData(index: Int, offset: code.Expression)
+  SetGlobal(index: Int, value: code.Function)
+  FillNewTable(table: Int, value: code.Function)
+  PlaceElements(index: Int, table: Int, offset: code.Function)
+  PlaceData(index: Int, offset: code.Function)
   DropElements(index: Int)
 }
 
@@ -354,7 +364,7 @@ pub fn instantiate(
     #(Ok(imports), ctx) -> {
       let #(at, ctx) = new_instance(ctx, hooks, compiled, imports)
       let outcome =
-        instance.enter(ctx, at, can_suspend: False)
+        instance.enter(ctx, at, can_suspend: False, began: ctx.agent.next_id)
         |> initialised(steps(module), _)
       let #(result, ctx) = finished(hooks, outcome)
       case result, module.start {
@@ -362,7 +372,12 @@ pub fn instantiate(
           let instance = instance.instance(ctx, at)
           let reference = instance.reference_in(instance, at, start)
           let #(result, ctx) =
-            instance.enter(ctx, at, can_suspend: False)
+            instance.enter(
+              ctx,
+              at,
+              can_suspend: False,
+              began: ctx.agent.next_id,
+            )
             |> instance.run_reference(reference, [], _)
             |> finished(hooks, _)
           #(result.replace(result, at), ctx)
@@ -451,7 +466,7 @@ fn new_instance(
     list.drop(tuple_array.to_list(module.tables), list.length(tables))
     |> list.map_fold(ctx, fn(ctx, type_: module.TableType) {
       let value = instance.default(type_.element)
-      swap(instance.new_table(ctx, type_, type_.limits.min, value))
+      swap(instance.new_table(ctx, type_, module.types, value))
     })
     |> with_first(tables)
   let #(ctx, tags) =
@@ -506,7 +521,7 @@ fn new_instance(
     own: Own(
       codes: Untraced(tuple_array.from_list(codes)),
       globals: tuple_array.from_list(globals),
-      dropped: [],
+      segments: [],
     ),
   )
   |> InstanceItem

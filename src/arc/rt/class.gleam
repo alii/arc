@@ -271,7 +271,7 @@ fn check_private_add(st: Agent, obj: Handle, pk: PropertyKey) -> Agent {
   case rt_obj.ordinary_own_property(st, obj, pk) {
     Some(_) -> throw_private_double_init(st, text, "")
     None ->
-      case rt_obj.ordinary_is_extensible(st, obj) {
+      case rt_obj.takes_private(st, obj) {
         False ->
           rt_val.throw_type_error(
             st,

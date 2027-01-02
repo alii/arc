@@ -8,14 +8,17 @@
 import arc/host.{type Context, type Untraced, Context, Untraced}
 import arc/internal/tree_array.{type TreeArray}
 import arc/internal/tuple_array.{type TupleArray}
+import arc/rt/arena.{type Arena}
 import arc/rt/buffer as rt_buffer
 import arc/rt/builtins/realm_ops
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/lang
 import arc/rt/types.{
-  type BufferBlock, type Handle, type JsNum, type JsVal, ArrayBufferObj, Bytes,
-  Chunked, Detached, JFloat, LocalBlock, Shared, mk_bigint, mk_bool, mk_int,
-  mk_null, mk_number, mk_object, mk_string, mk_undefined,
+  type Agent, type BufferBlock, type Cell, type Handle, type JsNum, type JsVal,
+  Agent, ArrayBufferObj, Bytes, Chunked, Detached, JFloat, LocalBlock, Shared,
+  mk_bigint, mk_bool, mk_int, mk_null, mk_number, mk_object, mk_string,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bit_array
@@ -24,20 +27,23 @@ import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/set.{type Set}
 import spark/wasm/code.{type Value}
 import spark/wasm/lower
 import spark/wasm/module.{
-  type FuncType, type GlobalType, type Limits, type Module, type TableType,
-  type ValueType,
+  type FuncType, type GlobalType, type HeapType, type Limits, type Module,
+  type Signature, type TableType, type ValueType,
 }
+import spark/wasm/types.{type Known} as _
 
 pub type Item {
   ModuleItem(compiled: Untraced(Compiled))
   MemoryItem(buffer: JsVal, limits: Limits)
-  TableItem(type_: TableType, entries: TreeArray(Value))
+  /// the name is its elements' type as V8 writes it, for errors
+  TableItem(type_: TableType, name: String, entries: TreeArray(Value))
   GlobalItem(type_: GlobalType, value: Value)
-  TagItem(type_: FuncType)
+  TagItem(type_: Signature)
   FunctionItem(reference: Reference)
   ExceptionItem(Exception)
   InstanceItem(Instance)
@@ -51,6 +57,7 @@ pub type Item {
     instance: JsVal,
   )
   HooksItem(Hooks)
+  KnownItem(Untraced(Known))
 }
 
 /// the js functions that make and know the objects that programs see
@@ -69,6 +76,8 @@ pub type Hooks {
     error: JsVal,
     /// the tag of everything else that js throws
     js_tag: JsVal,
+    /// the KnownItem
+    known: JsVal,
   )
 }
 
@@ -88,7 +97,7 @@ pub type Exception {
 
 /// a function of an instance
 pub type Reference {
-  Reference(type_: FuncType, instance: JsVal, index: Int)
+  Reference(type_: Untraced(Signature), instance: JsVal, index: Int)
 }
 
 pub type Function {
@@ -118,13 +127,16 @@ pub type Own {
   Own(
     codes: Untraced(TupleArray(Code)),
     globals: TupleArray(Value),
-    dropped: List(Dropped),
+    segments: List(Segment),
   )
 }
 
-pub type Dropped {
-  DroppedData(Int)
-  DroppedElements(Int)
+/// what has become of those that aren't as the module has them any more
+pub type Segment {
+  DroppedData(index: Int)
+  DroppedElements(index: Int)
+  /// they have structs or arrays, which are made only once
+  MadeElements(index: Int, values: List(Value))
 }
 
 /// a function as Erlang functions, or why there are none yet
@@ -150,8 +162,13 @@ pub type Parts {
     globals: TupleArray(Value),
     tables: TupleArray(TreeArray(Value)),
     codes: TupleArray(Code),
-    dropped: List(Dropped),
+    cells: Arena(Cell),
+    next_id: Int,
+    /// the next_id from which on garbage is to be collected
+    due: Int,
+    segments: List(Segment),
     entered: Entered,
+    /// as `rt_gc.lend` gives its agent
     context: Context(Item),
   )
 }
@@ -163,6 +180,9 @@ pub type Entered {
     instance: Instance,
     tables: TupleArray(TreeArray(Value)),
     can_suspend: Bool,
+    /// the next_id when the run began, whatever else ran in between. Only what was
+    /// made since can be collected, as others that wait may hold the rest
+    began: Int,
   )
 }
 
@@ -172,6 +192,10 @@ fn state(parts: Parts) -> State
 /// with the memory's blocks as arc has them again
 @external(erlang, "spark_wasm_ffi", "parts")
 fn parts(state: State) -> Parts
+
+/// but for the memory, which is as it was when that began
+@external(erlang, "spark_wasm_ffi", "unsettled")
+fn unsettled(state: State) -> Parts
 
 @external(erlang, "erts_debug", "same")
 fn is_same(a: a, b: a) -> Bool
@@ -190,9 +214,10 @@ pub fn enter(
   ctx: Context(Item),
   at: JsVal,
   can_suspend can_suspend: Bool,
+  began began: Int,
 ) -> State {
   let instance = instance(ctx, at)
-  let Own(codes:, globals:, dropped:) = instance.own
+  let Own(codes:, globals:, segments:) = instance.own
   let #(blocks, size, ctx) = case instance.memory {
     Some(memory) -> memory_blocks(ctx, memory)
     None -> #(tree_array.new(), 0, ctx)
@@ -204,6 +229,7 @@ pub fn enter(
     })
   let tables =
     list.map(instance.tables, entries(ctx, _)) |> tuple_array.from_list
+  let rt_gc.Lent(agent:, cells:, next_id:, due:) = rt_gc.lend(ctx.agent, began)
   state(Parts(
     blocks:,
     is_written: False,
@@ -211,14 +237,22 @@ pub fn enter(
     globals:,
     tables:,
     codes: codes.value,
-    dropped:,
-    entered: Entered(at:, instance:, tables:, can_suspend:),
-    context: ctx,
+    cells:,
+    next_id:,
+    due:,
+    segments:,
+    entered: Entered(at:, instance:, tables:, can_suspend:, began:),
+    context: Context(..ctx, agent:),
   ))
 }
 
+fn with_cells(parts: Parts) -> Context(Item) {
+  let Parts(cells:, next_id:, context: ctx, ..) = parts
+  Context(..ctx, agent: Agent(..ctx.agent, cells:, next_id:))
+}
+
 /// what others see is as the code left it from here on
-pub fn leave(state: State) -> Context(Item) {
+pub fn leave(parts: Parts) -> Context(Item) {
   let Parts(
     blocks:,
     is_written:,
@@ -226,10 +260,14 @@ pub fn leave(state: State) -> Context(Item) {
     globals:,
     tables:,
     codes:,
-    dropped:,
+    segments:,
     entered:,
+    cells:,
+    next_id:,
     context: ctx,
-  ) = parts(state)
+    ..,
+  ) = parts
+  let ctx = Context(..ctx, agent: Agent(..ctx.agent, cells:, next_id:))
   let ctx = case is_written, entered.instance.memory {
     True, Some(memory) -> with_blocks(ctx, memory, blocks, size)
     _, _ -> ctx
@@ -256,17 +294,76 @@ pub fn leave(state: State) -> Context(Item) {
   let is_as_before =
     is_same(codes, own.codes.value)
     && is_same(globals, own.globals)
-    && is_same(dropped, own.dropped)
+    && is_same(segments, own.segments)
   case is_as_before {
     True -> ctx
     False -> {
-      let own = Own(codes: Untraced(codes), globals:, dropped:)
+      let own = Own(codes: Untraced(codes), globals:, segments:)
       // a function of it may have been made for js in between
       let instance = Instance(..instance(ctx, entered.at), own:)
       host.write_host(ctx, entered.at, InstanceItem(instance))
     }
   }
 }
+
+/// Called by name from spark_wasm_ffi once there are enough new objects in the heap.
+/// `held` are those that the running code has in its variables, or that what waits
+/// for it has
+pub fn collected(state: State, held: List(Handle)) -> State {
+  let parts = unsettled(state)
+  let Parts(entered:, tables:, ..) = parts
+  let began = entered.began
+  let ctx = with_cells(parts)
+  case rt_gc.put_off(ctx.agent, began) {
+    Some(agent) -> after_collection(state, agent, entered, ctx)
+    None -> {
+      // so that it sees what tables and globals have now
+      let ctx = leave(parts)
+      let held = rt_gc.push_refs(entered.at, held)
+      let agent = rt_gc.collect_in_run(ctx.agent, held, began)
+      let instance = instance(Context(..ctx, agent:), entered.at)
+      after_collection(
+        state,
+        agent,
+        Entered(..entered, instance:, tables:),
+        ctx,
+      )
+    }
+  }
+}
+
+fn after_collection(
+  state: State,
+  agent: Agent,
+  entered: Entered,
+  ctx: Context(Item),
+) -> State {
+  let rt_gc.Lent(agent:, cells:, due:, ..) = rt_gc.lend(agent, entered.began)
+  with_collected(state, cells, due, entered, Context(..ctx, agent:))
+}
+
+@external(erlang, "spark_wasm_ffi", "after_collection")
+fn with_collected(
+  state: State,
+  cells: Arena(Cell),
+  due: Int,
+  entered: Entered,
+  context: Context(Item),
+) -> State
+
+/// for spark_wasm_ffi too. When to collect, now that there is something with so many
+/// elements
+pub fn weighed(
+  ctx: Context(Item),
+  entered: Entered,
+  elements: Int,
+) -> #(Int, Context(Item)) {
+  let agent = agent_weighed(ctx.agent, elements)
+  #(rt_gc.lend(agent, entered.began).due, Context(..ctx, agent:))
+}
+
+@external(erlang, "arc_rt_store_ffi", "weighed")
+fn agent_weighed(agent: Agent, elements: Int) -> Agent
 
 fn entries(ctx: Context(Item), table: JsVal) -> TreeArray(Value) {
   let assert TableItem(entries:, ..) = read(ctx, table)
@@ -278,19 +375,21 @@ pub fn with_entries(
   table: JsVal,
   entries: TreeArray(Value),
 ) -> Context(Item) {
-  let assert TableItem(type_:, ..) = read(ctx, table)
-  host.write_host(ctx, table, TableItem(type_:, entries:))
+  let assert TableItem(type_:, name:, ..) = read(ctx, table)
+  host.write_host(ctx, table, TableItem(type_:, name:, entries:))
 }
 
-/// with this many entries, which are all that value
+/// with entries that are all that value. The module's types are for its name
 pub fn new_table(
   ctx: Context(Item),
   type_: TableType,
-  size: Int,
+  types: TupleArray(module.TypeDef),
   value: Value,
 ) -> #(JsVal, Context(Item)) {
+  let size = type_.limits.min
   let assert Ok(entries) = grown(tree_array.new(), size, value, size)
-  host.alloc_host_object(ctx, TableItem(type_:, entries:), None)
+  let name = module.type_name(types, Some(type_.element))
+  host.alloc_host_object(ctx, TableItem(type_:, name:, entries:), None)
 }
 
 /// with so many more entries, unless that's more than `most`
@@ -472,15 +571,15 @@ fn with_zeros(blocks: Blocks, size: Int) -> Blocks
 /// called by name from spark_wasm_ffi, like all of those below that have a state
 /// or Entered
 pub fn grow_running(state: State, by: Int) -> #(Value, State) {
-  let entered = parts(state).entered
-  let assert Some(memory) = entered.instance.memory
-  let #(before, ctx) = grow_memory(leave(state), memory, by)
+  let parts = parts(state)
+  let assert Some(memory) = parts.entered.instance.memory
+  let #(before, ctx) = grow_memory(leave(parts), memory, by)
   let value = case before, read(ctx, memory) {
     Some(before), _ -> integer(before)
     None, MemoryItem(limits: module.Limits(is_64: True, ..), ..) -> integer(-1)
     None, _ -> integer(0xffffffff)
   }
-  #(value, enter(ctx, entered.at, can_suspend: entered.can_suspend))
+  #(value, enter_again(parts.entered, ctx))
 }
 
 // --- what the running code asks about its instance
@@ -505,7 +604,7 @@ pub fn data(entered: Entered, index: Int) -> BitArray {
 
 pub type ElementValues {
   Functions(indices: List(Int))
-  Expressions(List(code.Expression))
+  Expressions(List(code.Function))
 }
 
 pub fn elements(entered: Entered, index: Int) -> ElementValues {
@@ -522,7 +621,7 @@ pub fn constant(
   module: Module,
   code: module.Code,
   type_: ValueType,
-) -> code.Expression {
+) -> code.Function {
   let assert Ok(value) = lower.constant(module, code, type_)
   value
 }
@@ -537,7 +636,7 @@ pub fn reference_in(instance: Instance, at: JsVal, index: Int) -> Reference {
     Some(JsFunction(..)) | None -> {
       let functions = instance.compiled.value.module.functions
       let type_ = tuple_array.get_unchecked(index, functions)
-      Reference(type_:, instance: at, index:)
+      Reference(type_: Untraced(type_), instance: at, index:)
     }
   }
 }
@@ -555,26 +654,25 @@ pub fn exception(
   index: Int,
   values: List(Value),
 ) -> Exception {
-  let type_ = tuple_array.get_unchecked(index, module(entered).tags)
+  let signature = tuple_array.get_unchecked(index, module(entered).tags)
+  let type_ = signature.type_
   Exception(tag: tag(entered, index), type_:, values:, thrown: None)
 }
 
-fn table_type(ctx: Context(Item), entered: Entered, index: Int) -> TableType {
-  let assert Ok(table) = list.first(list.drop(entered.instance.tables, index))
-  let assert TableItem(type_:, ..) = read(ctx, table)
+fn table_type(state: State, index: Int) -> TableType {
+  let parts = unsettled(state)
+  let tables = parts.entered.instance.tables
+  let assert Ok(table) = list.first(list.drop(tables, index))
+  let assert TableItem(type_:, ..) = read(with_cells(parts), table)
   type_
 }
 
-pub fn most_entries(ctx: Context(Item), entered: Entered, index: Int) -> Int {
-  option.unwrap(table_type(ctx, entered, index).limits.max, 0xffffffff)
+pub fn most_entries(state: State, index: Int) -> Int {
+  option.unwrap(table_type(state, index).limits.max, 0xffffffff)
 }
 
-pub fn no_room_in_table(
-  ctx: Context(Item),
-  entered: Entered,
-  index: Int,
-) -> Value {
-  case table_type(ctx, entered, index).limits.is_64 {
+pub fn no_room_in_table(state: State, index: Int) -> Value {
+  case table_type(state, index).limits.is_64 {
     True -> integer(-1)
     False -> integer(0xffffffff)
   }
@@ -582,8 +680,14 @@ pub fn no_room_in_table(
 
 /// another instance's code goes on
 pub fn switch(state: State, at: JsVal) -> State {
-  let can_suspend = parts(state).entered.can_suspend
-  enter(leave(state), at, can_suspend:)
+  let parts = parts(state)
+  enter_again(Entered(..parts.entered, at:), leave(parts))
+}
+
+/// after the run did something outside
+fn enter_again(entered: Entered, ctx: Context(Item)) -> State {
+  let Entered(at:, can_suspend:, began:, ..) = entered
+  enter(ctx, at, can_suspend:, began:)
 }
 
 // --- calling js
@@ -594,15 +698,15 @@ pub fn call_js(
   type_: FuncType,
   arguments: List(Value),
 ) -> #(Result(List(Value), Exception), State) {
-  let entered = parts(state).entered
-  let hooks = entered.instance.hooks
-  let #(result, ctx) = called(leave(state), hooks, function, type_, arguments)
+  let parts = parts(state)
+  let hooks = parts.entered.instance.hooks
+  let #(result, ctx) = called(leave(parts), hooks, function, type_, arguments)
   let #(result, ctx) = case result {
     Ok(result) -> results_to_wasm(ctx, hooks, type_, result)
     Error(thrown) -> #(Error(thrown), ctx)
   }
   let #(result, ctx) = or_exception(ctx, hooks, result)
-  #(result, enter(ctx, entered.at, can_suspend: entered.can_suspend))
+  #(result, enter_again(parts.entered, ctx))
 }
 
 fn called(
@@ -643,9 +747,10 @@ pub fn call_suspending(
   type_: FuncType,
   arguments: List(Value),
 ) -> #(Suspending, State) {
-  let entered = parts(state).entered
+  let parts = parts(state)
+  let entered = parts.entered
   let hooks = entered.instance.hooks
-  let ctx = leave(state)
+  let ctx = leave(parts)
   let #(result, ctx) = case entered.can_suspend {
     True -> called(ctx, hooks, function, type_, arguments)
     False -> {
@@ -661,7 +766,7 @@ pub fn call_suspending(
       #(Failed(exception), ctx)
     }
   }
-  #(answer, enter(ctx, entered.at, can_suspend: entered.can_suspend))
+  #(answer, enter_again(entered, ctx))
 }
 
 /// what js threw, as the code sees it
@@ -763,7 +868,7 @@ fn round_f32(value: Value) -> Value
 /// what a variable of this type starts with
 pub fn default(type_: ValueType) -> Value {
   case type_ {
-    module.I32 | module.I64 -> integer(0)
+    module.I32 | module.I64 | module.V128 -> integer(0)
     module.F32 | module.F64 -> from_number(JFloat(0.0))
     module.Ref(..) -> null()
   }
@@ -771,15 +876,17 @@ pub fn default(type_: ValueType) -> Value {
 
 /// whether js can call functions of this type, and be called as one
 fn crosses(type_: FuncType) -> Bool {
-  let is_exception = fn(type_) {
-    case type_ {
-      module.Ref(heap: module.AnyExn, ..)
-      | module.Ref(heap: module.NoExn, ..) -> True
-      _ -> False
-    }
+  all_cross(type_.params) && all_cross(type_.results)
+}
+
+fn all_cross(types: List(ValueType)) -> Bool {
+  case types {
+    [] -> True
+    [module.V128, ..]
+    | [module.Ref(heap: module.AnyExn, ..), ..]
+    | [module.Ref(heap: module.NoExn, ..), ..] -> False
+    [_, ..types] -> all_cross(types)
   }
-  !list.any(type_.params, is_exception)
-  && !list.any(type_.results, is_exception)
 }
 
 const is_incompatible = "type incompatibility when transforming from/to JS"
@@ -800,12 +907,14 @@ pub fn to_js(
     module.I32 -> #(mk_int(signed(as_integer(value))), ctx)
     module.I64 -> #(mk_bigint(as_integer(value)), ctx)
     module.F32 | module.F64 -> #(mk_number(as_number(value)), ctx)
-    module.Ref(heap: module.AnyExtern, ..)
-    | module.Ref(heap: module.NoExtern, ..) -> #(as_js(value), ctx)
-    module.Ref(..) ->
-      case value == null() {
-        True -> #(mk_null(), ctx)
-        False -> js_function(ctx, hooks, as_reference(value))
+    // no function with it can be called from js, or calls it
+    module.V128 -> #(mk_undefined(), ctx)
+    module.Ref(heap:, ..) ->
+      case module.top(heap), value == null() {
+        _, True -> #(mk_null(), ctx)
+        module.AnyFunc, False -> js_function(ctx, hooks, as_reference(value))
+        // structs and arrays are js objects already, and small integers numbers
+        _, False -> #(as_js(value), ctx)
       }
   }
 }
@@ -852,7 +961,7 @@ pub fn js_function(
   hooks: Hooks,
   reference: Reference,
 ) -> #(JsVal, Context(Item)) {
-  let Reference(type_:, instance: at, index:) = reference
+  let Reference(type_: Untraced(signature), instance: at, index:) = reference
   let made = instance(ctx, at).made
   case dict.get(made, index) {
     Ok(function) -> #(function, ctx)
@@ -860,7 +969,7 @@ pub fn js_function(
       let #(item, ctx) =
         host.alloc_host_object(ctx, FunctionItem(reference), None)
       let name = mk_string(int.to_string(index))
-      let arity = mk_int(list.length(type_.params))
+      let arity = mk_int(list.length(signature.type_.params))
       let #(function, ctx) = asked(ctx, hooks.function, [item, name, arity])
       let instance = instance(ctx, at)
       let made = dict.insert(instance.made, index, function)
@@ -975,40 +1084,165 @@ fn converted(
       let #(number, agent) = rt_val.to_number(ctx.agent, value)
       #(from_number(number), Context(..ctx, agent:))
     }
+    module.V128 -> rt_val.throw_type_error(ctx.agent, is_incompatible)
     module.Ref(nullable:, heap:) ->
-      case value == mk_null() {
-        True if nullable -> #(null(), ctx)
-        True -> cannot_cross(ctx)
-        False -> referred(ctx, hooks, heap, value)
+      case referred(ctx, hooks, nullable, heap, value) {
+        #(Ok(value), ctx) -> #(value, ctx)
+        #(Error(_why), ctx) ->
+          rt_val.throw_type_error(ctx.agent, is_incompatible)
       }
   }
 }
 
-fn cannot_cross(ctx: Context(Item)) -> a {
-  rt_val.throw_type_error(ctx.agent, is_incompatible)
-}
-
-fn referred(
+/// what js gives for a reference of that type, or why it can't be one, in V8's words
+pub fn referred(
   ctx: Context(Item),
   hooks: Hooks,
-  heap: module.HeapType,
+  nullable: Bool,
+  heap: HeapType,
   value: JsVal,
-) -> #(Value, Context(Item)) {
+) -> #(Result(Value, String), Context(Item)) {
+  let is_null = value == mk_null()
+  use <- bool.guard(is_null && nullable, #(Ok(null()), ctx))
   case heap {
-    module.AnyExtern -> #(from_js(value), ctx)
-    module.AnyFunc | module.FuncOf(_) -> {
-      let #(item, ctx) = asked(ctx, hooks.item_of, [value])
-      case host.read_host(ctx, item), heap {
-        Some(FunctionItem(reference)), module.FuncOf(type_)
-          if reference.type_ != type_
-        -> cannot_cross(ctx)
-        Some(FunctionItem(reference)), _ -> #(from_reference(reference), ctx)
-        _, _ -> cannot_cross(ctx)
+    module.Any | module.AnyExtern if is_null -> #(
+      Error("null is not allowed for (ref " <> short_name(heap) <> ")"),
+      ctx,
+    )
+    module.AnyExtern -> #(Ok(from_js(value)), ctx)
+    module.Any | module.Eq | module.I31 | module.AnyStruct | module.AnyArray -> {
+      let value = of_any(from_js(value))
+      let wanted = code.Test(heap:, nullable: False)
+      case is_one_of(wanted, value, ctx.agent.cells) {
+        True -> #(Ok(value), ctx)
+        False -> #(misfit(heap), ctx)
       }
     }
-    module.NoFunc | module.NoExtern | module.NoExn | module.AnyExn ->
-      cannot_cross(ctx)
+    module.AnyFunc ->
+      case function(ctx, hooks, value) {
+        #(Some(reference), ctx) -> #(Ok(from_reference(reference)), ctx)
+        #(None, ctx) -> #(misfit(heap), ctx)
+      }
+    module.Of(wanted) ->
+      case function(ctx, hooks, value), defined(ctx, value) {
+        #(Some(reference), ctx), _ -> {
+          let Untraced(signature) = reference.type_
+          case module.descends(signature.defined, from: wanted) {
+            True -> #(Ok(from_reference(reference)), ctx)
+            False -> #(
+              Error(
+                "assigned exported function has to be a subtype of the expected type",
+              ),
+              ctx,
+            )
+          }
+        }
+        #(None, ctx), Some(defined) ->
+          case module.descends(defined, from: wanted) {
+            True -> #(Ok(from_js(value)), ctx)
+            False -> #(Error("object is not a subtype of expected type"), ctx)
+          }
+        #(None, ctx), None -> #(misfit(heap), ctx)
+      }
+    module.AnyExn -> {
+      let none = tuple_array.from_list([])
+      let type_ = module.Ref(nullable: is_null, heap:)
+      #(Error("invalid type " <> module.type_name(none, Some(type_))), ctx)
+    }
+    module.NoAny
+    | module.NoFunc
+    | module.NoExtern
+    | module.NoExn
+    | module.InGroup(_) -> #(misfit(heap), ctx)
   }
+}
+
+fn short_name(heap: HeapType) -> String {
+  module.heap_name(tuple_array.from_list([]), heap)
+}
+
+fn misfit(heap: HeapType) -> Result(a, String) {
+  let must = " object must be null (if nullable)"
+  Error(case heap {
+    module.AnyFunc -> "function-typed" <> must <> " or a Wasm function object"
+    module.Eq ->
+      "eqref"
+      <> must
+      <> ", or a wasm struct/array, or a Number that fits in i31ref range"
+    module.I31 -> "i31ref" <> must <> " or a Number that fits in i31ref range"
+    module.AnyStruct -> "structref" <> must <> " or a wasm struct"
+    module.AnyArray -> "arrayref" <> must <> " or a wasm array"
+    module.NoAny | module.NoFunc | module.NoExtern | module.NoExn ->
+      "only null allowed for null types"
+    _ -> "JS object does not match expected wasm type"
+  })
+}
+
+/// the function of an instance that js has an object for
+fn function(
+  ctx: Context(Item),
+  hooks: Hooks,
+  value: JsVal,
+) -> #(Option(Reference), Context(Item)) {
+  let #(item, ctx) = asked(ctx, hooks.item_of, [value])
+  case host.read_host(ctx, item) {
+    Some(FunctionItem(reference)) -> #(Some(reference), ctx)
+    _ -> #(None, ctx)
+  }
+}
+
+/// a js value as code has it where anything can be
+@external(erlang, "spark_wasm_objects_ffi", "of_any")
+fn of_any(value: Value) -> Value
+
+/// for all types but those of functions
+@external(erlang, "spark_wasm_objects_ffi", "is_one_of")
+fn is_one_of(wanted: code.Test, value: Value, cells: Arena(Cell)) -> Bool
+
+/// the text in an array of i16, or what trap it is
+pub fn text(
+  ctx: Context(Item),
+  array: JsVal,
+  from: Int,
+  to: Int,
+) -> Result(String, String) {
+  text_in(array, from, to, ctx.agent.cells)
+}
+
+@external(erlang, "spark_wasm_objects_ffi", "text")
+fn text_in(
+  array: JsVal,
+  from: Int,
+  to: Int,
+  cells: Arena(Cell),
+) -> Result(String, String)
+
+/// with a text from that place on, and how long it is
+pub fn with_text(
+  ctx: Context(Item),
+  array: JsVal,
+  at: Int,
+  text: String,
+) -> Result(#(Int, Context(Item)), String) {
+  let agent = ctx.agent
+  use #(length, cells) <- result.map(put_text(array, at, text, agent.cells))
+  #(length, Context(..ctx, agent: Agent(..agent, cells:)))
+}
+
+@external(erlang, "spark_wasm_objects_ffi", "with_text")
+fn put_text(
+  array: JsVal,
+  at: Int,
+  text: String,
+  cells: Arena(Cell),
+) -> Result(#(Int, Arena(Cell)), String)
+
+/// what type of struct or array it is
+@external(erlang, "spark_wasm_objects_ffi", "defined")
+fn defined_as(value: JsVal, cells: Arena(Cell)) -> Option(module.Defined)
+
+fn defined(ctx: Context(Item), value: JsVal) -> Option(module.Defined) {
+  defined_as(value, ctx.agent.cells)
 }
 
 @external(erlang, "spark_wasm_numbers_ffi", "wrapped_64")
@@ -1059,12 +1293,13 @@ pub fn call(
   arguments: List(JsVal),
   can_suspend can_suspend: Bool,
 ) -> #(Result(Called, JsVal), Context(Item)) {
-  let Reference(type_:, instance:, index:) = reference
+  let Reference(type_: Untraced(signature), instance:, index:) = reference
+  let type_ = signature.type_
   use <- bool.lazy_guard(!crosses(type_), fn() { incompatible(ctx) })
   case all_to_wasm(ctx, hooks, type_.params, arguments) {
     #(Error(thrown), ctx) -> #(Error(thrown), ctx)
     #(Ok(arguments), ctx) ->
-      enter(ctx, instance, can_suspend:)
+      enter(ctx, instance, can_suspend:, began: ctx.agent.next_id)
       |> run(index, arguments, _)
       |> outcome(hooks, type_)
   }
@@ -1083,7 +1318,7 @@ pub fn resume(
     Error(thrown) -> #(Error(thrown), ctx)
   }
   let #(values, ctx) = or_exception(ctx, hooks, values)
-  let state = enter(ctx, at, can_suspend: True)
+  let state = enter(ctx, at, can_suspend: True, began: ctx.agent.next_id)
   case values {
     Ok(values) -> resume_with(values, frames.value, state)
     Error(exception) -> resume_thrown(exception, frames.value, state)
@@ -1097,7 +1332,8 @@ pub fn outcome(
   hooks: Hooks,
   type_: FuncType,
 ) -> #(Result(Called, JsVal), Context(Item)) {
-  let ctx = leave(outcome.state)
+  let parts = parts(outcome.state)
+  let ctx = leave(parts)
   case outcome {
     Done(values:, ..) -> {
       let #(result, ctx) = results_to_js(ctx, hooks, type_, values)
@@ -1111,8 +1347,8 @@ pub fn outcome(
       let #(thrown, ctx) = error(ctx, hooks, name)
       #(Error(thrown), ctx)
     }
-    Suspended(promise:, type_: awaited, frames:, held:, state:) -> {
-      let instance = parts(state).entered.at
+    Suspended(promise:, type_: awaited, frames:, held:, ..) -> {
+      let instance = parts.entered.at
       let frames = Untraced(frames)
       let #(item, ctx) =
         StackItem(frames:, held:, awaited:, type_:, instance:)
