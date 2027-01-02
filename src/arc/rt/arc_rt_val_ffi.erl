@@ -11,7 +11,7 @@
     strict_eq/2, same_value_zero/2,
     property_key_of/1, map_key/1, map_key_value/1,
     js_format_float/1,
-    to_string/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
+    to_primitive/3, to_string/2, to_js_string/2, to_number/2, to_integer_or_infinity/2, to_length/2,
     string_to_number/1,
     is_neg_zero/1, float_same_term/2, is_miss/1
 ]).
@@ -185,6 +185,9 @@ mk_object(H) -> H.
 mk_tdz() -> js_tdz.
 
 %% hot heads of the val.gleam coercions, the rest calls back into it by name
+to_primitive(St, {?HANDLE_TAG, _} = V, Hint) -> arc_rt_to_primitive_ffi:object(St, V, Hint);
+to_primitive(St, V, _) when V =/= js_tdz -> {V, St}.
+
 to_string(St, V) when is_binary(V) -> {V, St};
 to_string(St, {?STR_TAG, B, _, _}) -> {B, St};
 to_string(St, V) when is_integer(V) -> {integer_to_binary(V), St};
