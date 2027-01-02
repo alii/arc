@@ -71,7 +71,7 @@ fn roots_with(
     global_epoch: _,
     ops: _,
     microtasks:,
-    pinned_roots:,
+    roots: types.Roots(pinned:, fresh:, host:, seen:),
     meta: types.StoreMeta(
       gc_threshold: _,
       live_count: _,
@@ -100,7 +100,8 @@ fn roots_with(
       kept: _,
       // pinned when made
       template_objects: _,
-      host_fns:,
+      // what they hold is in roots
+      host_fns: _,
       realms:,
       import_hook:,
       waiters:,
@@ -114,7 +115,11 @@ fn roots_with(
       held_for_job:,
     ),
   ) = st.store
-  let acc = push_refs(async_context_mapping, set.to_list(pinned_roots))
+  let acc = case full {
+    True -> pinned
+    False -> fresh
+  }
+  let acc = push_refs(async_context_mapping, set.to_list(acc))
   let acc =
     list.fold(unhandled_rejections, acc, fn(acc, rejection) {
       push_refs(rejection.context, [rejection.promise, ..acc])
@@ -126,9 +131,14 @@ fn roots_with(
     HeldForJob(fresh:, ..) -> list.append(fresh, acc)
   }
   let acc = push_refs(jobs(microtasks), acc)
-  let acc = push_refs(dict.values(host_fns), acc)
-  let acc = push_refs(import_hook, acc)
+  let acc = list.append(host, acc)
   let acc = push_refs(waiters, acc)
+  // what didn't change holds only old cells
+  use <- bool.guard(
+    !full && seen == Some(#(st.realm, realms, import_hook)),
+    acc,
+  )
+  let acc = push_refs(import_hook, acc)
   // registry copy of the current realm may be stale
   let realms = dict.insert(realms, st.realm.id, st.realm)
   dict.fold(realms, acc, fn(acc, _id, realm) {
@@ -136,6 +146,13 @@ fn roots_with(
       push_refs(types.lexical_global_value(binding), acc)
     })
   })
+}
+
+// for the next minor gc, which passes over all that this one saw
+fn roots_seen(st: Agent) -> types.Roots {
+  let Store(roots:, meta:, ..) = st.store
+  let seen = Some(#(st.realm, meta.realms, meta.import_hook))
+  types.Roots(..roots, fresh: set.new(), seen:)
 }
 
 // exhaustive, no wildcard: a new variant must be traced; called by name from
@@ -440,16 +457,13 @@ pub fn hold_roots(st: Agent, held: List(JsVal)) -> #(List(Int), Agent) {
   let store = st.store
   let ids =
     list.fold(held, [], fn(acc, v) { push_refs(v, acc) })
-    |> list.filter(fn(id) { !set.contains(store.pinned_roots, id) })
+    |> list.filter(fn(id) { !set.contains(store.roots.pinned, id) })
     |> list.unique
-  let pinned = list.fold(ids, store.pinned_roots, set.insert)
-  #(ids, Agent(..st, store: Store(..store, pinned_roots: pinned)))
+  #(ids, rt_store.pin_ids(st, ids))
 }
 
 pub fn release_roots(st: Agent, ids: List(Int)) -> Agent {
-  let store = st.store
-  let pinned = list.fold(ids, store.pinned_roots, set.delete)
-  Agent(..st, store: Store(..store, pinned_roots: pinned))
+  rt_store.unpin_ids(st, ids)
 }
 
 /// how many cells a run that something waits for makes before it may collect.
@@ -591,7 +605,7 @@ pub fn keep_all(st: Agent) -> Agent {
       cells: st.cells,
       weak_ids: arena.fold(push_weak, [], st.cells),
       count: meta.live_count,
-      pins: set.size(st.store.pinned_roots),
+      pins: set.size(st.store.roots.pinned),
     )
   rt_store.with_meta(st, types.StoreMeta(..meta, kept:))
 }
@@ -631,6 +645,7 @@ fn collect_above_kept(
     callees: keep_callees(st.callees, cells),
     store: Store(
       ..store,
+      roots: roots_seen(st),
       ics: dict.filter(store.ics, fn(_, entry) { is_read_ic(entry) }),
       plain_write_protos: dict.new(),
       microtasks: list.fold(
@@ -797,6 +812,7 @@ fn collect_minor(st: Agent, extra_roots: List(Handle), w: Int) -> Agent {
     gc_at: st.next_id + thresholds * meta.gc_threshold,
     store: Store(
       ..store,
+      roots: roots_seen(st),
       microtasks: list.fold(
         cleanups,
         job_queue_aged(store.microtasks),
@@ -859,6 +875,7 @@ fn collect_run(st: Agent, extra_roots: List(Handle), began: Int) -> Agent {
     gc_at: st.next_id + meta.gc_threshold,
     store: Store(
       ..store,
+      roots: roots_seen(st),
       microtasks: list.fold(
         cleanups,
         job_queue_aged(store.microtasks),
@@ -913,10 +930,13 @@ fn collect_above(
   let cells = st.cells
   let roots =
     list.fold(extra_roots, roots_with(st, jobs, full:), fn(a, h) { [h.id, ..a] })
-  // less the pins from before keeping, which every engine has
-  let held =
-    list.length(roots)
-    - int.min(st.store.meta.kept.pins, set.size(st.store.pinned_roots))
+  let held = case full {
+    // less the pins from before keeping, which every engine has
+    True ->
+      list.length(roots)
+      - int.min(st.store.meta.kept.pins, set.size(st.store.roots.pinned))
+    False -> list.length(roots)
+  }
   let older = arena.diff_below(w, before, cells)
   let #(roots, weak) = {
     use #(acc, weak), id <- list.fold(older, #(roots, weak))

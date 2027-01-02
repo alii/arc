@@ -33,7 +33,7 @@
 -define(STORE_PLAIN_WRITE_PROTOS, 6).
 -define(STORE_GLOBAL_EPOCH, 7).
 -define(STORE_OPS, 8).
--define(STORE_PINNED_ROOTS, 10).
+-define(STORE_ROOTS, 10).
 -define(STORE_META, 11).
 -define(STORE_SIZE, 11).
 -define(STOREMETA_PLAIN_INDEX_PROTOS, 12).

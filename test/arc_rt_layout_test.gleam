@@ -208,7 +208,12 @@ pub fn store_test() {
   let store =
     Store(
       ..base,
-      pinned_roots: set.from_list([3]),
+      roots: types.Roots(
+        pinned: set.from_list([3]),
+        fresh: set.new(),
+        host: [],
+        seen: None,
+      ),
       shapes: dict.from_list([#(7, desc)]),
       next_shape: 15,
       ics: dict.from_list([
@@ -222,7 +227,7 @@ pub fn store_test() {
     )
   assert tag_of(store) == tag("STORE_TAG")
   assert size_of(store) == idx("STORE_SIZE")
-  assert at(store, "STORE_PINNED_ROOTS") == dyn(store.pinned_roots)
+  assert at(store, "STORE_ROOTS") == dyn(store.roots)
   assert at(store, "STORE_SHAPES") == dyn(store.shapes)
   assert at(store, "STORE_NEXT_SHAPE") == dyn(15)
   assert at(store, "STORE_ICS") == dyn(store.ics)

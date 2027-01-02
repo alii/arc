@@ -2250,8 +2250,22 @@ pub type Store {
     global_epoch: Int,
     ops: JsOps,
     microtasks: JobQueue,
-    pinned_roots: Set(Int),
+    roots: Roots,
     meta: StoreMeta,
+  )
+}
+
+/// what stays alive although no cell or variable may hold it
+pub type Roots {
+  Roots(
+    // until it is released
+    pinned: Set(Int),
+    // those of them made since the last gc, all that a minor one has to know of
+    fresh: Set(Int),
+    // what the host's functions hold, and they never go
+    host: List(Int),
+    // the realms and the import hook as the last gc saw them
+    seen: Option(#(Realm, Dict(Int, Realm), Option(HostFnEntry))),
   )
 }
 
