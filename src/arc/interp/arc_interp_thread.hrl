@@ -61,9 +61,6 @@
                           unit}).
 -record(frame_info, {name, unit_id, line}).
 
-%% limits.max_call_depth
--define(MAX_CALL_DEPTH, 10000).
-
 -define(CLOSURE_OF(Kind),
         #s_closure{template = Kind#bytecode_fn.template, env = Kind#bytecode_fn.env,
                    home_object = Kind#bytecode_fn.home_object, unit = Kind#bytecode_fn.unit}).

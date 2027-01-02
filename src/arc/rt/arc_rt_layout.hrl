@@ -17,11 +17,14 @@
 %% as arc@rt@gc:nested_room
 -define(NESTED_ROOM, 4096).
 -define(AGENT_PROP_SEQ, 5).
+-define(AGENT_CALL_DEPTH, 6).
 -define(AGENT_REALM, 8).
 -define(AGENT_STORE, 9).
 -define(AGENT_REGEXP_STATICS, 10).
 -define(AGENT_GLOBALS, 11).
 -define(AGENT_SIZE, 11).
+%% limits.max_call_depth
+-define(MAX_CALL_DEPTH, 10000).
 
 %% arc@rt@gc:watch
 -define(WATCH_TAG, watch).

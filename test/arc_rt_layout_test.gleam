@@ -187,7 +187,14 @@ fn no_flags() -> FnFlags {
 
 pub fn agent_test() {
   let third = arena.first_id + 3
-  let st = types.Agent(..seeded(), next_id: 13, gc_at: 14, prop_seq: 16)
+  let st =
+    types.Agent(
+      ..seeded(),
+      next_id: 13,
+      gc_at: 14,
+      prop_seq: 16,
+      call_depth: 17,
+    )
   assert tag_of(st) == tag("AGENT_TAG")
   assert size_of(st) == idx("AGENT_SIZE")
   assert at(st, "AGENT_STORE") == dyn(st.store)
@@ -197,6 +204,7 @@ pub fn agent_test() {
   assert at(st, "AGENT_GC_AT") == dyn(14)
   assert idx("NESTED_ROOM") == rt_gc.nested_room
   assert at(st, "AGENT_PROP_SEQ") == dyn(16)
+  assert at(st, "AGENT_CALL_DEPTH") == dyn(17)
   assert at(st, "AGENT_REGEXP_STATICS") == dyn(st.regexp_statics)
   assert at(st, "AGENT_GLOBALS") == dyn(st.globals)
   assert dyn(arena.get(third, arena.free(third, st.cells)))

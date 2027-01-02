@@ -1,9 +1,11 @@
 %% try_run calls and frames; direct_callee may answer miss
 -module(arc_rt_call_ffi).
--export([try_call_code/4, try_run/2, try_call_native/4,
+-export([try_call_code/4, try_run/2, try_call_native/4, call_native/4,
          new_frame/4, direct_callee/3, birth_props/2]).
 
 -include("arc_rt_layout.hrl").
+
+-define(AT_DEPTH(St, Depth), setelement(?AGENT_CALL_DEPTH, St, Depth)).
 
 -define(BIRTH_PROPS(LengthV, Name),
         #{?KEY_ID(?LENGTH_KEY) => [LengthV | ?META(0, ?CONFIGURABLE)],
@@ -45,6 +47,18 @@ try_call_code(St, Code, Frame, Args) -> ?PROTECT(Code(St, Frame, Args)).
 
 try_call_native(St, Token, This, Args) ->
     ?PROTECT('arc@rt@builtins':dispatch_native(St, Token, This, Args)).
+
+%% a call of the builtin that Token names, for a caller that lets a throw pass. It counts
+%% towards the depth, as builtins can call each other without end
+call_native(St, Token, This, Args)
+  when tuple_size(St) =:= ?AGENT_SIZE, element(?AGENT_CALL_DEPTH, St) < ?MAX_CALL_DEPTH ->
+    Depth = element(?AGENT_CALL_DEPTH, St),
+    try 'arc@rt@builtins':dispatch_native(?AT_DEPTH(St, Depth + 1), Token, This, Args) of
+        {V, St1} when tuple_size(St1) =:= ?AGENT_SIZE -> {V, ?AT_DEPTH(St1, Depth)}
+    catch
+        error:?JS_THROW(St1, E) -> arc_rt_store_ffi:throw(?AT_DEPTH(St1, Depth), E)
+    end;
+call_native(St, _, _, _) -> 'arc@rt@store':stack_overflow(St).
 
 try_run(St, Body) -> ?PROTECT(Body(St)).
 

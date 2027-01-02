@@ -262,6 +262,8 @@ pub fn call(
       case rt_store.callee_get(st, h) {
         SClosure(..) as closure ->
           st.store.ops.call_bytecode(st, h, closure, this, args)
+        SObject(kind: NativeFn(token:, ..), ..) ->
+          call_native(st, token, this, args)
         cell -> rethrown(call_cell(st, callee, h, cell, this, args))
       }
     _ -> rethrown(bracketed(st, fn(st) { not_a_function(st, callee) }))
@@ -288,15 +290,13 @@ fn call_compiled(
   try_call_compiled(st, h, code, home_object, flags, this, args)
 }
 
+@external(erlang, "arc_rt_call_ffi", "call_native")
 fn call_native(
   st: Agent,
   token: NativeToken,
   this: JsVal,
   args: List(JsVal),
-) -> #(JsVal, Agent) {
-  use st <- rethrown_bracket(st)
-  try_call_native(st, token, this, args)
-}
+) -> #(JsVal, Agent)
 
 fn rethrown_bracket(
   st: Agent,
@@ -365,7 +365,11 @@ fn try_prepare(
         SClosure(..) as closure ->
           Some(st.store.ops.prepare_call(st, h, closure, this))
         SObject(kind: NativeFn(token:, ..), ..) ->
-          Some(fn(st, args) { call_native(st, token, this, args) })
+          Some(
+            prepare_native(token, this, fn(st, args) {
+              call_native(st, token, this, args)
+            }),
+          )
         SObject(kind: CompiledFn(code:, home_object:, flags:, ..) as kind, ..) -> {
           let uncounted = case counted {
             True -> None
@@ -387,6 +391,13 @@ fn try_prepare(
     _ -> None
   }
 }
+
+@external(erlang, "arc_rt_native_callback_ffi", "prepare")
+fn prepare_native(
+  token: NativeToken,
+  this: JsVal,
+  general: Callback,
+) -> Callback
 
 @external(erlang, "arc_rt_call_ic_ffi", "prepare_compiled_call")
 fn prepare_compiled_call(
