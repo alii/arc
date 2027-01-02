@@ -98,6 +98,12 @@ pub type Want {
   /// the block size, the blocks in all, free, and free to this user, then the
   /// inodes in all and free
   StatFs(path: String)
+  /// look out for changes to a file, or to a directory and the files in it. The
+  /// answer is Number, for NextChanges and Hangup
+  Watch(path: String)
+  /// what changed since the last time this was asked, or if nothing did, what
+  /// changes next. The answer is Changes
+  NextChanges(fd: Int)
   /// send a posix signal to a process, or with 0 only ask if it's there. The
   /// answer is Done
   Kill(pid: Int, signal: Int)
@@ -237,30 +243,31 @@ pub type Want {
   /// go on with a compressed stream that has grown too long for spark to keep.
   /// These only ever come through `now`. An embedder that can't answers with a
   /// Failure, and then spark keeps all of the stream. The answer is Number, for
-  /// FeedZlib, Configure and Hangup
+  /// FeedZlib and Hangup
   StartZlib(stream: ZlibStream)
-  /// write these bytes to the stream, with zlib's number for the flush. The
-  /// answer is Bytes, what comes out. What's wrong with the data is a Failure by
-  /// zlib's name, such as "Z_DATA_ERROR", or "trailing" if it's all after the
-  /// end of something whole
-  FeedZlib(fd: Int, data: BitArray, flush: Int)
+  /// give the stream these bytes. The answer is Bytes, what comes out, but no more
+  /// than a few hundred KB of it. Asked again with no bytes, it gives what comes
+  /// then, until that's empty. After that, `is_last` says that the data is over, with
+  /// no bytes either. The answer to that is Number, how many bytes came after the end
+  /// of the stream. What's wrong with the data is a Failure by zlib's name, such as
+  /// "Z_DATA_ERROR", or "trailing" if it's all after the end of something whole
+  FeedZlib(fd: Int, data: BitArray, is_last: Bool)
   /// the program is over, for process.exit and for an error nobody caught.
   /// `now` must not return from this. An embedder that can't stop answers with
   /// a Failure, and then the script carries on
   Exit(code: Int)
 }
 
-/// how zlib writes or reads a stream, in zlib's own numbers
+/// how zlib reads a stream. `window_bits` is in zlib's own numbers. With `is_single`
+/// anything after its end is wrong. Without, gzip can go on with more of it there, and
+/// other formats leave it
 pub type ZlibStream {
-  Pack(
+  Unpack(
     format: ZlibFormat,
-    level: Int,
     window_bits: Int,
-    mem_level: Int,
-    strategy: Int,
-    dictionary: Option(BitArray),
+    dictionary: BitArray,
+    is_single: Bool,
   )
-  Unpack(format: ZlibFormat, window_bits: Int, dictionary: Option(BitArray))
 }
 
 pub type ZlibFormat {
@@ -315,8 +322,6 @@ pub type Setting {
   LeaveGroup(group: String, interface: String, source: String)
   SendBuffer(bytes: Int)
   ReceiveBuffer(bytes: Int)
-  /// how a stream from StartZlib is compressed from here on
-  ZlibParams(level: Int, strategy: Int)
 }
 
 /// how a socket takes its address
@@ -370,6 +375,7 @@ pub type Answer {
   Endpoint(host: String, port: Int)
   Datagram(data: BitArray, host: String, port: Int)
   Passed(data: BitArray, socket: Option(#(Int, SocketKind)))
+  Changes(List(Change))
   /// the answer to a Run: like WaitFor's, then what each Piped stream wrote, by
   /// number. `error` is "ETIMEDOUT" or "ENOBUFS" if the child was stopped, else ""
   Ran(
@@ -383,6 +389,14 @@ pub type Answer {
   /// order they came, and a number the embedder picks for the body, which
   /// ReadBody and DropBody then use
   Head(status: Int, reason: String, headers: List(#(String, String)), body: Int)
+}
+
+/// what happened to the file with this name
+pub type Change {
+  /// it came, went or is another file now
+  Renamed(name: String)
+  /// what's in it or its mode, times or owner changed
+  Changed(name: String)
 }
 
 pub type SocketKind {
@@ -454,7 +468,8 @@ pub fn holds_program(want: Want) -> Bool {
     | ReceiveFrom(..)
     | ReceivePassed(..)
     | WaitFor(..)
-    | NextSignal(..) -> False
+    | NextSignal(..)
+    | NextChanges(..) -> False
     _ -> True
   }
 }
@@ -537,6 +552,17 @@ fn encode(
         Some(#(fd, LocalSocket)) -> #(fd, "pipe")
       }
       let #(array, ctx) = host.array(ctx, [buffer, mk_int(fd), mk_string(kind)])
+      #(Ok(array), ctx)
+    }
+    Ok(Changes(changes)) -> {
+      let #(array, ctx) =
+        list.flat_map(changes, fn(change) {
+          case change {
+            Renamed(name:) -> [mk_string("rename"), mk_string(name)]
+            Changed(name:) -> [mk_string("change"), mk_string(name)]
+          }
+        })
+        |> host.array(ctx, _)
       #(Ok(array), ctx)
     }
     Ok(Ran(pid:, code:, signal:, output:, error:)) -> {

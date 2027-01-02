@@ -45,11 +45,7 @@ op({Tag, {?KEY_NAMED, Id, _} = K}, Seen) when ?ID_IS_EXACT(Id) ->
     end;
 op({Tag, Text}, Seen) when ?IS_LONG(Text) -> {{Tag, detached(Text)}, Seen};
 op({keep_unit_text, _, _} = Op, Seen) -> {Op, Seen};
-%% not every vm tells 0.0 from -0.0 as a key, so an op with a float stays as it is
-op(Op, Seen) ->
-    try term(Op, Seen)
-    catch throw:float -> {Op, Seen}
-    end.
+op(Op, Seen) -> term(Op, Seen).
 
 terms([X | Xs], Seen) ->
     {X1, Seen1} = term(X, Seen),
@@ -82,7 +78,6 @@ term(X, Seen) when is_binary(X) ->
         _ -> {X, Seen#{X => X}}
     end;
 term(X, Seen) when is_list(X) -> terms(X, Seen);
-term(X, _) when is_float(X) -> throw(float);
 term(X, Seen) -> {X, Seen}.
 
 %% a piece of the source keeps all of it, and the vm takes each such piece for
