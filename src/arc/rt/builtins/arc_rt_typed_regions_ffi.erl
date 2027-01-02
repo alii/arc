@@ -155,7 +155,7 @@ copyable(St, This) when ?IS_HANDLE(This) ->
     case arc_rt_arena_ffi:get(This, Cells) of
         {?STYPEDARRAY_TAG, Buf, {num_kind, _} = Kind, Offset, Len, Proto} ->
             View = ?VIEW(Buf, Kind, Offset, Len),
-            {_, #{Kind := Class}} = element(?REALM_TYPED_ARRAYS, element(?AGENT_REALM, St)),
+            {_, #{?KIND_NAME(Kind) := Class}} = element(?REALM_TYPED_ARRAYS, element(?AGENT_REALM, St)),
             case element(?BUILTINPAIR_PROTOTYPE, Class) =:= Proto
                      andalso arc_rt_species_ffi:species_inherited(St, Class)
                      andalso in_bounds(Cells, View) of

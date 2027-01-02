@@ -174,7 +174,7 @@ pub fn init(
     list.fold(all_typed_array_kinds, #(dict.new(), st), fn(acc, kind) {
       let #(d, st) = acc
       let #(pair, st) = init_ctor(st, ta, function_proto, kind)
-      #(dict.insert(d, kind, pair), st)
+      #(dict.insert(d, types.kind_name(kind), pair), st)
     })
   #(#(ta, TypedArrays(by_kind:)), st)
 }
@@ -1231,7 +1231,8 @@ pub fn plain_getter(
 }
 
 // §23.2.3.38 undefined for foreign receivers, no throw
-fn get_to_string_tag(st: Agent, this: JsVal) -> #(JsVal, Agent) {
+// called by name from arc_rt_to_primitive_ffi
+pub fn get_to_string_tag(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   case view_of_value(st, this) {
     Some(view) -> #(mk_string(typed_array_name(view.kind)), st)
     None -> #(mk_undefined(), st)
@@ -2645,7 +2646,8 @@ fn typed_array_pair(st: Agent, kind: TypedArrayKind) -> BuiltinPair {
 }
 
 fn pair_in(realm: Realm, kind: TypedArrayKind) -> BuiltinPair {
-  let assert Ok(bt) = dict.get(realm.typed_arrays.by_kind, kind)
+  let assert Ok(bt) =
+    dict.get(realm.typed_arrays.by_kind, types.kind_name(kind))
     as "typed_array: kind missing from realm.typed_arrays"
   bt
 }

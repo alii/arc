@@ -451,7 +451,10 @@ fn alloc_global_object(
     list.append(
       entries,
       list.filter_map(types.all_typed_array_kinds, fn(kind) {
-        use bt <- result.map(dict.get(r.typed_arrays.by_kind, kind))
+        use bt <- result.map(dict.get(
+          r.typed_arrays.by_kind,
+          types.kind_name(kind),
+        ))
         Builtin(types.typed_array_name(kind), ctor(bt))
       }),
     )

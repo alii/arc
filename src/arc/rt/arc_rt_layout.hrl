@@ -103,6 +103,8 @@
 -define(REALM_PROMISE, 26).
 -define(REALM_ARRAY_BUFFER, 28).
 -define(REALM_TYPED_ARRAYS, 30).
+%% what its map has for a kind, see types.kind_name
+-define(KIND_NAME(Kind), element(2, Kind)).
 -define(REALM_ITERATOR_PROTO, 36).
 -define(REALM_ARRAY_ITER_PROTO, 37).
 -define(REALM_STRING_ITER_PROTO, 38).
@@ -373,10 +375,11 @@
 %% one with properties, as the kernels want it
 -define(WITHOUT_PROPERTIES(Buffer, Kind, Offset, Length),
         {?STYPEDARRAY_TAG, Buffer, Kind, Offset, Length, none}).
-%% §10.4.5 only a numeric string is special, and none starts with a small letter
+%% §10.4.5 only a numeric string is special, like 1, -1, Infinity and NaN
 -define(TYPED_ARRAY_KEY_IS_PLAIN(K),
         (case K of
-             {?KEY_NAMED, _, <<KeyC, _/binary>>} when KeyC >= $a, KeyC =< $z -> true;
+             {?KEY_NAMED, _, <<KeyC, _/binary>>}
+               when KeyC >= $a; KeyC >= $A, KeyC =/= $I, KeyC =/= $N -> true;
              _ -> element(1, K) =/= ?KEY_NAMED
          end)).
 
@@ -802,6 +805,8 @@
 -define(IS_DENSE(Els), (element(1, Els) =:= ?ELEMS_DENSE orelse element(1, Els) =:= ?ELEMS_SHIFTED)).
 -define(ELEMS_HOLE, js_hole).
 -define(VEC_TAG, js_vec).
+%% from so many elements on, a tuple of them becomes one of these
+-define(FLAT_MAX, 64).
 %% a step down its trie, as arc_tree_array_ffi lays it out
 -define(IN_NODE(I, Shift, Node), element((((I) bsr (Shift)) band 15) + 1, Node)).
 

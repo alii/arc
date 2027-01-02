@@ -65,6 +65,7 @@ unshared(Text) when is_binary(Text), byte_size(Text) > ?ON_HEAP -> binary:copy(T
 unshared(Text) -> Text.
 
 %% Bin, or a copy of it if it is part of one more than twice as long
+kept(Bin) when is_binary(Bin), byte_size(Bin) =< ?ON_HEAP -> Bin;
 kept(Bin) when is_binary(Bin) ->
     %% atomvm can't tell
     case erlang:system_info(machine) =:= "BEAM"

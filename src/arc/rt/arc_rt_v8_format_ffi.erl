@@ -268,7 +268,7 @@ doubles([N | Items], Acc) -> doubles(Items, double(N, <<Acc/binary, $N>>));
 doubles([], Acc) -> Acc.
 
 proto_of(Kind, St) ->
-    {_, #{Kind := Pair}} = element(?REALM_TYPED_ARRAYS, element(?AGENT_REALM, St)),
+    {_, #{?KIND_NAME(Kind) := Pair}} = element(?REALM_TYPED_ARRAYS, element(?AGENT_REALM, St)),
     element(?BUILTINPAIR_PROTOTYPE, Pair).
 
 view_number({num_kind, int8_kind}) -> 0;
