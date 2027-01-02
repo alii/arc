@@ -9,7 +9,7 @@
 %% read back as 0.
 -module(arc_packed_syntax_ffi).
 -export([no_names/0, pack/3, joined/3, text_start/2, size/2, outline/2, unpack/2]).
--compile({inline, [op/3, parts/9, function/12, float/2, int/2, key/1, own/2]}).
+-compile({inline, [op/3, numbered_op/2, numbered/9, parts/9, function/12, float/2, int/2, key/1, own/2, word/2]}).
 
 %% a list that is packed in pieces, and how many nodes go in one
 -define(LONG_LIST, 64).
@@ -126,6 +126,8 @@
     {blocked, k}, {twin, k}
 }).
 -define(COMMON, 86).
+%% the compiler works this out
+-define(OP(Kind), map_get(Kind, ?OPS)).
 
 %% and a byte with how far past the common ones the number is
 -define(RARE, 86).
@@ -196,19 +198,21 @@ no_names() -> {#{}, [], {?OPS, ?NODES}}.
 %% names it has, of which that knows the first, and then its syntax
 pack({packed_function, {outline, Info, Free}, Function, Top}, Start, {Ids, Names, T}) ->
     {Own, Newest, Table} = listed(Free, #{}, [], {Ids, Names}),
-    {Line, Out, _, Newest1, {Ids1, Names1}} = pack([Top, Function], 0, [], Own, Newest, Table, T),
-    Count = length(Free),
-    {Outer, Others} = lists:split(Count, lists:reverse(Newest1)),
-    Bytes = iolist_to_binary([
-        <<Info:16>>, number(Count), Outer, number(length(Others)), Others, number(Line) | Out
-    ]),
-    {iolist_to_binary([number(Start), number(byte_size(Bytes)), Bytes]), {Ids1, Names1, T}}.
+    {Line, Out, Own1, Newest1, {Ids1, Names1}} =
+        pack([Top, Function], 0, [], Own, Newest, Table, T),
+    Count = map_size(Own),
+    Others = map_size(Own1) - Count,
+    {First, Out1} = numbers(Others, Newest1, number(Line, Out)),
+    {[], Out2} = numbers(Count, First, number(Others, Out1)),
+    Bytes = bytes([Info bsr 8, Info band 255 | number(Count, Out2)], <<>>),
+    Packed = number(Start, number(iolist_size(Bytes), Bytes)),
+    {iolist_to_binary(Packed), {Ids1, Names1, T}}.
 
 %% the list of a function's names as it starts out. Own has where each is in it, and
-%% Newest the same list the other way round, with the numbers packed
+%% Newest their numbers in the table, newest first
 listed([Name | Left], Own, Newest, Table) ->
     {Id, Table1} = in_table(Name, Table),
-    listed(Left, Own#{own(Name, Id) => map_size(Own)}, [number(Id) | Newest], Table1);
+    listed(Left, Own#{own(Name, Id) => map_size(Own)}, [Id | Newest], Table1);
 listed([], Own, Newest, Table) ->
     {Own, Newest, Table}.
 
@@ -221,20 +225,50 @@ in_table(Name, {Ids, Names} = Table) ->
             {Id, {Ids#{Name => Id}, [arc_compiler_name_ffi:to_text(Name) | Names]}}
     end.
 
-number(N) when N < 16#8000 -> <<N:16>>;
-number(N) when N < 16#400000 -> <<2#10:2, N:22>>;
-number(N) when N < 16#40000000 -> <<2#11:2, N:30>>.
+%% These put what they are given ahead of Out, which has single bytes and now and then
+%% a binary. First a number that is most often small, and then a row of them
+number(N, Out) when N < 16#8000 -> [N bsr 8, N band 255 | Out];
+number(N, Out) when N < 16#400000 -> [16#80 bor (N bsr 16), (N bsr 8) band 255, N band 255 | Out];
+number(N, Out) when N < 16#40000000 -> word(16#C0000000 bor N, Out).
+
+numbers(0, Ids, Out) -> {Ids, Out};
+numbers(Count, [Id | Ids], Out) -> numbers(Count - 1, Ids, number(Id, Out)).
+
+word(N, Out) ->
+    [(N bsr 24) band 255, (N bsr 16) band 255, (N bsr 8) band 255, N band 255 | Out].
+
+%% Puts most of Out in one binary, sixteen bytes at a time, which is a good deal quicker
+%% than iolist_to_binary is with single ones. That gets the rest
+bytes([A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P | Out], Bytes) when
+    is_integer(A), is_integer(B), is_integer(C), is_integer(D), is_integer(E), is_integer(F),
+    is_integer(G), is_integer(H), is_integer(I), is_integer(J), is_integer(K), is_integer(L),
+    is_integer(M), is_integer(N), is_integer(O), is_integer(P)
+->
+    bytes(Out, <<Bytes/binary, A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P>>);
+bytes([Piece | [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _ | _] = Out], Bytes) ->
+    case is_binary(Piece) of
+        true -> bytes(Out, <<Bytes/binary, Piece/binary>>);
+        false -> bytes(Out, <<Bytes/binary, Piece>>)
+    end;
+bytes(Out, Bytes) ->
+    [Bytes | Out].
 
 %% Goes from the last byte to the first, so a node comes up before its parts and
 %% its last part comes up first. Left is the nodes still to do, and Out the bytes
-%% after them. Line is where the statement after them is
+%% after them. Line is where the statement after them is. The kinds that come up most
+%% have clauses of their own
 pack([{identifier, _, Name} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?IDENTIFIER, key(Name), Left, Line, Out, Own, Newest, Table, T);
 pack([{member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?DOT, key(Name), [A | Left], Line, Out, Own, Newest, Table, T);
-pack([{call_expression, _, A, List} | Left], Line, Out, Own, Newest, Table, T) when length(List) =< 3 ->
-    Left1 = lists:reverse(List, [A | Left]),
-    pack(Left1, Line, [?CALL + length(List) | Out], Own, Newest, Table, T);
+pack([{call_expression, _, A, []} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, [?CALL | Out], Own, Newest, Table, T);
+pack([{call_expression, _, A, [B]} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([B, A | Left], Line, [?CALL + 1 | Out], Own, Newest, Table, T);
+pack([{call_expression, _, A, [B, C]} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([C, B, A | Left], Line, [?CALL + 2 | Out], Own, Newest, Table, T);
+pack([{call_expression, _, A, [B, C, D]} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([D, C, B, A | Left], Line, [?CALL + 3 | Out], Own, Newest, Table, T);
 pack([{string_literal, _, Text} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?STRING, key(Text), Left, Line, Out, Own, Newest, Table, T);
 pack([{stmt_with_line, At, A} | Left], Line, Out, Own, Newest, Table, T) ->
@@ -243,7 +277,7 @@ pack([{stmt_with_line, At, A} | Left], Line, Out, Own, Newest, Table, T) ->
             0 -> [?SAME_LINE | Out];
             1 -> [?NEXT_LINE | Out];
             By when By >= -128, By < 128 -> [?LINE8, By band 255 | Out];
-            By -> [?LINE32, <<By:32>> | Out]
+            By -> [?LINE32 | word(By, Out)]
         end,
     pack([A | Left], At, Out1, Own, Newest, Table, T);
 pack([{expression_statement, A, none} | Left], Line, Out, Own, Newest, Table, T) ->
@@ -271,6 +305,18 @@ pack([{identifier_pattern, Name, _} | Left], Line, Out, Own, Newest, Table, T) -
     name(?PATTERN, key(Name), Left, Line, Out, Own, Newest, Table, T);
 pack([{some, {named_binding, Name, _}} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?BINDING, key(Name), Left, Line, Out, Own, Newest, Table, T);
+pack([{some, A} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, [?OP(some) | Out], Own, Newest, Table, T);
+pack([{this_expression, _} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, [?OP(this_expression) | Out], Own, Newest, Table, T);
+pack([{variable_declaration, A, B} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([B, A | Left], Line, [?OP(variable_declaration) | Out], Own, Newest, Table, T);
+pack([{block_statement, A} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, [?OP(block_statement) | Out], Own, Newest, Table, T);
+pack([{if_statement, A, B, C} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([C, B, A | Left], Line, [?OP(if_statement) | Out], Own, Newest, Table, T);
+pack([{scope_node, A, B, C, D} | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([D, C, B, A | Left], Line, [?OP(scope_node) | Out], Own, Newest, Table, T);
 pack([{declared_var, Name} | Left], Line, Out, Own, Newest, Table, T) ->
     name(?VAR, Name, Left, Line, Out, Own, Newest, Table, T);
 pack([{declared_param, Name} | Left], Line, Out, Own, Newest, Table, T) ->
@@ -290,33 +336,42 @@ pack([{uses, Name} | Left], Line, Out, Own, Newest, Table, T) ->
 pack([{optional_member_expression, _, A, {dot, Name, _}} | Left], Line, Out, Own, Newest, Table, T) ->
     pack([Name, A | Left], Line, [?OPTIONAL_DOT | Out], Own, Newest, Table, T);
 pack([{tagged_template_expression, Span, A, B} | Left], Line, Out, Own, Newest, Table, T) ->
-    pack([B, A | Left], Line, [?TAGGED, <<Span:32>> | Out], Own, Newest, Table, T);
-pack([Name | Left], Line, Out, Own, Newest, Table, T) when is_binary(Name) ->
-    name(?NAME, key(Name), Left, Line, Out, Own, Newest, Table, T);
+    pack([B, A | Left], Line, [?TAGGED | word(Span, Out)], Own, Newest, Table, T);
+pack([none | Left], Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, [?OP(none) | Out], Own, Newest, Table, T);
+pack([false | Left], Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, [?OP(false) | Out], Own, Newest, Table, T);
 pack([Atom | Left], Line, Out, Own, Newest, Table, T) when is_atom(Atom) ->
     pack(Left, Line, op(Atom, Out, T), Own, Newest, Table, T);
 pack([Value | Left], Line, Out, Own, Newest, Table, T) when is_integer(Value) ->
     pack(Left, Line, int(Value, Out), Own, Newest, Table, T);
-pack([Node | Left], Line, Out, Own, Newest, Table, T) when is_tuple(Node) ->
-    Kind = element(1, Node),
-    {Ops, Nodes} = T,
-    {_, Shape} = element(map_get(Kind, Ops) + 1, Nodes),
-    parts(Shape, Node, Left, Line, op(Kind, Out, T), Own, Newest, Table, T);
-pack([List | Left], Line, Out, Own, Newest, Table, T) ->
+pack([Node | Left], Line, Out, Own, Newest, Table, {Ops, Nodes} = T) when is_tuple(Node) ->
+    Op = map_get(element(1, Node), Ops),
+    {_, Shape} = element(Op + 1, Nodes),
+    parts(Shape, Node, Left, Line, numbered_op(Op, Out), Own, Newest, Table, T);
+pack([[] | Left], Line, Out, Own, Newest, Table, T) ->
+    pack(Left, Line, [?SHORT_LIST | Out], Own, Newest, Table, T);
+pack([[A] | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([A | Left], Line, [?SHORT_LIST + 1 | Out], Own, Newest, Table, T);
+pack([[A, B] | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([B, A | Left], Line, [?SHORT_LIST + 2 | Out], Own, Newest, Table, T);
+pack([[A, B, C] | Left], Line, Out, Own, Newest, Table, T) ->
+    pack([C, B, A | Left], Line, [?SHORT_LIST + 3 | Out], Own, Newest, Table, T);
+pack([List | Left], Line, Out, Own, Newest, Table, T) when is_list(List) ->
     case length(List) of
-        Length when Length =< 3 ->
-            pack(lists:reverse(List, Left), Line, [?SHORT_LIST + Length | Out], Own, Newest, Table, T);
         Length when Length < ?LONG_LIST ->
             pack(lists:reverse(List, Left), Line, [?LIST, Length | Out], Own, Newest, Table, T);
         Length ->
             Out1 = case Length < 255 of
                 true -> [?LIST, Length | Out];
-                false -> [?LIST, 255, <<Length:32>> | Out]
+                false -> [?LIST, 255 | word(Length, Out)]
             end,
             {Line1, Out2, Own1, Newest1, Table1} =
                 in_pieces(lists:reverse(List), Length, Line, Out1, Own, Newest, Table, T),
             pack(Left, Line1, Out2, Own1, Newest1, Table1, T)
     end;
+pack([Name | Left], Line, Out, Own, Newest, Table, T) ->
+    name(?NAME, key(Name), Left, Line, Out, Own, Newest, Table, T);
 pack([], Line, Out, Own, Newest, Table, _) ->
     {Line, Out, Own, Newest, Table}.
 
@@ -326,14 +381,14 @@ in_pieces([], _, Line, Out, Own, Newest, Table, _) ->
     {Line, Out, Own, Newest, Table};
 in_pieces(Nodes, Left, Line, Out, Own, Newest, Table, T) ->
     {Piece, Nodes1} = lists:split(min(?PIECE, Left), Nodes),
-    {Line1, Bytes, Own1, Newest1, Table1} = pack(Piece, Line, [], Own, Newest, Table, T),
-    in_pieces(Nodes1, Left - ?PIECE, Line1, [iolist_to_binary(Bytes) | Out], Own1, Newest1, Table1, T).
+    {Line1, Out1, Own1, Newest1, Table1} = pack(Piece, Line, [], Own, Newest, Table, T),
+    Bytes = iolist_to_binary(bytes(Out1, <<>>)),
+    in_pieces(Nodes1, Left - ?PIECE, Line1, [Bytes | Out], Own1, Newest1, Table1, T).
 
-op(Kind, Out, {Ops, _}) ->
-    case map_get(Kind, Ops) of
-        Op when Op < ?COMMON -> [Op | Out];
-        Op -> [?RARE, Op - ?COMMON | Out]
-    end.
+op(Kind, Out, {Ops, _}) -> numbered_op(map_get(Kind, Ops), Out).
+
+numbered_op(Op, Out) when Op < ?COMMON -> [Op | Out];
+numbered_op(Op, Out) -> [?RARE, Op - ?COMMON | Out].
 
 key(Name) -> arc_compiler_name_ffi:of_text(Name).
 
@@ -353,7 +408,7 @@ name(Op, Key, Left, Line, Out, Own, Newest, Table, T) ->
 new_name(Op, Key, {TableId, Table}, Left, Line, Out, Own, Newest, T) ->
     Id = map_size(Own),
     Own1 = Own#{own(Key, TableId) => Id},
-    numbered(Op, Id, Left, Line, Out, Own1, [number(TableId) | Newest], Table, T).
+    numbered(Op, Id, Left, Line, Out, Own1, [TableId | Newest], Table, T).
 
 numbered(?IDENTIFIER, Id, Left, Line, Out, Own, Newest, Table, T) when Id < ?SHORT_NAMES ->
     pack(Left, Line, [?FIRST_IDENTIFIER + Id | Out], Own, Newest, Table, T);
@@ -362,7 +417,7 @@ numbered(Op, Id, Left, Line, Out, Own, Newest, Table, T) when Id < 16#100 ->
 numbered(Op, Id, Left, Line, Out, Own, Newest, Table, T) when Id < 16#10000 ->
     pack(Left, Line, [Op + 1, Id bsr 8, Id band 255 | Out], Own, Newest, Table, T);
 numbered(Op, Id, Left, Line, Out, Own, Newest, Table, T) ->
-    pack(Left, Line, [?WIDE, <<Id:32>>, Op | Out], Own, Newest, Table, T).
+    pack(Left, Line, [?WIDE | word(Id, [Op | Out])], Own, Newest, Table, T).
 
 parts(s, _, Left, Line, Out, Own, Newest, Table, T) ->
     pack(Left, Line, Out, Own, Newest, Table, T);
@@ -401,18 +456,22 @@ float(Value, Out) when Value >= 0.0, Value < 4294967296.0 ->
     case trunc(Value) of
         0 when Value =:= +0.0 -> [?WHOLE8, 0 | Out];
         Whole when Whole > 0, Whole < 16#100, Whole == Value -> [?WHOLE8, Whole | Out];
-        Whole when Whole > 0, Whole == Value -> [?WHOLE32, <<Whole:32>> | Out];
-        _ -> [?FLOAT, <<Value/float>> | Out]
+        Whole when Whole > 0, Whole == Value -> [?WHOLE32 | word(Whole, Out)];
+        _ -> bits(Value, Out)
     end;
 float(Value, Out) ->
-    [?FLOAT, <<Value/float>> | Out].
+    bits(Value, Out).
+
+bits(Value, Out) ->
+    <<First:32, Last:32>> = <<Value/float>>,
+    [?FLOAT | word(First, word(Last, Out))].
 
 int(Value, Out) when Value < 16#100 -> [?INT8, Value | Out];
-int(Value, Out) when Value < 16#10000 -> [?INT16, <<Value:16>> | Out];
-int(Value, Out) when Value < 16#100000000 -> [?INT32, <<Value:32>> | Out];
+int(Value, Out) when Value < 16#10000 -> [?INT16, Value bsr 8, Value band 255 | Out];
+int(Value, Out) when Value < 16#100000000 -> [?INT32 | word(Value, Out)];
 int(Value, Out) ->
     Digits = integer_to_binary(Value),
-    [?BIG, <<(byte_size(Digits)):32>>, Digits | Out].
+    [?BIG | word(byte_size(Digits), [Digits | Out])].
 
 %% Where the table of names starts, the functions, where each name starts and
 %% the last one ends, then the names. Size counts the first of these too
