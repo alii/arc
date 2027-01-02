@@ -16,6 +16,8 @@
 -define(STRETCH, 256).
 %% in a plain array and in any other
 -define(ARRAY_PROTO, 3).
+%% after so many calls a function is past its draft
+-define(DRAFT_CALLS, 9).
 %% more numbers than this are sorted outside the heap
 -define(LONG_SORT, 32768).
 
@@ -84,7 +86,7 @@ over(array_prototype_map, A, Obj, Len, Cell, Fn, More) ->
                 {Len, Made, A1} -> array_of(A1, Made, Proto);
                 {Idx, Made, A1} ->
                     Call = prepared(A1, Fn, This),
-                    {Els, A2} = ?ARRAY:map_dense(A1, Obj, Idx, Len, Call, Made),
+                    {Els, A2} = ?ARRAY:map_dense(A1, Obj, Idx, Len, Call, from_the_end(Made)),
                     ?ARRAY:finish_array(A2, Els, Len)
             end
     end;
@@ -98,7 +100,8 @@ over(array_prototype_filter, A, Obj, Len, Cell, Fn, More) ->
                 {Len, Kept, A1} -> array_of(A1, Kept, Proto);
                 {Idx, Kept, A1} ->
                     Call = prepared(A1, Fn, This),
-                    {Kept1, A2} = ?ARRAY:array_filter_loop(A1, Obj, Idx, Len, Call, Kept),
+                    {Kept1, A2} =
+                        ?ARRAY:array_filter_loop(A1, Obj, Idx, Len, Call, from_the_end(Kept)),
                     array_of(A2, Kept1, Proto)
             end
     end;
@@ -204,10 +207,17 @@ found(Wanted, A, Obj, Len, Cell, Fn, More, Holes) ->
         {found, V, Idx, A1} -> {{found, V, Idx}, A1}
     end.
 
-%% of a list that was made from the end
+%% of a list that was made from the end, or of leaves
 array_of(A, Made, Proto) ->
-    Items = arc_tree_array_ffi:from_list(lists:reverse(Made)),
+    Items = case Made of
+        {_, _, _} -> arc_tree_array_ffi:whole(Made);
+        _ -> arc_tree_array_ffi:from_list(lists:reverse(Made))
+    end,
     arc_rt_store_ffi:cell_new(A, {?SARRAY_TAG, Items, Proto}).
+
+from_the_end({Rest, _, Leaves}) ->
+    lists:reverse(Rest, lists:append([lists:reverse(tuple_to_list(Leaf)) || Leaf <- Leaves]));
+from_the_end(Made) -> Made.
 
 %% calls Fn on each element from Idx on, and answers with how far it got, what was made
 %% of the results and the agent. What the calls make is How, and for until, Acc is the
@@ -215,31 +225,75 @@ array_of(A, Made, Proto) ->
 each(_, End, End, Acc, A, _, _, _, _) -> {End, Acc, A};
 each(How, Idx, End, Acc, A, Obj, Cell, Fn, This) ->
     case calls(A, Obj, Fn, This) of
+        #calls{code = C} = Calls when element(?TABLE_DRAFT, C), End - Idx > ?DRAFT_CALLS ->
+            Stop = Idx + ?DRAFT_CALLS,
+            case runs(How, Idx, Stop, Acc, A, Calls, ?CELLS(A), Cell) of
+                {Stop, Acc1, A1} -> each(How, Stop, End, Acc1, A1, looked_up(A1, Calls));
+                Stopped -> Stopped
+            end;
         #calls{} = Calls when End - Idx =< ?STRETCH ->
             runs(How, Idx, End, Acc, A, Calls, ?CELLS(A), Cell);
-        #calls{} = Calls -> stretches(How, Idx, End, Acc, A, Calls, 0, 'arc@rt@gc':watch(A));
-        %% a function gets its code to run when it is called for the first time
-        not_yet when How =/= until -> first(How, Idx, End, Acc, A, Obj, Fn, This);
-        _ -> {Idx, Acc, A}
+        #calls{} = Calls -> each(How, Idx, End, Acc, A, Calls);
+        not_yet -> first(How, Idx, End, Acc, A, Obj, Fn, This);
+        miss -> {Idx, Acc, A}
     end.
 
+each(How, Idx, End, Acc, A, Calls) when End - Idx =< ?STRETCH ->
+    runs(How, Idx, End, Acc, A, Calls);
+each(How, Idx, End, Acc, A, Calls) when How =:= map; How =:= filter ->
+    Made = arc_tree_array_ffi:with_more(lists:reverse(Acc), arc_tree_array_ffi:nothing_yet()),
+    stretched(How, Idx, End, Made, A, Calls, 0, 'arc@rt@gc':watch(A));
+each(How, Idx, End, Acc, A, Calls) ->
+    stretches(How, Idx, End, Acc, A, Calls, 0, 'arc@rt@gc':watch(A)).
+
+%% a function gets its code to run when it is called for the first time, and only keeps it
+%% if there is going to be another
 first(How, Idx, End, Acc, A, Obj, {H, _} = Fn, This) ->
     Call = prepared(A, Fn, This),
     Next = Idx + 1,
-    {Idx1, Acc1, A1} = case How of
-        map -> ?ELEMENTS:map(A, Obj, Idx, Next, Call, Acc);
-        filter -> ?ELEMENTS:filter(A, Obj, Idx, Next, Call, Acc);
-        reduce -> ?ELEMENTS:reduce(A, Obj, Idx, Next, 1, Call, Acc);
-        each ->
-            {At, After} = ?ELEMENTS:each(A, Obj, Idx, Next, Call),
-            {At, Acc, After}
-    end,
-    Fn1 = {H, arc_interp_thread_calls_ffi:closure_in(arena_get(H, ?CELLS(A1)))},
-    case Idx1 =:= Next andalso Next < End andalso calls(A1, Obj, Fn1, This) of
-        #calls{} ->
-            each(How, Next, End, Acc1, A1, Obj, arena_get(Obj, ?CELLS(A1)), Fn1, This);
-        _ -> {Idx1, Acc1, A1}
+    case first_call(How, A, Obj, Idx, Next, Call, Acc) of
+        {Next, Acc1, A1} when Next < End ->
+            {Fn1, A2} = settled(A1, H),
+            case calls(A2, Obj, Fn1, This) of
+                #calls{} ->
+                    each(How, Next, End, Acc1, A2, Obj, arena_get(Obj, ?CELLS(A2)), Fn1, This);
+                _ -> {Next, Acc1, A2}
+            end;
+        Stopped -> Stopped
     end.
+
+first_call(map, A, Obj, Idx, Next, Call, Acc) -> ?ELEMENTS:map(A, Obj, Idx, Next, Call, Acc);
+first_call(filter, A, Obj, Idx, Next, Call, Acc) ->
+    ?ELEMENTS:filter(A, Obj, Idx, Next, Call, Acc);
+first_call(reduce, A, Obj, Idx, Next, Call, Acc) ->
+    ?ELEMENTS:reduce(A, Obj, Idx, Next, 1, Call, Acc);
+first_call(each, A, Obj, Idx, Next, Call, Acc) ->
+    {Idx1, A1} = ?ELEMENTS:each(A, Obj, Idx, Next, Call),
+    {Idx1, Acc, A1};
+first_call(until, A, Obj, Idx, Next, Call, Wanted) ->
+    case ?ELEMENTS:until(A, Obj, Idx, Next, 1, Call, Wanted) of
+        {_, {found, V, At}, A1} -> {found, V, At, A1};
+        {Idx1, not_found, A1} -> {Idx1, Wanted, A1}
+    end.
+
+settled(A, H) ->
+    case arc_interp_thread_calls_ffi:closure_in(arena_get(H, ?CELLS(A))) of
+        #s_closure{template = #func_template{code = {}} = Template} = Closure
+          when Template#func_template.bytecode =/= compile_self ->
+            {Template1, A1} = 'arc@interp@thread':settle(A, H, Template),
+            {{H, Closure#s_closure{template = Template1}}, A1};
+        Closure -> {{H, Closure}, A}
+    end.
+
+%% a draft's calls end with better code in its place
+looked_up(A, #calls{obj = Obj, fn = H, this = This, code = C} = Calls)
+  when element(?TABLE_DRAFT, C) ->
+    Closure = arc_interp_thread_calls_ffi:closure_in(arena_get(H, ?CELLS(A))),
+    case calls(A, Obj, {H, Closure}, This) of
+        #calls{} = Calls1 -> Calls1;
+        _ -> Calls
+    end;
+looked_up(_, Calls) -> Calls.
 
 calls(#agent{realm = Running, call_depth = Depth, frames = Frames, gc_at = Due} = A, Obj,
       {Fn, #s_closure{template = Template, env = Env, home_object = Home,
@@ -263,6 +317,20 @@ calls(#agent{realm = Running, call_depth = Depth, frames = Frames, gc_at = Due} 
         _ -> not_yet
     end.
 
+%% for a long array that they make, so that there is never a list of it all
+stretched(How, Idx, End, Made, A, Calls, Count, Watch) ->
+    Stop = min(End, Idx + ?STRETCH),
+    {Idx1, More, A1} = runs(How, Idx, Stop, [], A, Calls),
+    {Rest, _, Leaves} = Made1 = arc_tree_array_ffi:with_more(lists:reverse(More), Made),
+    if
+        Idx1 =:= Stop, Stop < End ->
+            %% Rest is held again each time
+            Count1 = Count + 1 + ?STRETCH div 16,
+            {Watch1, A2} = arc_rt_gc_ffi:between_calls(A1, Watch, [Rest | Leaves], Count1),
+            stretched(How, Stop, End, Made1, A2, Calls, Count1, Watch1);
+        true -> {Idx1, Made1, A1}
+    end.
+
 stretches(How, Idx, End, Acc, A, Calls, _, _) when End - Idx =< ?STRETCH ->
     runs(How, Idx, End, Acc, A, Calls);
 stretches(How, Idx, End, Acc, A, Calls, Made, Watch) ->
@@ -271,7 +339,6 @@ stretches(How, Idx, End, Acc, A, Calls, Made, Watch) ->
         {Stop, Acc1, A1} ->
             Held = case How of
                 reduce -> [Acc1];
-                _ when is_list(Acc1) -> Acc1;
                 _ -> []
             end,
             Made1 = Made + ?STRETCH,
@@ -367,12 +434,13 @@ until(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
 
 %% Sorts by what Fn says of each two. Merging turns the order around, so both halves come
 %% the other way around
-compared(A, Values, Len, {H, _} = Fn) ->
-    case calls(A, undefined, Fn, undefined) of
+compared(A, Values, Len, {H, _}) ->
+    {Fn, A1} = settled(A, H),
+    case calls(A1, undefined, Fn, undefined) of
         #calls{} = Calls ->
-            {Sorted, [], _, A1} = halves(Values, Len, true, A, Calls, 'arc@rt@gc':watch(A)),
-            {Sorted, A1};
-        _ -> 'arc@rt@builtins@sorting':by_calls(A, Values, H)
+            {Sorted, [], _, A2} = halves(Values, Len, true, A1, Calls, 'arc@rt@gc':watch(A1)),
+            {Sorted, A2};
+        _ -> 'arc@rt@builtins@sorting':by_calls(A1, Values, H)
     end.
 
 %% the first Len values in order, and those after them
@@ -380,8 +448,10 @@ halves([V | Rest], 1, _, A, _, Watch) -> {[V], Rest, Watch, A};
 halves(Values, Len, Up, A, Calls, Watch) ->
     Half = Len div 2,
     {Left, Rest, Watch1, A1} = halves(Values, Half, not Up, A, Calls, Watch),
-    {Right, Rest1, Watch2, A2} = halves(Rest, Len - Half, not Up, A1, Calls, Watch1),
-    {Merged, A3} = merged(Left, Right, Calls#calls.frame, not Up, [], A2, Calls),
+    Calls1 = looked_up(A1, Calls),
+    {Right, Rest1, Watch2, A2} = halves(Rest, Len - Half, not Up, A1, Calls1, Watch1),
+    Calls2 = looked_up(A2, Calls1),
+    {Merged, A3} = merged(Left, Right, Calls2#calls.frame, not Up, [], A2, Calls2),
     %% all that is being sorted was there before the watch began
     {Watch3, A4} = arc_rt_gc_ffi:between_calls(A3, Watch2, [], 0),
     {Merged, Rest1, Watch3, A4}.
@@ -427,12 +497,12 @@ first_entry(A, Obj, Fn, This) ->
                 ?SETOBJ_TAG -> V
             end,
             {_, A1} = Call(A, [V, Key, Obj]),
-            Closure = arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, ?CELLS(A1))),
-            case calls(A1, Obj, {Fn, Closure}, This) of
-                #calls{} = Calls -> tables(Cursor, A1, Calls, none);
+            {Fn1, A2} = settled(A1, Fn),
+            case calls(A2, Obj, Fn1, This) of
+                #calls{} = Calls -> tables(Cursor, A2, Calls, none);
                 _ ->
-                    Watch = 'arc@rt@gc':watch(A1),
-                    {undefined, arc_rt_collections_ffi:each(A1, Obj, Cursor, Call, Obj, Watch)}
+                    Watch = 'arc@rt@gc':watch(A2),
+                    {undefined, arc_rt_collections_ffi:each(A2, Obj, Cursor, Call, Obj, Watch)}
             end
     end.
 
@@ -448,7 +518,7 @@ tables(Cursor, A, #calls{obj = Obj, frame = F} = Calls, Watch) ->
                 none -> {'arc@rt@gc':watch(A1), A1};
                 _ -> arc_rt_gc_ffi:between_calls(A1, Watch, [], 0)
             end,
-            tables(Seq1, A2, Calls, Watch1)
+            tables(Seq1, A2, looked_up(A2, Calls), Watch1)
     end.
 
 keyed([?ELEMS_HOLE | Ks], Seq, Run, F, Kind, A, Calls) ->

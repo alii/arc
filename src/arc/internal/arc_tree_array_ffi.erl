@@ -4,7 +4,7 @@
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2, in_node/2]}).
--export([new/0, from_list/1, from_parts/2, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, from_parts/2, nothing_yet/0, with_more/2, whole/1, from_map/2, trie_from_list/1, filled/2, filled_in_parts/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, settled/1, is_whole/1, dense_list/2, append_list/2, joined/2,
          range_list/3, drop_first/3, moved/2, inserted/3, prepend/3, splice/5]).
 
@@ -32,15 +32,20 @@ from_list(L) ->
 
 %% from values that come a few at a time, so that they are never all in a list.
 %% Next gives {Values, State1} for a state, until it gives done
-from_parts(Next, State) -> from_parts(Next(State), Next, [], 0, []).
+from_parts(Next, State) -> from_parts(Next(State), Next, nothing_yet()).
 
-from_parts({Values, State}, Next, Rest, N, Leaves) ->
-    {Rest1, N1, Leaves1} = full_leaves(Rest ++ Values, N, Leaves),
-    from_parts(Next(State), Next, Rest1, N1, Leaves1);
-from_parts(done, _, Rest, N, Leaves) when N + length(Rest) =< ?FLAT_MAX ->
+from_parts({Values, State}, Next, Begun) -> from_parts(Next(State), Next, with_more(Values, Begun));
+from_parts(done, _, Begun) -> whole(Begun).
+
+%% an array that is being made, as {its last values that don't fill a leaf yet, how many
+%% are in leaves, those leaves with the last one first}
+nothing_yet() -> {[], 0, []}.
+
+with_more(Values, {Rest, N, Leaves}) -> full_leaves(Rest ++ Values, N, Leaves).
+
+whole({Rest, N, Leaves}) when N + length(Rest) =< ?FLAT_MAX ->
     list_to_tuple(lists:append([tuple_to_list(Leaf) || Leaf <- lists:reverse(Leaves)]) ++ Rest);
-from_parts(done, _, Rest, N, Leaves) ->
-    build_leaves(chunks(Rest, Leaves), N + length(Rest)).
+whole({Rest, N, Leaves}) -> build_leaves(chunks(Rest, Leaves), N + length(Rest)).
 
 full_leaves([V1, V2, V3, V4, V5, V6, V7, V8,
              V9, V10, V11, V12, V13, V14, V15, V16 | Rest], N, Leaves) ->

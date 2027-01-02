@@ -2,6 +2,7 @@
 //// is being walked.
 
 import arc/engine.{Returned}
+import gleam/list
 
 fn result(source: String) -> String {
   let assert Ok(#(Returned(value), eng)) = engine.eval(engine.new(), source)
@@ -116,4 +117,76 @@ pub fn throws_leave_the_walk_test() {
     made += last + ' ';
   }
   made") == "'20map 20filter 20forEach 20some 20every 20find 20findLastIndex '"
+}
+
+@external(erlang, "rt_helpers_ffi", "reductions")
+fn reductions(run: fn() -> a) -> Int
+
+/// long arrays are walked in stretches, and a function new to them is looked at
+/// again on the way
+pub fn long_walks_go_like_a_plain_loop_test() {
+  assert result(
+      "
+      const acts = [() => {}, a => { a.push({ v: 1 }) }, a => { a.length = a.length >> 1 },
+        a => { a[a.length - 1] = { v: 5 } }, a => { delete a[a.length - 2] }, a => { a.shift() }];
+      const loops = {
+        map(a, f) { const n = a.length, r = new Array(n); for (let i = 0; i < n; i++) if (i in a) r[i] = f(a[i], i); return r },
+        filter(a, f) { const n = a.length, r = []; for (let i = 0; i < n; i++) if (i in a) { const v = a[i]; if (f(v, i)) r.push(v) } return r },
+        find(a, f) { const n = a.length; for (let i = 0; i < n; i++) { const v = a[i]; if (f(v, i)) return v } },
+        forEach(a, f) { const n = a.length; for (let i = 0; i < n; i++) if (i in a) f(a[i], i) },
+      };
+      const wrong = [];
+      for (const n of [1, 9, 10, 11, 257, 266, 1000])
+        for (const at of [0, 1, 9, 10, 255, 265, 520])
+          for (const act of acts)
+            for (const m in loops) {
+              const go = walk => {
+                let sum = 0;
+                const a = Array.from({ length: n }, (_, i) => ({ v: i }));
+                const r = walk(a, (x, i) => {
+                  if (i === at) act(a);
+                  sum += x ? x.v : 0.5;
+                  return m === 'map' ? { w: x && x.v } : m === 'find' ? i > 700 : sum % 3;
+                });
+                return JSON.stringify([sum, r, a]);
+              };
+              if (go(loops[m]) !== go((a, f) => a[m](f))) wrong.push([n, at, acts.indexOf(act), m]);
+            }
+      wrong.join('; ')",
+    )
+    == "''"
+}
+
+/// the code that a function gets after its first calls is used for the rest of the walk
+pub fn a_walk_costs_the_same_with_a_new_function_test() {
+  let cost = fn(body) {
+    let source =
+      "(() => { const a = Array.from({ length: 20000 }, (_, i) => ({ v: i, w: 1 }));
+         const m = new Set(a); let n = 0; "
+      <> body
+      <> " })()"
+    use <- reductions
+    let assert Ok(#(Returned(..), _)) = engine.eval(engine.new(), source)
+  }
+  let _loads_what_it_needs = cost("")
+  let made = cost("")
+  use #(before, walk) <- list.each([
+    #("x => x.v", "a.map(f)"),
+    #("x => x.v > 5", "a.filter(f)"),
+    #("(s, x) => s + x.w", "a.reduce(f, 0)"),
+    #("x => { n += x.v }", "a.forEach(f)"),
+    #("x => x.v < 0", "a.some(f)"),
+    #("x => { n += x.v }", "m.forEach(f)"),
+  ])
+  let new = cost("const f = " <> before <> "; " <> walk) - made
+  let known =
+    cost(
+      "const f = "
+      <> before
+      <> "; for (let i = 0; i < 20; i++) f(a[i], a[i]); "
+      <> walk,
+    )
+    - made
+  // collections fall differently each time, and count too
+  assert new < known + known / 4
 }
