@@ -118,7 +118,7 @@ pub fn keep_marked_test() {
   assert count == list.length(young)
   assert weak == []
   assert past == first + 20_002
-  let b = arena.keep_marked(watermark, marks, past, a)
+  let b = arena.keep_marked(watermark, first + 600_000, marks, past, a)
   let kept = arena.fold(fn(id, _, acc) { [id, ..acc] }, [], b)
   let old = int.range(from: first, to: watermark, with: [], run: list.prepend)
   assert kept == list.append(list.reverse(young), old)

@@ -13,17 +13,18 @@
 %%   places by function
 %%   by prototype, what was looked up through it, and the shape it had before
 %%   the free places
-%% The three after it, of arc_rt_iteration_ffi, arc_rt_species_ffi and
-%% arc_rt_async_ffi, rest on what is watched too
+%% The four after it, of arc_rt_iteration_ffi, arc_rt_species_ffi, arc_rt_async_ffi and
+%% arc_interp_prop_ffi, rest on what is watched too
 -module(arc_rt_callees_ffi).
 -export([new/0, add/5, fill/3, unfilled/2, watch/3, is_listed/2, iterating/2, makes_arrays/3,
-         promising/3, forget/2, keep/2]).
+         promising/3, without_elements/3, forget/2, keep/2]).
 
 -include("arc_rt_layout.hrl").
 
 -define(NO_PROMISES, {none, ?NONE, false, false}).
+-define(NONE_INDEXLESS, {none, none}).
 
-new() -> {{1, #{}, #{}, #{}, []}, 0, none, ?NO_PROMISES}.
+new() -> {{1, #{}, #{}, #{}, []}, 0, none, ?NO_PROMISES, ?NONE_INDEXLESS}.
 
 %% {place, number, callees} for a value found by looking up Sought, by way of the
 %% prototypes Through. Facts are what calling it takes, {} while that isn't known
@@ -69,6 +70,13 @@ makes_arrays(Proto, Class, Callees) ->
 promising(Facts, Class, Callees) ->
     resting(promises, [element(1, Facts), Class],
             setelement(?CALLEES_PROMISES, Callees, Facts)).
+
+%% ?CALLEES_INDEXLESS is {Array, Object} for as long as nobody writes to either of these
+%% prototypes. Object has no property with an index, and Array comes right after it. What
+%% is pushed onto Array itself goes unnoticed
+without_elements(Array, Object, Callees) ->
+    resting(indexless, [Array, Object],
+            setelement(?CALLEES_INDEXLESS, Callees, {Array, Object})).
 
 resting(What, Through, Callees) ->
     {Next, Places, ByFn, Watched, Free} = element(1, Callees),
@@ -149,7 +157,11 @@ forget(P, Callees) ->
                 true -> setelement(?CALLEES_PROMISES, Callees3, ?NO_PROMISES);
                 false -> Callees3
             end,
-            {Was, without(Soughts, Callees4)};
+            Callees5 = case lists:member(indexless, Soughts) of
+                true -> setelement(?CALLEES_INDEXLESS, Callees4, ?NONE_INDEXLESS);
+                false -> Callees4
+            end,
+            {Was, without(Soughts, Callees5)};
         _ -> {none, Callees}
     end.
 
@@ -172,7 +184,9 @@ without(Soughts, Callees) ->
 %% only what is of cells still there, whose ids may go to others
 keep(Callees0, Cells) ->
     Lives = fun(H) -> arc_rt_arena_ffi:probe(H, Cells) =/= ?STORE_FREE_CELL end,
-    Callees1 = setelement(?CALLEES_SPECIES, still_iterating(Callees0, Lives), none),
+    Callees1 = setelement(?CALLEES_INDEXLESS,
+                          setelement(?CALLEES_SPECIES, still_iterating(Callees0, Lives), none),
+                          ?NONE_INDEXLESS),
     Callees = case element(1, element(?CALLEES_PROMISES, Callees1)) of
         none -> Callees1;
         Promises ->

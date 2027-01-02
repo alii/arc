@@ -7,8 +7,8 @@ import arc/bytecode/opcode.{
   IrAsyncYieldStarResume, IrBinOp, IrDefineAccessor, IrDefineField,
   IrDefineMethod, IrDeleteField, IrFinal, IrGetField, IrGetFieldKeep, IrGosub,
   IrIterateView, IrJump, IrJumpIfFalse, IrJumpIfNotNullish, IrJumpIfNullish,
-  IrJumpIfTrue, IrLabel, IrPushTry, IrPutField, IrSpread, IrUnpackArray,
-  IterCloseGuard,
+  IrJumpIfTrue, IrLabel, IrPushTry, IrPutField, IrSpread, IrSwitchOn,
+  IrUnpackArray, IterCloseGuard,
 }
 import arc/compiler/ast_util
 import arc/compiler/const_fold
@@ -18,6 +18,7 @@ import arc/compiler/scope.{
   GlobalLexical, LetBinding, LocalLexical, ParamBinding, ToGlobal, ToHolder,
   VarBinding, root_scope_id,
 }
+import arc/internal/tree_array
 import arc/module/summary
 import arc/parser/ast
 import arc/parser/regex
@@ -3899,14 +3900,19 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.OptionalMemberExpression(..) | ast.OptionalCallExpression(..) ->
       emit_chain_root(e, expr)
 
-    ast.ArrayExpression(_, elements) -> {
-      use #(count, holes, e) <- result.map(emit_elements(e, elements))
-      emit_op(e, case ast_util.has_spread_element(elements), holes {
-        False, [] -> opcode.ArrayFrom(count)
-        True, [] -> opcode.ArrayFromItems(count)
-        _, _ -> opcode.ArrayFromWithHoles(count:, holes:)
-      })
-    }
+    ast.ArrayExpression(_, elements) ->
+      case list.try_map(elements, constant_element) {
+        Ok([_, ..] as values) ->
+          Ok(emit_op(e, opcode.ArrayOfConstants(tree_array.from_list(values))))
+        Ok([]) | Error(Nil) -> {
+          use #(count, holes, e) <- result.map(emit_elements(e, elements))
+          emit_op(e, case ast_util.has_spread_element(elements), holes {
+            False, [] -> opcode.ArrayFrom(count)
+            True, [] -> opcode.ArrayFromItems(count)
+            _, _ -> opcode.ArrayFromWithHoles(count:, holes:)
+          })
+        }
+      }
 
     ast.FunctionExpression(_, name, params, body, is_generator, is_async) ->
       emit_function_closure(
@@ -4420,19 +4426,6 @@ fn emit_switch(
     })
   let arms = list.reverse(arms_rev)
 
-  use e <- result.try(
-    list.try_fold(arms, e, fn(e, arm) {
-      case arm.match {
-        Some(SwitchTest(expr:, found:)) -> {
-          let e = emit_op(e, opcode.Dup)
-          use e <- result.map(emit_expr(e, expr))
-          let e = emit_ir(e, IrBinOp(binop.StrictEq))
-          emit_ir(e, IrJumpIfTrue(found))
-        }
-        None -> Ok(e)
-      }
-    }),
-  )
   let default_body_label =
     list.find_map(arms, fn(arm) {
       case arm.match {
@@ -4442,20 +4435,11 @@ fn emit_switch(
     })
     |> result.unwrap(end_label)
 
-  let e = emit_op(e, opcode.Pop)
-  let e = emit_ir(e, IrJump(default_body_label))
-
-  let e =
-    list.fold(arms, e, fn(e, arm) {
-      case arm.match {
-        Some(SwitchTest(found:, ..)) ->
-          e
-          |> emit_ir(IrLabel(found))
-          |> emit_op(opcode.Pop)
-          |> emit_ir(IrJump(arm.body))
-        None -> e
-      }
-    })
+  use e <- result.try(case switch_table(arms) {
+    Some(cases) ->
+      Ok(emit_ir(e, IrSwitchOn(cases:, otherwise: default_body_label)))
+    None -> emit_switch_tests(e, arms, default_body_label)
+  })
 
   // a case can be entered past the declarations of the ones before it
   let initialized = e.initialized
@@ -4472,6 +4456,65 @@ fn emit_switch(
   let e = leave_scope(e, save)
   let e = pop_frame(e)
   Ok(e)
+}
+
+// where each case is, if all are constants and there are enough of them for a look
+// at a table to be quicker than one test after the other
+fn switch_table(arms: List(SwitchArm)) -> Option(Dict(JsVal, LabelId)) {
+  let tests = list.filter(arms, fn(arm) { option.is_some(arm.match) })
+  use <- bool.guard(list.length(tests) < 2, None)
+  // the first of two equal cases is the one to keep
+  use cases, arm <- list.fold_right(tests, Some(dict.new()))
+  use cases <- option.then(cases)
+  use SwitchTest(expr:, ..) <- option.then(arm.match)
+  use value <- option.then(case_constant(expr))
+  use key <- option.map(const_fold.case_key(value))
+  dict.insert(cases, key, arm.body)
+}
+
+fn case_constant(expr: ast.Expression) -> Option(JsVal) {
+  case expr {
+    ast.NumberLiteral(_, n) -> Some(const_fold.number_const(n))
+    ast.StringLiteral(_, text) -> Some(mk_string(unshared(text)))
+    ast.BooleanLiteral(_, b) -> Some(mk_bool(b))
+    ast.NullLiteral(_) -> Some(mk_null())
+    ast.UndefinedExpression(_) -> Some(mk_undefined())
+    ast.UnaryExpression(_, op, arg) -> const_fold.fold_unary(op, arg)
+    ast.ParenthesizedExpression(_, inner) -> case_constant(inner)
+    _ -> None
+  }
+}
+
+fn emit_switch_tests(
+  e: Emitter,
+  arms: List(SwitchArm),
+  default_body_label: LabelId,
+) -> Result(Emitter, EmitError) {
+  use e <- result.map(
+    list.try_fold(arms, e, fn(e, arm) {
+      case arm.match {
+        Some(SwitchTest(expr:, found:)) -> {
+          let e = emit_op(e, opcode.Dup)
+          use e <- result.map(emit_expr(e, expr))
+          let e = emit_ir(e, IrBinOp(binop.StrictEq))
+          emit_ir(e, IrJumpIfTrue(found))
+        }
+        None -> Ok(e)
+      }
+    }),
+  )
+  let e = emit_op(e, opcode.Pop)
+  let e = emit_ir(e, IrJump(default_body_label))
+
+  use e, arm <- list.fold(arms, e)
+  case arm.match {
+    Some(SwitchTest(found:, ..)) ->
+      e
+      |> emit_ir(IrLabel(found))
+      |> emit_op(opcode.Pop)
+      |> emit_ir(IrJump(arm.body))
+    None -> e
+  }
 }
 
 type SwitchArm {
@@ -4806,6 +4849,22 @@ fn emit_computed_method_property(
   Emitter(..e, code: list.append(key_code, e.code))
   |> emit_op(opcode.Swap)
   |> emit_op(opcode.DefineFieldComputed)
+}
+
+fn constant_element(element: Option(ast.Expression)) -> Result(JsVal, Nil) {
+  element |> option.then(constant) |> option.to_result(Nil)
+}
+
+fn constant(expr: ast.Expression) -> Option(JsVal) {
+  case expr {
+    ast.NumberLiteral(_, value) -> Some(const_fold.number_const(value))
+    ast.BigIntLiteral(value:, ..) -> Some(mk_bigint(value))
+    ast.StringLiteral(_, value) -> Some(mk_string(unshared(value)))
+    ast.BooleanLiteral(_, value) -> Some(mk_bool(value))
+    ast.NullLiteral(_) -> Some(mk_null())
+    ast.UnaryExpression(_, op, arg) -> const_fold.fold_unary(op, arg)
+    _ -> None
+  }
 }
 
 // leaves the values of each element but a hole, which are one item of the stack

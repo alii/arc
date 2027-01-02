@@ -625,6 +625,7 @@ maker(Pc, Depth, Ops) ->
 moves(Op) ->
     case Op of
         {push_const, _} -> {0, 1};
+        {array_of_constants, _} -> {0, 1};
         {get_local, _} -> {0, 1};
         {get_env, _} -> {0, 1};
         {get_boxed, _} -> {0, 1};
@@ -966,6 +967,7 @@ makes(Op) ->
         new_object_with -> true;
         new_object_shaped -> true;
         array_from -> true;
+        array_of_constants -> true;
         array_from_with_holes -> true;
         array_from_items -> true;
         call_spread -> true;
@@ -1080,6 +1082,7 @@ edges(Op, Pc) ->
         {cmp_local_const_jump, _, _, _, Yes, No} -> {0, [Yes, No], []};
         {cmp_jump, _, Yes, No} -> {0, [Yes, No], []};
         {cmp_const_jump, _, _, Yes, No} -> {0, [Yes, No], []};
+        {switch_on, Cases, To} -> {0, [To | maps:values(Cases)], []};
         {gosub, To} -> {0, [To], [Pc + 1]};
         {push_try, Catch, {finally, Finally}} -> {1, [], [Catch, Finally]};
         {push_try, Catch, _} -> {1, [], [Catch]};
@@ -1187,6 +1190,7 @@ wants(Op) ->
         unary_op -> c;
         cmp_jump -> c;
         cmp_const_jump -> c;
+        switch_on -> c;
         bin_op_const -> c;
         bin_op_local -> c;
         bin_op_local_field -> c;
@@ -1666,6 +1670,16 @@ op({array_from, Count}, Pc, S, X) ->
                 ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
             end)
     end;
+op({array_of_constants, Items}, Pc, S, X) ->
+    N = ?ON(c),
+    case arc_tree_array_ffi:size(Items) > 64 of
+        true ->
+            ?PUSHING(S, begin
+                {Array, A1} = arc_rt_store_ffi:new_array_of(A, Items),
+                ?GO(N, Array, St, A1)
+            end);
+        false -> ?PUSHING(S, ?ARRAY(Items, St))
+    end;
 op(spread_arguments, Pc, S, X) ->
     N = ?ON(c),
     ?PUSHING(S, ?GO(N, F#frame.call_args, St));
@@ -1885,6 +1899,9 @@ taking({cmp_jump, Op, Yes, No}, Pc, X) ->
     ?ARITH:compare(Op, stack, none, none, from(Yes, e, X), from(No, e, X), Pc);
 taking({cmp_const_jump, V, Op, Yes, No}, Pc, X) ->
     ?ARITH:compare(Op, const, none, compared(V), from(Yes, e, X), from(No, e, X), Pc);
+taking({switch_on, Cases, To}, _, X) ->
+    Targets = maps:map(fun(_, At) -> from(At, e, X) end, Cases),
+    ?ARITH:switch_on(Targets, from(To, e, X));
 taking({jump_if_false, To}, Pc, X) -> ?ARITH:branch(?ON(e), from(To, e, X));
 taking({jump_if_true, To}, Pc, X) -> ?ARITH:branch(from(To, e, X), ?ON(e));
 taking({jump_if_false_or_pop, To}, Pc, X) -> ?ARITH:branch(?ON(e), from(To, c, X));

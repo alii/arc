@@ -39,6 +39,7 @@
 -define(CALLEES_ITERATION, 2).
 -define(CALLEES_SPECIES, 3).
 -define(CALLEES_PROMISES, 4).
+-define(CALLEES_INDEXLESS, 5).
 -define(STORE_SHAPES, 3).
 -define(STORE_NEXT_SHAPE, 4).
 -define(STORE_ICS, 5).

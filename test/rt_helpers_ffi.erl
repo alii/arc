@@ -1,6 +1,7 @@
 -module(rt_helpers_ffi).
 -export([record/1, recorded/0, counter_state_machine/0, reductions/1,
-         improper_list/1, in_another_process/1, least_binary_room/0, old_garbage/0, collect/0]).
+         improper_list/1, in_another_process/1, least_binary_room/0, old_garbage/0, collect/0,
+         heap_words/0, with_a_message_waiting/1]).
 
 record(Term) ->
     self() ! {rt_test_record, Term},
@@ -50,3 +51,12 @@ old_garbage() ->
     [erlang:garbage_collect(self(), [{type, minor}]) || _ <- [1, 2, 3]],
     erase(held),
     nil.
+
+heap_words() ->
+    {total_heap_size, Words} = process_info(self(), total_heap_size),
+    Words.
+
+with_a_message_waiting(Work) ->
+    self() ! waiting,
+    Result = Work(),
+    receive waiting -> Result end.

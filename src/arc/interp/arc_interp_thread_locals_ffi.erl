@@ -221,6 +221,7 @@ effect(Op) ->
         {cmp_local_const_jump, _, _, _, _, _} -> {0, 0, 0};
         {cmp_const_jump, _, _, _, _} -> {1, 0, 0};
         {cmp_jump, _, _, _} -> {2, 0, 0};
+        {switch_on, _, _} -> {1, 0, 0};
         _ -> ?CORE:moves(Op)
     end.
 

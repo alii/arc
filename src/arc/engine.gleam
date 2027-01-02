@@ -79,8 +79,11 @@ pub type EvaluatedModule {
 /// the process that runs the engine.
 ///
 /// While it runs code, an engine raises its process's `min_heap_size` to
-/// about 370KB, and puts it back after. The builtins are made once for the
-/// whole VM and kept in `persistent_term`, where every engine shares them.
+/// about 370KB, and puts it back after. Then it also collects the process's
+/// garbage if there is much, no message waits and it last did so some time ago,
+/// since a process that waits keeps its heap as it is. The builtins are made
+/// once for the whole VM and kept in `persistent_term`, where every engine
+/// shares them.
 pub fn new() -> Engine(host) {
   new_with_hooks(host_hooks.default())
 }
@@ -117,25 +120,32 @@ pub fn share(engine: Engine(host), name: String) -> Engine(host) {
 @external(erlang, "arc_rt_store_ffi", "shared_as")
 fn shared(name: String, engine: Engine(host)) -> Engine(host)
 
-/// Runs a full garbage collection now. The engine collects by itself while
-/// code runs, and sometimes that is a slow full collection. If you know the
-/// engine has gone quiet, call this so the next full one doesn't land in the
-/// middle of later work. It costs nothing when hardly anything was made since
-/// the last full collection.
+/// Runs a full garbage collection now, of the engine and then of the process.
+/// The engine collects by itself while code runs, and sometimes that is a slow
+/// full collection. If you know the engine has gone quiet, call this so the next
+/// full one doesn't land in the middle of later work, and so that the process
+/// waits with no more memory than it needs. It costs nothing when hardly
+/// anything was made since the last full collection.
 pub fn collect_garbage(engine: Engine(host)) -> Engine(host) {
   let meta = engine.agent.store.meta
   case meta.minors_since_major == 0 && dict.is_empty(meta.ran_once) {
     True -> engine
     False ->
-      Engine(
-        ..engine,
-        agent: rt_gc.end_job(engine.agent)
-          |> rt_gc.collect([])
-          |> resting_code.let_go
-          |> rt_gc.forget_dead_units([]),
+      without_garbage(
+        Engine(
+          ..engine,
+          agent: rt_gc.end_job(engine.agent)
+            |> rt_gc.collect([])
+            |> resting_code.let_go
+            |> rt_gc.forget_dead_units([]),
+        ),
       )
   }
 }
+
+/// collects the process, where nothing else may hold the engine as it was
+@external(erlang, "arc_rt_store_ffi", "without_garbage")
+fn without_garbage(engine: Engine(host)) -> Engine(host)
 
 fn from_agent(st: Agent) -> Engine(host) {
   Engine(
@@ -362,7 +372,7 @@ fn run_script(
   compile_now: Option(Set(Int)),
   drain: Option(Drain),
 ) -> Result(#(Outcome, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   let parse = case compile_now {
     None -> parser.parse_script
     Some(compile_now) -> parser.parse_script_lazily(_, compile_now:)
@@ -434,7 +444,7 @@ pub fn eval_module_with(
   load: loader.LoadFn,
   drain: Drain,
 ) -> Result(#(EvaluatedModule, Engine(host)), EvalError(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   use bundle <- result.try(
     module.compile_bundle_with_hosts(
       specifier,
@@ -501,7 +511,7 @@ pub fn call(
   this: JsVal,
   args: List(JsVal),
 ) -> #(Outcome, Engine(host)) {
-  use <- rt_store.with_room
+  use <- rt_store.with_room(engine.agent)
   let #(completion, st) = rt_call.try_call(engine.agent, callee, this, args)
   settle(engine, completion, st, None)
 }
@@ -514,7 +524,7 @@ pub fn call_with(
   drain: Drain,
 ) -> #(Outcome, Engine(host)) {
   let #(completion, st) = {
-    use <- rt_store.with_room
+    use <- rt_store.with_room(engine.agent)
     rt_call.try_call(engine.agent, callee, this, args)
   }
   settle(engine, completion, st, Some(drain))
