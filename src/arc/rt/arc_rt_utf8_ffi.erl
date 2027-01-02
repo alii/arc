@@ -219,7 +219,8 @@ next_parts({Hay, Sep, Start, Seen, Lim}) ->
             {Ended, {Hay, Sep, Start1, max(Start1, To - byte_size(Sep) + 1), Lim - N}}
     end.
 
-%% search is non-empty
+%% search is non-empty. atomvm's replace refuses an empty text
+replace_literal(<<>>, _, _, _) -> <<>>;
 replace_literal(Hay, Search, Repl, true) ->
     binary:replace(Hay, Search, Repl, [global]);
 replace_literal(Hay, Search, Repl, false) ->
