@@ -5,7 +5,7 @@
 
 -include("../arc_rt_layout.hrl").
 
--define(EMPTY, {?APPENDED_TAG, #{}, #{}, 0, 0, 0}).
+-define(EMPTY, {?FEW_TAG, 0}).
 
 %% {id, agent}, or miss
 new(map_constructor, St, Args) ->

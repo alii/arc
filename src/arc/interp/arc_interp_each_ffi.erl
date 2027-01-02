@@ -509,10 +509,15 @@ first_entry(A, Obj, Fn, This) ->
 tables(Cursor, A, #calls{obj = Obj, frame = F} = Calls, Watch) ->
     Cells = ?CELLS(A),
     {_, {_, Table} = Kind, _, _, _, _} = Cell = arena_get(Obj, Cells),
-    case arc_ordered_entries_ffi:keys_from(Table, Cursor) of
+    Run = #run{cells = Cells, cell = Cell},
+    case ?IS_FEW(Table) orelse arc_ordered_entries_ffi:keys_from(Table, Cursor) of
         none -> {undefined, A};
-        {Seq, Ks} ->
-            {Seq1, A1} = keyed(Ks, Seq, #run{cells = Cells, cell = Cell}, F, Kind, A, Calls),
+        true when Cursor >= ?FEW_BASE(Table) + ?FEW_SLOT_COUNT(Table) -> {undefined, A};
+        Keys ->
+            {Seq1, A1} = case Keys of
+                {Seq, Ks} -> keyed(Ks, Seq, Run, F, Kind, A, Calls);
+                true -> few(max(0, Cursor - ?FEW_BASE(Table)), Run, F, Kind, A, Calls)
+            end,
             {Watch1, A2} = case Watch of
                 first -> {none, A1};
                 none -> {'arc@rt@gc':watch(A1), A1};
@@ -539,6 +544,22 @@ keyed([K | Ks], Seq, Run, F, {Tag, Table} = Kind, A, Calls) ->
         Run1 -> keyed(Ks, Seq + 1, Run1, F1, Kind, A1, Calls)
     end;
 keyed([], Seq, _, _, _, A, _) -> {Seq, A}.
+
+few(Slot, _, _, {_, Few}, A, _) when Slot >= ?FEW_SLOT_COUNT(Few) -> {?FEW_BASE(Few) + Slot, A};
+few(Slot, Run, F, {_, Few} = Kind, A, Calls) when ?FEW_KEY(Slot, Few) =:= ?ELEMS_HOLE ->
+    few(Slot + 1, Run, F, Kind, A, Calls);
+few(Slot, Run, F, {Tag, Few} = Kind, A, Calls) ->
+    V = ?FEW_VALUE(Slot, Few),
+    Key = case Tag of
+        ?MAPOBJ_TAG -> arc_rt_val_ffi:map_key_value(?FEW_KEY(Slot, Few));
+        ?SETOBJ_TAG -> V
+    end,
+    ?R_OF([V, Key, Obj]),
+    _ = R,
+    case still(A1, Run, Obj) of
+        changed -> {?FEW_BASE(Few) + Slot + 1, A1};
+        Run1 -> few(Slot + 1, Run1, F1, Kind, A1, Calls)
+    end.
 
 %% one frame does for all the calls between which nothing was made
 framed(#frame{began = Id} = F, #agent{next_id = Id}) -> F;

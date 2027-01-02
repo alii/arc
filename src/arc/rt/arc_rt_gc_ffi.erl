@@ -252,7 +252,8 @@ weight({?SARRAY_TAG, {?VEC_TAG, Size, _, _, _, _}, _}) ->
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
 weight({?SARGUMENTS_TAG, {?VEC_TAG, Size, _, _, _, _}, _, _}) ->
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);
-weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _}) when Tag =:= ?MAPOBJ_TAG; Tag =:= ?SETOBJ_TAG ->
+weight({?SOBJECT_TAG, {Tag, Table}, _, _, _, _})
+  when Tag =:= ?MAPOBJ_TAG, not ?IS_FEW(Table); Tag =:= ?SETOBJ_TAG, not ?IS_FEW(Table) ->
     1 + (map_size(element(?ORDERED_ENTRIES, Table)) bsr (?ELEMENTS_PER_CELL_BITS - 2));
 weight({?SOBJECT_TAG, _, _, _, {?ELEMS_DENSE, {?VEC_TAG, Size, _, _, _, _}}, _}) ->
     1 + (Size bsr ?ELEMENTS_PER_CELL_BITS);

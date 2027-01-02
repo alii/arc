@@ -182,8 +182,8 @@ got(Getter, Recv, St, ?ENV, N, Pc) when ?IS_HANDLE(Getter), Recv =:= NearId ->
 got(Getter, Recv, St, ?ENV, N, Pc) -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, [], Recv).
 
 %% size and length of the engine's own collections, when there is nothing to throw
-counted({map_n, map_get_size}, {?MAPOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
-counted({set_n, set_get_size}, {?SETOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
+counted({map_n, map_get_size}, {?MAPOBJ_TAG, Table}, _) -> ?TABLE_SIZE(Table);
+counted({set_n, set_get_size}, {?SETOBJ_TAG, Table}, _) -> ?TABLE_SIZE(Table);
 counted({typed_array_n, Which}, {?TYPEDARRAYOBJ_TAG, Buffer, Kind, From, {?SOME, Len}} = Array, Cells)
   when Which =:= typed_array_get_length; Which =:= typed_array_get_byte_length;
        Which =:= typed_array_get_byte_offset; Which =:= typed_array_get_buffer ->
@@ -1245,6 +1245,15 @@ next_value(Record, St, ?ENV, Site, Done) ->
 %% in a function of its own, so that a loop over an array has one tag to check
 next_held(Record, St, ?ENV, Site, Done) ->
     case Near of
+        {?SOBJECT_TAG, {Tag, Few}, _, _, _, _}
+          when Tag =:= ?SETOBJ_TAG, ?IS_FEW(Few); Tag =:= ?MAPOBJ_TAG, ?IS_FEW(Few) ->
+            I = max(element(3, Record) - ?FEW_BASE(Few), 0),
+            case I < ?FEW_SLOT_COUNT(Few) andalso ?FEW_KEY(I, Few) =/= ?ELEMS_HOLE of
+                true ->
+                    ?GO(?NEXT, ?FEW_VALUE(I, Few),
+                        [setelement(3, Record, ?FEW_BASE(Few) + I + 1) | St]);
+                false -> ?CORE:iterator_next(Record, St, ?ENV, Site, Done)
+            end;
         {?SOBJECT_TAG, {Tag, {Form, Entries, Order, _, First, Base}}, _, _, _, _}
           when Tag =:= ?SETOBJ_TAG; Tag =:= ?MAPOBJ_TAG ->
             I = max(element(3, Record), First) - Base,
@@ -1265,6 +1274,14 @@ next_held(Record, St, ?ENV, Site, Done) ->
 next_entry(Record, St, ?ENV, Site, Done) ->
     {?ARC_ITER, H, From, _, _} = Record,
     ?LOOKING(H, case Near1 of
+        {?SOBJECT_TAG, {?MAPOBJ_TAG, Few}, _, _, _, _} when ?IS_FEW(Few) ->
+            I = max(From - ?FEW_BASE(Few), 0),
+            case I < ?FEW_SLOT_COUNT(Few) andalso ?FEW_KEY(I, Few) of
+                K when K =/= false, K =/= ?ELEMS_HOLE ->
+                    ?GO1(?NEXT, {iter_pair, arc_rt_val_ffi:map_key_value(K), ?FEW_VALUE(I, Few)},
+                         [setelement(3, Record, ?FEW_BASE(Few) + I + 1) | St]);
+                _ -> ?CORE:next_pair(Record, St, ?ENV1, Site, Done)
+            end;
         {?SOBJECT_TAG, {?MAPOBJ_TAG, {Form, Entries, Order, _, First, Base}}, _, _, _, _} ->
             I = max(From, First) - Base,
             ?READ_SLOT(I, Order,

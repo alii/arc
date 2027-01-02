@@ -648,9 +648,14 @@ of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_H
                     case Table of
                         {?APPENDED_TAG, #{K := V}, _, _, _, _} -> ?GO(?NEXT, V, St);
                         {?ORDERED_TAG, #{K := {_, V}}, _, _, _, _} -> ?GO(?NEXT, V, St);
+                        _ when ?IS_FEW(Table) ->
+                            case ?PLACE_IN_FEW(K, Table) of
+                                0 -> ?GO(?NEXT, undefined, St);
+                                At -> ?GO(?NEXT, element(At + 1, Table), St)
+                            end;
                         _ -> ?GO(?NEXT, undefined, St)
                     end;
-                map_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
+                map_has -> ?GO(?NEXT, ?TABLE_HAS(K, Table), St);
                 map_set when More =/= [] ->
                     Table1 = arc_ordered_entries_ffi:insert(Table, K, hd(More)),
                     ?GO(?NEXT, This, St, with_table(A, This, Cell, Table1));
@@ -660,12 +665,16 @@ of_keyed(Fn, St, ?ENV, Site, [Key | More] = Args, This, Token, Which) when ?IS_H
         {?SOBJECT_TAG, {?SETOBJ_TAG, Table}, _, _, _, _} = Cell ->
             K = arc_rt_val_ffi:map_key(Key),
             case Which of
-                set_has -> ?GO(?NEXT, is_map_key(K, element(?ORDERED_ENTRIES, Table)), St);
+                set_has -> ?GO(?NEXT, ?TABLE_HAS(K, Table), St);
                 set_add when is_map_key(K, element(?ORDERED_ENTRIES, Table)) ->
                     ?GO(?NEXT, This, St);
                 set_add when not is_float(Key) ->
-                    Table1 = arc_ordered_entries_ffi:insert(Table, K, Key),
-                    ?GO(?NEXT, This, St, with_table(A, This, Cell, Table1));
+                    case ?IS_FEW(Table) andalso ?PLACE_IN_FEW(K, Table) > 0 of
+                        true -> ?GO(?NEXT, This, St);
+                        false ->
+                            Table1 = arc_ordered_entries_ffi:insert(Table, K, Key),
+                            ?GO(?NEXT, This, St, with_table(A, This, Cell, Table1))
+                    end;
                 set_delete -> ?DELETED(This, Cell, arc_ordered_entries_ffi:delete(Table, K));
                 _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
             end;

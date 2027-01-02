@@ -145,3 +145,48 @@ pub fn a_restored_engine_goes_on_test() {
     )
   assert engine.inspect(eng, value) == "'6,3,1,3,4,2,2'"
 }
+
+pub fn maps_and_sets_of_every_small_size_test() {
+  assert result(
+      "
+  const wrong = [], same = (a, b, what) => { if (String(a) !== String(b)) wrong.push(what + ' ' + a + ' is not ' + b); };
+  for (let n = 0; n <= 10; n++) {
+    for (let gone = -1; gone < n; gone++) {
+      const all = Array.from({ length: n }, (_, i) => ['k' + i, i]), left = all.filter((_, i) => i !== gone);
+      const m = new Map(all), s = new Set(), at = n + ':' + gone;
+      for (const [k] of all) s.add(k);
+      m.delete('k' + gone); s.delete('k' + gone);
+      const pairs = [], keys = [], values = [], each = [], names = [];
+      for (const [k, v] of m) pairs.push([k, v]);
+      for (const k of m.keys()) keys.push(k);
+      for (const v of m.values()) values.push(v);
+      for (const k of s) names.push(k);
+      m.forEach((v, k) => each.push([k, v]));
+      same(pairs, left, 'for of ' + at); same(each, left, 'forEach ' + at); same([...m], left, 'spread ' + at);
+      same(keys, left.map(e => e[0]), 'keys ' + at); same(names, keys, 'set ' + at); same(values, left.map(e => e[1]), 'values ' + at);
+      same([m.size, s.size], [left.length, left.length], 'size ' + at);
+      for (let i = 0; i < n; i++) same([m.get('k' + i), m.has('k' + i), s.has('k' + i)], i === gone ? [undefined, false, false] : [i, true, true], 'get ' + i + ' ' + at);
+      m.set('k' + gone, 'again'); s.add('k' + gone).add('k0');
+      same([...m.keys()], [...left.map(e => e[0]), 'k' + gone], 'put back ' + at);
+      same([...s], [...new Set([...left.map(e => e[0]), 'k' + gone, 'k0'])], 'added ' + at);
+    }
+  }
+  wrong.join('; ')",
+    )
+    == "''"
+}
+
+pub fn a_small_map_used_as_a_queue_test() {
+  assert result(
+      "
+  const m = new Map([[0, 0], [1, 1], [2, 2]]), seen = []; let n = 3;
+  for (const [k, v] of m) {
+    seen.push(k);
+    m.delete(k);
+    if (n < 30) { m.set(n, n); n++; }
+    if (k === 20) { m.delete(21); m.delete(22); m.set(21, 'late'); }
+  }
+  seen.join() + ' ' + m.size",
+    )
+    == "'0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,23,21,24,25,26,27,28,29 0'"
+}
