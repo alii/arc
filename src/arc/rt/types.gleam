@@ -216,6 +216,7 @@ pub type NumberKind {
   Uint16Kind
   Int32Kind
   Uint32Kind
+  Float16Kind
   Float32Kind
   Float64Kind
 }
@@ -973,6 +974,7 @@ pub type MathNative {
   MathExpm1
   MathFloor
   MathFround
+  MathF16round
   MathHypot
   MathImul
   MathLog
@@ -1044,6 +1046,7 @@ pub fn typed_array_name(kind: TypedArrayKind) -> String {
     NumKind(Uint16Kind) -> "Uint16Array"
     NumKind(Int32Kind) -> "Int32Array"
     NumKind(Uint32Kind) -> "Uint32Array"
+    NumKind(Float16Kind) -> "Float16Array"
     NumKind(Float32Kind) -> "Float32Array"
     NumKind(Float64Kind) -> "Float64Array"
     BigKind(BigInt64Kind) -> "BigInt64Array"
@@ -1059,6 +1062,7 @@ pub const all_typed_array_kinds = [
   NumKind(Uint16Kind),
   NumKind(Int32Kind),
   NumKind(Uint32Kind),
+  NumKind(Float16Kind),
   NumKind(Float32Kind),
   NumKind(Float64Kind),
   BigKind(BigInt64Kind),
