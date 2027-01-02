@@ -23,14 +23,58 @@ utf8_boundary(Bin, At) ->
 
 bytes(utf8, Text) -> Text;
 bytes(utf16le, Text) -> unicode:characters_to_binary(Text, utf8, {utf16, little});
-bytes(hex, Text) -> unhex(Text, <<>>);
-bytes(base64, Text) -> unbase64(Text, 0, 0, <<>>);
-bytes(base64url, Text) -> unbase64(Text, 0, 0, <<>>);
+bytes(hex, Text) ->
+    case fast_hex(Text) of
+        {ok, Bin} -> Bin;
+        error -> unhex(Text, <<>>)
+    end;
+bytes(Base64, Text) when Base64 =:= base64; Base64 =:= base64url ->
+    case fast_base64(Text) of
+        {ok, Bin} -> Bin;
+        error -> unbase64(Text, 0, 0, <<>>)
+    end;
 %% latin1 and ascii keep the low byte of each utf-16 unit
 bytes(_, Text) ->
-    case unicode:characters_to_binary(Text, utf8, latin1) of
-        Bin when is_binary(Bin) -> Bin;
-        _ -> << <<Unit>> || <<Unit:8, _:8>> <= bytes(utf16le, Text) >>
+    case is_ascii(Text) of
+        true -> Text;
+        false -> to_latin1(Text, <<>>)
+    end.
+
+%% several at a time, as adding to a binary takes longer than reading what to add
+to_latin1(<<Seven:56, Rest/binary>>, Acc) when Seven band 16#80808080808080 =:= 0 ->
+    to_latin1(Rest, <<Acc/binary, Seven:56>>);
+to_latin1(<<A/utf8, B/utf8, C/utf8, D/utf8, Rest/binary>>, Acc)
+  when A bor B bor C bor D =< 16#FFFF ->
+    to_latin1(Rest, <<Acc/binary, A, B, C, D>>);
+to_latin1(<<Char/utf8, Rest/binary>>, Acc) when Char =< 16#FFFF ->
+    to_latin1(Rest, <<Acc/binary, Char>>);
+to_latin1(<<>>, Acc) -> Acc;
+%% from the first character of two units on
+to_latin1(Text, Acc) ->
+    Rest = << <<Low>> || <<Low, _>> <= bytes(utf16le, Text) >>,
+    <<Acc/binary, Rest/binary>>.
+
+%% Erlang's own decoders are 4 to 9 times as fast as the ones below, but fail for a
+%% text that isn't right as a whole. That costs more than a short one takes here
+-define(LONG, 64).
+
+fast_hex(Text) when byte_size(Text) < ?LONG -> error;
+fast_hex(Text) ->
+    try {ok, binary:decode_hex(binary:part(Text, 0, byte_size(Text) band -2))}
+    catch error:badarg -> error
+    end.
+
+fast_base64(Text) when byte_size(Text) < ?LONG -> error;
+fast_base64(Text) ->
+    case binary:match(Text, <<"-">>) =:= nomatch andalso binary:match(Text, <<"_">>) =:= nomatch of
+        true -> fast_base64(Text, standard);
+        false -> fast_base64(Text, urlsafe)
+    end.
+
+fast_base64(Text, _) when byte_size(Text) < ?LONG -> error;
+fast_base64(Text, Alphabet) ->
+    try {ok, base64:decode(Text, #{mode => Alphabet, padding => false})}
+    catch error:_Unreadable -> error
     end.
 
 %% whole pairs up to the first one that is not hex
@@ -182,16 +226,24 @@ swap(Bin, Bits) -> << <<Unit:Bits/little>> || <<Unit:Bits/big>> <= Bin >>.
 
 %% whatwg forgiving-base64 decode to a string of code points 0..255
 atob(Text) ->
-    Clean = << <<C>> || <<C>> <= Text, C =/= $\t, C =/= $\n, C =/= $\f, C =/= $\r, C =/= $\s >>,
+    Clean = case has_space(Text) of
+        true -> << <<C>> || <<C>> <= Text, C =/= $\t, C =/= $\n, C =/= $\f, C =/= $\r, C =/= $\s >>;
+        false -> Text
+    end,
     Data = case byte_size(Clean) rem 4 of
         0 -> unpad(Clean);
         _ -> Clean
     end,
-    case strict(Data, 0, 0, <<>>) of
-        invalid -> {error, invalid_character};
-        _ when byte_size(Data) rem 4 =:= 1 -> {error, bad_length};
-        Bin -> {ok, unicode:characters_to_binary(Bin, latin1, utf8)}
+    case strict(Data) of
+        {ok, Bin} -> {ok, unicode:characters_to_binary(Bin, latin1, utf8)};
+        {error, _} = Error -> Error
     end.
+
+has_space(<<A, B, C, D, E, F, G, H, Rest/binary>>)
+  when A > $\s, B > $\s, C > $\s, D > $\s, E > $\s, F > $\s, G > $\s, H > $\s ->
+    has_space(Rest);
+has_space(<<C, Rest/binary>>) -> C =< $\s orelse has_space(Rest);
+has_space(<<>>) -> false.
 
 unpad(Bin) ->
     Size = byte_size(Bin),
@@ -201,20 +253,24 @@ unpad(Bin) ->
         _ -> Bin
     end.
 
-strict(<<C, Rest/binary>>, Bits, Count, Acc) ->
-    case standard_sextet(C) of
-        -1 -> invalid;
-        V when Count =:= 3 -> strict(Rest, 0, 0, <<Acc/binary, ((Bits bsl 6) bor V):24>>);
-        V -> strict(Rest, (Bits bsl 6) bor V, Count + 1, Acc)
-    end;
-strict(<<>>, Bits, Count, Acc) -> flush(Bits, Count, Acc).
+%% erlang's decoder would stop at a =
+strict(Data) ->
+    case binary:match(Data, <<"=">>) =:= nomatch andalso fast_base64(Data, standard) of
+        {ok, _} = Done -> Done;
+        _ ->
+            case << <<C>> || <<C>> <= Data, not is_standard(C) >> of
+                <<>> when byte_size(Data) rem 4 =:= 1 -> {error, bad_length};
+                <<>> -> {ok, unbase64(Data, 0, 0, <<>>)};
+                _ -> {error, invalid_character}
+            end
+    end.
 
-standard_sextet($-) -> -1;
-standard_sextet($_) -> -1;
-standard_sextet(C) -> sextet(C).
+is_standard(C) -> sextet(C) >= 0 andalso C =/= $- andalso C =/= $_.
 
-is_ascii(<<A, B, C, D, E, F, G, H, Rest/binary>>) ->
-    (A bor B bor C bor D bor E bor F bor G bor H) < 128 andalso is_ascii(Rest);
+%% seven bytes at a time still make a small integer
+is_ascii(<<A:56, B:56, C:56, D:56, Rest/binary>>)
+  when (A bor B bor C bor D) band 16#80808080808080 =:= 0 ->
+    is_ascii(Rest);
 is_ascii(<<A, Rest/binary>>) -> A < 128 andalso is_ascii(Rest);
 is_ascii(<<>>) -> true.
 
