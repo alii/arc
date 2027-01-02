@@ -2,6 +2,7 @@ import arc/bytecode/key.{named}
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/gc as rt_gc
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
@@ -13,19 +14,23 @@ import arc/rt/types.{
 import arc/rt/val as rt_val
 import gleam/bool
 import gleam/dict
-import gleam/int
 import gleam/option.{type Option, None, Some}
 
 // restores the caller's realm even when body throws
 pub fn with_realm(
   st: Agent,
-  id: Int,
+  id: Handle,
   body: fn(Agent) -> #(a, Agent),
 ) -> #(a, Agent) {
   use <- bool.lazy_guard(id == st.realm.id, fn() { body(st) })
   let origin = st.realm.id
+  // a run that nothing waits for frees all that it doesn't know of
+  let #(held, st) = case st.call_depth {
+    0 -> rt_gc.hold_roots(st, origin)
+    _ -> #([], st)
+  }
   let #(outcome, after) = rt_call.try_run(enter(st, id), body)
-  let restored = enter(after, origin)
+  let restored = enter(after, origin) |> rt_gc.release_roots(held)
   case outcome {
     NormalCompletion(v) -> #(v, restored)
     ThrowCompletion(e) -> rt_store.throw(restored, e)
@@ -33,26 +38,17 @@ pub fn with_realm(
 }
 
 /// what the realm's own `globalThis` property holds stays as it was
-pub fn set_global(st: Agent, id: Int, global_object: Handle) -> Agent {
+pub fn set_global(st: Agent, id: Handle, global_object: Handle) -> Agent {
   let #(Nil, st) = {
     use st <- with_realm(st, id)
     #(Nil, Agent(..st, realm: Realm(..st.realm, global_object:)))
   }
-  rt_store.pin_root(st, global_object)
+  st
 }
 
-fn enter(st: Agent, id: Int) -> Agent {
-  let realms = dict.insert(st.store.meta.realms, st.realm.id, st.realm)
-  case dict.get(realms, id) {
-    Ok(realm) ->
-      Agent(
-        ..rt_store.with_meta(st, types.StoreMeta(..st.store.meta, realms:)),
-        realm:,
-        globals: dict.new(),
-      )
-    Error(Nil) ->
-      panic as { "rt/realm.enter: no realm with id " <> int.to_string(id) }
-  }
+fn enter(st: Agent, id: Handle) -> Agent {
+  let realm = rt_call.realm_by_id(st, id)
+  Agent(..rt_store.save_realm(st), realm:, globals: dict.new())
 }
 
 pub fn install_test262(st: Agent, realm: Realm) -> #(Handle, Agent) {
@@ -75,7 +71,6 @@ pub fn install_test262(st: Agent, realm: Realm) -> #(Handle, Agent) {
         common.named_props([#("global", global_prop), ..methods]),
       ),
     )
-  let st = rt_store.pin_root(st, h)
   let #(_new, st) =
     rt_obj.define_own_data(
       st,
@@ -103,7 +98,7 @@ pub fn dispatch_test262(
   }
 }
 
-fn eval_script(st: Agent, realm: Int, args: List(JsVal)) -> #(JsVal, Agent) {
+fn eval_script(st: Agent, realm: Handle, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(source, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
   use st <- with_realm(st, realm)
   st.store.ops.eval_hook(st, source, ScriptEval)
@@ -111,7 +106,7 @@ fn eval_script(st: Agent, realm: Int, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn create_test262_realm(
   st: Agent,
-  parent: Int,
+  parent: Handle,
   create_realm: fn(Agent) -> #(Realm, Agent),
 ) -> #(JsVal, Agent) {
   let #(realm, st) = create_realm(st)

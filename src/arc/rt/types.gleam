@@ -457,16 +457,20 @@ pub type DisposableState {
 }
 
 pub type Test262Native {
-  Test262EvalScript(realm: Int)
-  Test262CreateRealm(realm: Int)
+  Test262EvalScript(realm: Handle)
+  Test262CreateRealm(realm: Handle)
   Test262Gc
 }
 
 pub type ShadowRealmNative {
   ShadowRealmConstructor(proto: Handle)
-  ShadowRealmEvaluate(realm: Int)
-  ShadowRealmImportValue(realm: Int)
-  WrappedFunctionCall(target: Handle, caller_realm: Int, target_realm: Int)
+  ShadowRealmEvaluate(realm: Handle)
+  ShadowRealmImportValue(realm: Handle)
+  WrappedFunctionCall(
+    target: Handle,
+    caller_realm: Handle,
+    target_realm: Handle,
+  )
 }
 
 pub type PromiseNative {
@@ -577,9 +581,9 @@ pub type GeneratorNative {
   AsyncGeneratorNext
   AsyncGeneratorReturn
   AsyncGeneratorThrow
-  GeneratorFunctionCtor(realm: Int)
-  AsyncGeneratorFunctionCtor(realm: Int)
-  AsyncFunctionCtor(realm: Int)
+  GeneratorFunctionCtor(realm: Handle)
+  AsyncGeneratorFunctionCtor(realm: Handle)
+  AsyncFunctionCtor(realm: Handle)
 }
 
 pub type ObjectNative {
@@ -622,7 +626,7 @@ pub type ObjectNative {
 }
 
 pub type FunctionNative {
-  FunctionConstructor(realm: Int)
+  FunctionConstructor(realm: Handle)
   FunctionApply
   FunctionBind
   FunctionCall
@@ -639,7 +643,7 @@ pub type ErrorNative {
   ErrorPrototypeToString
   ErrorCaptureStackTrace
   ErrorStackGetter
-  ErrorStackSetter(realm: Int)
+  ErrorStackSetter(realm: Handle)
   ErrorIsError
 }
 
@@ -936,10 +940,10 @@ pub type MathNative {
 }
 
 pub type JsonNative {
-  JsonParse(realm: Int)
-  JsonStringify(realm: Int)
-  JsonRawJson(realm: Int)
-  JsonIsRawJson(realm: Int)
+  JsonParse(realm: Handle)
+  JsonStringify(realm: Handle)
+  JsonRawJson(realm: Handle)
+  JsonIsRawJson(realm: Handle)
 }
 
 pub type ReflectNative {
@@ -963,7 +967,7 @@ pub type ConsoleNative {
 }
 
 pub type GlobalNative {
-  GlobalEval(realm: Int)
+  GlobalEval(realm: Handle)
   GlobalParseInt
   GlobalParseFloat
   GlobalIsNaN
@@ -1745,7 +1749,10 @@ pub type ObjKind {
   FinalizationRegistryObj(callback: JsVal, registrations: List(Registration))
   // weak: gc does not trace target
   WeakRefObj(target: Option(JsVal))
-  ShadowRealmObj(realm: Int)
+  ShadowRealmObj(realm: Handle)
+  // a realm, which lives as long as one of its functions or something else that
+  // names it. For the running one the agent's `realm` is newer
+  RealmObj(realm: Realm)
 }
 
 pub type Cell {
@@ -2191,18 +2198,20 @@ pub type Realm {
     global_object: Handle,
     // fields above are abi (arc_rt_layout.hrl), append only
     shared_array_buffer: BuiltinPair,
-    id: Int,
+    // the cell that this record is in
+    id: Handle,
     lexical_globals: PropMap(LexicalGlobal),
     suppressed_error: BuiltinPair,
     shared: RealmShared,
     regexp_string_iter_proto: Handle,
+    template_objects: Dict(TemplateSite, Handle),
   )
 }
 
 /// one run of some source in a realm. Built once, so that its frames and closures
 /// all point at it
 pub type Unit {
-  Unit(id: Int, realm: Int, shared: RealmShared)
+  Unit(id: Int, realm: Handle, shared: RealmShared)
 }
 
 // built once per realm, so that the cells made most often all point at these
@@ -2279,7 +2288,7 @@ pub fn unset_realm() -> Realm {
     throw_type_error: h,
     global_object: h,
     shared_array_buffer: p,
-    id: -1,
+    id: h,
     lexical_globals: prop_map.new(),
     suppressed_error: p,
     shared: RealmShared(
@@ -2296,6 +2305,7 @@ pub fn unset_realm() -> Realm {
       regexp_props: prop_map.new(),
     ),
     regexp_string_iter_proto: h,
+    template_objects: dict.new(),
   )
 }
 
@@ -2412,8 +2422,8 @@ pub type Roots {
     fresh: Set(Handle),
     // what the host's functions hold, and they never go
     host: List(Handle),
-    // the realms and the import hook as the last gc saw them
-    seen: Option(#(Realm, Dict(Int, Realm), Option(HostFnEntry))),
+    // the import hook as the last gc saw it
+    seen: Option(Option(HostFnEntry)),
   )
 }
 
@@ -2526,11 +2536,9 @@ pub type StoreMeta {
     // for the units that came from a file or another place with a name
     unit_origins: Dict(Int, UnitOrigin),
     kept: Kept,
-    // by the id of their realm too
-    template_objects: Dict(#(Int, TemplateSite), Handle),
     host_fns: Dict(Int, HostFnEntry),
-    // stale for the current realm, read the agent's `realm` instead
-    realms: Dict(Int, Realm),
+    // those that were alive at the last gc, and those made since
+    realms: List(Handle),
     import_hook: Option(HostFnEntry),
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id

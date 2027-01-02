@@ -25,7 +25,7 @@ import gleam/string
 pub fn init(
   st: Agent,
   object_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(#(BuiltinPair, Handle), Agent) {
   let #(func_proto, st) =
     common.alloc_proto(st, Some(object_proto), prop_map.new())
@@ -56,7 +56,6 @@ pub fn init(
         extensible: integrity.False,
       ),
     )
-  let st = rt_store.pin_root(st, thrower_h)
   // §10.2.4 caller and arguments share the one thrower
   let #(restricted, st) =
     common.accessor_property(
@@ -211,7 +210,7 @@ pub type DynamicFunctionKind {
 // §20.2.1.1.1. there's no self name, and a newline before ) guards against line comments
 pub fn create_dynamic_function(
   st: Agent,
-  realm: Int,
+  realm: Handle,
   args: List(JsVal),
   kind: DynamicFunctionKind,
   new_target: JsVal,

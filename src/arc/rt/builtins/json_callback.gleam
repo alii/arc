@@ -19,7 +19,7 @@ pub type Callback {
 }
 
 /// `caller` is the realm that JSON's own function was called from
-pub fn new(st: Agent, f: JsVal, caller: Int) -> #(Callback, Agent) {
+pub fn new(st: Agent, f: JsVal, caller: Handle) -> #(Callback, Agent) {
   let #(view, st) = rt_call.settle(st, f)
   let on = case caller == st.realm.id, view.this {
     True, True -> fn(st, holder) {
@@ -38,7 +38,7 @@ pub fn new(st: Agent, f: JsVal, caller: Int) -> #(Callback, Agent) {
 
 pub fn call_from(
   st: Agent,
-  caller: Int,
+  caller: Handle,
   f: JsVal,
   this: JsVal,
   args: List(JsVal),
