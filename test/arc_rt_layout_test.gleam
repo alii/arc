@@ -211,7 +211,7 @@ pub fn agent_test() {
     == tag("STORE_FREE_CELL")
   assert tag_of(at(st, "AGENT_STORE")) == tag("STORE_TAG")
   assert tag_of(at(st, "AGENT_REALM")) == tag("REALM_TAG")
-  assert dict.get(st.store.meta.realms, st.realm.id) == Ok(st.realm)
+  assert rt_store.realm_at(st, st.realm.id) == Some(st.realm)
 }
 
 pub fn watch_test() {
@@ -470,7 +470,7 @@ pub fn realm_test() {
   assert at(realm, "REALM_ID") == dyn(realm.id)
   assert at(realm, "REALM_MATCHES_PROTO") == dyn(realm.regexp_string_iter_proto)
   assert at(realm, "REALM_GENERATOR") == dyn(realm.generator)
-  assert realm.id == 0
+  assert at(realm, "REALM_TEMPLATE_OBJECTS") == dyn(realm.template_objects)
   assert realm.object != realm.function
   assert realm.function != realm.array
   let pair = realm.object

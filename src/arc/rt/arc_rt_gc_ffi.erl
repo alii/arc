@@ -228,9 +228,9 @@ visit(Id, Rest, Cells, W, Ix, Bits, Marks, N, Weak) ->
         {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_SPARSE, Els}, _} when ?IS_PLAIN_KIND(Kind) ->
             Rest1 = push_props_refs(Props, proto(Proto, W, Rest)),
             mark(vals(maps:values(Els), W, Rest1), Cells, W, Ix, Bits, Marks, N + 1, Weak);
-        %% what its realm has is pinned
-        {?SCLOSURE_TAG, _, Env, Home, _} ->
-            mark(slots(Env, W, proto(Home, W, Rest)), Cells, W, Ix, Bits, Marks, N + 1, Weak);
+        {?SCLOSURE_TAG, _, Env, Home, Unit} ->
+            Rest1 = proto(Home, W, val(element(?UNIT_REALM, Unit), W, Rest)),
+            mark(slots(Env, W, Rest1), Cells, W, Ix, Bits, Marks, N + 1, Weak);
         {?SARGUMENTS_TAG, Items, Callee, _} = Cell ->
             mark(dense(Items, W, val(Callee, W, Rest)), Cells, W, Ix, Bits, Marks,
                  N + weight(Cell), Weak);

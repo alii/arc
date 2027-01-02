@@ -187,6 +187,7 @@ fn kind_name(kind: types.ObjKind) -> String {
     TemporalObj(..) -> "temporal"
     DisposableStackObj(..) -> "disposable_stack"
     ShadowRealmObj(..) -> "shadow_realm"
+    types.RealmObj(..) -> "realm"
     RawJsonObj(..) -> "raw_json"
     HostObj(..) -> "host"
     _ -> "object"

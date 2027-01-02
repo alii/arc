@@ -54,8 +54,8 @@
 -define(STOREMETA_ASYNC_CONTEXT, 13).
 -define(STOREMETA_NAMES_MET, 21).
 -define(STOREMETA_HOOKS, 22).
--define(STOREMETA_JSON_KEYS, 36).
--define(STOREMETA_SIZE, 43).
+-define(STOREMETA_JSON_KEYS, 35).
+-define(STOREMETA_SIZE, 42).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -100,7 +100,8 @@
 -define(REALM_REGEXP, 25).
 %% the prototype of what matchAll gives
 -define(REALM_MATCHES_PROTO, 57).
--define(REALM_SIZE, 57).
+-define(REALM_TEMPLATE_OBJECTS, 58).
+-define(REALM_SIZE, 58).
 
 %% RealmShared
 -define(REALMSHARED_OBJECT_PROTO, 2).

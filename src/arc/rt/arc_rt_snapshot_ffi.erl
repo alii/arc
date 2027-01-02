@@ -193,7 +193,7 @@ unit_at({Id, Realm}, Realms, Seen) ->
     case Seen of
         #{Key := Unit} -> {Unit, Seen};
         _ ->
-            Unit = {?UNIT_TAG, Id, Realm, element(?REALM_SHARED, map_get(Realm, Realms))},
+            Unit = {?UNIT_TAG, Id, Realm, map_get(Realm, Realms)},
             {Unit, Seen#{Key => Unit}}
     end.
 
