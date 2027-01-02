@@ -87,7 +87,7 @@ plain_props([], Seq, Acc, Els) ->
 %% call between two reads of Bin makes the match on it start over
 -define(ADDED(Acc, Bin, Start, N, Char),
         (case N of
-             0 when byte_size(Acc) > 60 -> <<Acc/binary, Char/utf8>>;
+             0 when is_binary(Acc), byte_size(Acc) > 60 -> <<Acc/binary, Char/utf8>>;
              Len ->
                  Part = binary_part(Bin, Start, Len),
                  case byte_size(Acc) of
