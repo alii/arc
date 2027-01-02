@@ -1,10 +1,10 @@
 %% threaded code for calls and returns
 -module(arc_interp_thread_calls_ffi).
--export([call/3, call_method/3, call_new/2, call_constructor/2, apply_arguments/2,
+-export([call/3, call_method/3, call_new/3, call_constructor/2, apply_arguments/2,
          call_spread/2, call_method_spread/2, call_constructor_spread/2,
          return/2, entry/3, draft_entry/3, laid_out/1]).
 -export([end_step/9, returned/2, call/21, call_at/22, call_bytecode/5, call_bytecode/22, callee/1,
-         call_native/22, call_general/21, closure_in/1, prepare_call/4]).
+         prototype_from/2, call_native/22, call_general/21, closure_in/1, prepare_call/4]).
 
 -include("arc_interp_thread.hrl").
 
@@ -403,7 +403,25 @@ callee(#s_closure{template = #func_template{code = ?CODE(Takes, Entry, Start, Ta
                   env = Env, home_object = Home, unit = #unit{realm = Realm} = Unit})
   when is_atom(Takes), Takes =/= special ->
     {Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table};
+%% for `new` alone
+callee(#s_closure{template = #func_template{code = ?CODE(_, Entry, Start, Table),
+                                            is_class_constructor = true,
+                                            is_derived_constructor = false} = Template,
+                  env = Env, home_object = {?SOME, _} = Home, unit = #unit{realm = Realm} = Unit}) ->
+    {constructor, Template, Env, Home, Realm, Unit, Entry, Start, Table};
 callee(_) -> none.
+
+%% the objects that say which prototype `new Fn` uses and can name another later, when
+%% for now it is the one Fn has as its home, or none. A class always keeps its own
+prototype_from(Fn, {?SOBJECT_TAG, #bytecode_fn{template = Template, home_object = {?SOME, _} = Home},
+                    _, Props, _, _})
+  when Template#func_template.is_constructor, not Template#func_template.is_derived_constructor ->
+    case made_with(Props, Home) of
+        Home when Template#func_template.is_class_constructor -> [];
+        Home -> [Fn];
+        _ -> none
+    end;
+prototype_from(_, _) -> none.
 
 %% the function in a cell, or none
 closure_in(#s_closure{} = Closure) -> Closure;
@@ -891,6 +909,39 @@ step_into(Fn, St, ?ENV, Site, Args, This) ->
                    locals = L, frame = F},
     Called = 'arc@interp@call':call_from(State, Fn, This, Args, St, ?MODE >= ?KEEP_NOTHING),
     ?CORE:stepped(Called, ?KEPT, ?NEXT, Pc, c).
+
+%% `new` of Fn, left at Place as Id
+-define(NEW_KNOWN(Fn, St, Args),
+        case element(Place, ?CALLEES(A)) of
+            {Id, Fn, _, Template, Env, {?SOME, _} = Home, Realm, Unit, Entry, Start, Table} ->
+                case F of
+                    #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
+                      when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+                        #agent{cells = Cells, next_id = This} = A,
+                        Cell = {?RECEIVER_HELD, Home},
+                        A1 = A#agent{cells = arc_rt_arena_ffi:set(This, Cell, Cells),
+                                     next_id = This + 1},
+                        Saved = case Mode band (?KEEP_NOTHING - 1) of
+                            ?KEEP_REGS -> ?SAVED_REGS({instance, This}, Next, Pc1);
+                            ?KEEP_PLAIN -> ?SAVED_PLAIN({instance, This}, Next, Pc1);
+                            _ -> ?SAVED_ALL_REGS({instance, This}, Next, Pc1)
+                        end,
+                        F1 = ?CALLEE_FRAME(Saved, Depth + 1),
+                        ?BRING(This, Cell),
+                        Entry(This, Args, F1, Env, A1, ?NEAR1, Table, Fn, Home, Fn, Start);
+                    _ -> construct(Fn, St, ?ENV, Site, Args, Fn)
+                end;
+            _ -> construct(Fn, St, ?ENV, Site, Args, Fn)
+        end).
+call_new(0, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
+    ?FN -> ?NEW_KNOWN(T, St, []) end;
+call_new(1, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
+    fun(T, [Fn | St], ?ENV) -> ?NEW_KNOWN(Fn, St, [T]) end;
+call_new(2, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
+    fun(T, [X, Fn | St], ?ENV) -> ?NEW_KNOWN(Fn, St, [X, T]) end;
+call_new(3, {Next, Pc1, _, Mode} = Site, {makes, Place, Id}) ->
+    fun(T, [Y, X, Fn | St], ?ENV) -> ?NEW_KNOWN(Fn, St, [X, Y, T]) end;
+call_new(Arity, Site, _) -> call_new(Arity, Site).
 
 call_new(0, Site) ->
     ?FN -> construct(T, St, ?ENV, Site, [], T) end;

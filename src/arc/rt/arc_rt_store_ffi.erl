@@ -354,6 +354,8 @@ cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
                                    forget(array_grown(St, St1, Id, Len), Store, Id);
                                _ -> forget(St1, Store, Id)
                            end, Id);
+        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
+            listed_written(forget(put_cell(St, Id, compact_closure(Cell)), Store, Id), Id);
         {?SOBJECT_TAG, Kind, _, _, _, _} when ?IS_LISTED_KIND(Kind) ->
             listed_written(forget(put_cell(St, Id, Cell), Store, Id), Id);
         {?SOBJECT_TAG, {Tag, Table}, _, _, _, _} when ?IS_TABLE(Tag) ->
@@ -365,8 +367,6 @@ cell_set(St, Id, Cell) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE ->
             forget(St2, Store, Id);
         {?SSHAPEDOBJECT_TAG, _, _, _} ->
             forget(put_cell(St, Id, compact_shaped(Cell)), Store, Id);
-        {?SOBJECT_TAG, Kind, _, _, _, _} when element(1, Kind) =:= ?BYTECODEFN_TAG ->
-            forget(put_cell(St, Id, compact_closure(Cell)), Store, Id);
         {?SOBJECT_TAG, {?GENERATOROBJ_TAG, _}, _, _, _, _} ->
             forget(put_cell(St, Id, compact_generator(Cell)), Store, Id);
         {?SOBJECT_TAG, {?PROMISEOBJ_TAG, _, _}, _, _, _, _} ->

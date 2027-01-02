@@ -407,6 +407,7 @@ op_reads_arguments(_) -> false.
 %% whether an op is built better once its function has run
 knows_more({new_object_shaped, _, _}) -> true;
 knows_more({call, _}) -> true;
+knows_more({call_new, _}) -> true;
 knows_more({get_boxed_once, _}) -> true;
 knows_more({get_env_boxed_once, _}) -> true;
 knows_more(Op) -> field_use(Op) =/= none.
@@ -432,50 +433,46 @@ field_use(Op) ->
 %% by pc, the shape each such op would have met, as far as L tells. One it does
 %% not tell takes what another found for the same key
 hints(A, #func_template{bytecode = Ops}, Notes, L) ->
-    Listed = tuple_to_list(Ops),
+    Learning = learning(tuple_to_list(Ops), 1),
     Met = [begin
                Recv = receiver(From, Pc, Ops, A, L),
                Own = case Notes of
                    #{Pc := Note} when is_tuple(Note) -> Note;
-                   _ -> known(A, element(Pc, Ops), Recv, K, met(A, Recv, K))
+                   _ -> known(A, Op, Recv, K, met(A, Recv, K))
                end,
-               {Pc, K, Own, Recv}
-           end || {Pc, From, K} <- uses(Listed, 1)],
-    ByKey = maps:from_list([{K, Hint} || {_, K, {Seen, At} = Hint, _} <- Met, Seen =/= adds, At >= 0]),
-    [{Pc, Hint} || {Pc, K, Own, Recv} <- Met,
+               {Pc, Op, K, Own, Recv}
+           end || {Pc, Op} <- Learning, {From, {?KEY_NAMED, _, _} = K} <- [field_use(Op)]],
+    ByKey = maps:from_list([{K, Hint} || {_, _, K, {Seen, At} = Hint, _} <- Met, Seen =/= adds, At >= 0]),
+    [{Pc, Hint} || {Pc, Op, K, Own, Recv} <- Met,
                    Hint <- [case Own of
-                                none when Recv =:= miss, not is_map_key(K, ByKey) ->
-                                    guessed(A, element(Pc, Ops), K);
+                                none when Recv =:= miss, not is_map_key(K, ByKey) -> guessed(A, Op, K);
                                 none -> maps:get(K, ByKey, none);
                                 _ -> Own
                             end],
                    Hint =/= none]
-        ++ [{Pc, Hint} || {Pc, Arity} <- calls(Listed, 1),
-                          {callee, _, _} = Hint <- [called(A, Pc, Arity, Ops, L)]]
-        ++ [{Pc, Hint} || {Pc, Box} <- written_once(Listed, L, 1),
-                          {settled, _, _} = Hint <- [settled(A, Box)]].
+        ++ [{Pc, Hint} || {Pc, Op} <- Learning, Hint <- [learnt(A, Op, Pc, Ops, L)], Hint =/= none].
 
-uses([Op | Ops], Pc) ->
-    case field_use(Op) of
-        {From, {?KEY_NAMED, _, _} = K} -> [{Pc, From, K} | uses(Ops, Pc + 1)];
-        _ -> uses(Ops, Pc + 1)
+learning([{call_method, _} = Op | Ops], Pc) -> [{Pc, Op} | learning(Ops, Pc + 1)];
+learning([Op | Ops], Pc) ->
+    case knows_more(Op) of
+        true -> [{Pc, Op} | learning(Ops, Pc + 1)];
+        false -> learning(Ops, Pc + 1)
     end;
-uses([], _) -> [].
+learning([], _) -> [].
 
-calls([{call, Arity} | Ops], Pc) -> [{Pc, Arity} | calls(Ops, Pc + 1)];
-calls([{call_method, Arity} | Ops], Pc) -> [{Pc, Arity} | calls(Ops, Pc + 1)];
-calls([_ | Ops], Pc) -> calls(Ops, Pc + 1);
-calls([], _) -> [].
+%% the hint for an op that isn't on a named field, or none
+learnt(A, Op, Pc, Ops, L) ->
+    case Op of
+        {call, Arity} -> called(A, Pc, Arity, Ops, L);
+        {call_method, Arity} -> called(A, Pc, Arity, Ops, L);
+        {call_new, Arity} -> makes(A, Pc, Arity, Ops, L);
+        {get_env_boxed_once, I} -> settled(A, element(I, element(1, L)));
+        {get_boxed_once, I} -> settled(A, element(I, L));
+        _ -> none
+    end.
 
-%% the boxes that ops read which hold the same for good once it is a value
-written_once([{get_env_boxed_once, I} | Ops], L, Pc) ->
-    [{Pc, element(I, element(1, L))} | written_once(Ops, L, Pc + 1)];
-written_once([{get_boxed_once, I} | Ops], L, Pc) ->
-    [{Pc, element(I, L)} | written_once(Ops, L, Pc + 1)];
-written_once([_ | Ops], L, Pc) -> written_once(Ops, L, Pc + 1);
-written_once([], _, _) -> [].
-
-%% long text stays out, as the code can outlive the box
+%% what a box holds that gets its value just once, if it has it by now. Long text stays
+%% out, as the code can outlive the box
 settled(A, Box) ->
     case arc_interp_ffi:box_get(A, Box) of
         undefined -> none;
@@ -486,7 +483,8 @@ settled(A, Box) ->
         _ -> none
     end.
 
-%% the hints by pc, with {callee, Fn, Facts} now {known, Place, Id}, and what is on
+%% the hints by pc, with {callee, Fn, Facts} now {known, Place, Id}, {makes, Fn, _, _}
+%% now {makes, Place, Id}, and what is on
 %% a prototype {the receiver's shape, its prototype, {the value, Place, Id}}
 placed(Hints, A) ->
     {Placed, A1} = lists:mapfoldl(fun({Pc, Hint}, Acc) ->
@@ -505,6 +503,10 @@ placed_one({Seen, P, {found, K, V, Facts, Through}}, A) ->
     {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {P, K}, Through, V,
                                  Facts),
     {{Seen, P, {V, Place, Id}}, A1};
+placed_one({makes, Fn, Through, Facts}, A) ->
+    {Place, Id, A1} = remembered(lists:foldl(fun arc_rt_store_ffi:watched/2, A, Through), {Fn, new},
+                                 Through, Fn, Facts),
+    {{makes, Place, Id}, A1};
 placed_one({settled, Box, _} = Hint, A) ->
     Meta = #store_meta{boxes_known = Known} = ?META(A),
     {Hint, with_meta(A, Meta#store_meta{boxes_known = max(Known, Box + 1)})};
@@ -513,6 +515,18 @@ placed_one(Hint, A) -> {Hint, A}.
 remembered(A, Sought, Through, Found, Facts) ->
     {Place, Id, Callees} = arc_rt_callees_ffi:add(Sought, Through, Found, Facts, ?CALLEES(A)),
     {Place, Id, with_callees(A, Callees)}.
+
+%% what `new` at Pc would call now, and the objects it takes its prototype from that
+%% can get another, or none
+makes(A, Pc, Arity, Ops, L) ->
+    case called(A, Pc, Arity, Ops, L) of
+        {callee, Fn, Facts} when ?IS_HANDLE(Fn) ->
+            case ?CALLS:prototype_from(Fn, arc_interp_ffi:cell_of(A, Fn)) of
+                none -> none;
+                Through -> {makes, Fn, Through, Facts}
+            end;
+        _ -> none
+    end.
 
 %% what a call at Pc would call now, or none
 called(A, Pc, Arity, Ops, L) ->
@@ -646,7 +660,7 @@ known(A, Op, Recv, K, none) when ?KEY_ID(K) =/= ?KEY_ID(?LENGTH_KEY) ->
                     end;
                 own ->
                     case found(A, {?SOME, Recv}, K, 1, []) of
-                        {found, _, _, {builtin, _}, _} = Found -> {this, Recv, Found};
+                        {found, _, V, _, _} = Found when ?IS_HANDLE(V) -> {this, Recv, Found};
                         _ -> none
                     end;
                 _ -> none
@@ -1703,7 +1717,7 @@ taking(put_elem_pop, Pc, X) -> ?PROPS:put_elem_pop(?ON(e), Pc);
 taking({call, Arity}, Pc, X) -> ?CALLS:call(Arity, site(?ON(c), Pc, X), hint(Pc, X));
 taking({call_method, Arity}, Pc, X) ->
     ?CALLS:call_method(Arity, site(?ON(c), Pc, X), hint(Pc, X));
-taking({call_new, Arity}, Pc, X) -> ?CALLS:call_new(Arity, site(?ON(c), Pc, X));
+taking({call_new, Arity}, Pc, X) -> ?CALLS:call_new(Arity, site(?ON(c), Pc, X), hint(Pc, X));
 taking({call_constructor, Arity}, Pc, X) ->
     ?CALLS:call_constructor(Arity, site(?ON(c), Pc, X));
 taking({apply_arguments, Slot, _}, Pc, X) ->

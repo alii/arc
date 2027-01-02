@@ -715,11 +715,11 @@
 -define(GLOBAL_WRITTEN(St), arc_rt_store_ffi:global_written(St)).
 %% and after one to a prototype that calls go straight past
 -define(WATCHED_WRITTEN(St, Id), arc_rt_store_ffi:watched_written(St, Id)).
-%% a prototype or constructor of the engine's own that keeps its kind when calls go
+%% a prototype of the engine's own or a function, which keeps its kind when calls go
 %% past it, as others look at that kind. arc_rt_callees_ffi knows which ones do
 -define(IS_LISTED_KIND(Kind),
         (element(1, Kind) =:= ?NATIVEFN_TAG orelse element(1, Kind) =:= ?ARRAYOBJ_TAG
-         orelse element(1, Kind) =:= ?STRINGOBJ_TAG)).
+         orelse element(1, Kind) =:= ?STRINGOBJ_TAG orelse element(1, Kind) =:= ?BYTECODEFN_TAG)).
 -define(LISTED_WRITTEN(St, Id), arc_rt_store_ffi:listed_written(St, Id)).
 
 %% this many elements count as one cell towards the next collection

@@ -173,6 +173,61 @@ pub fn a_new_function_is_not_taken_for_a_dead_one_test() {
   rt_gc.collect(st, [])
 }
 
+pub fn a_replaced_prototype_is_the_one_new_uses_test() {
+  assert result(sites <> "
+    const ways = [
+      (F, k, v) => { F[k] = v },
+      (F, k, v) => Object.defineProperty(F, k, { value: v }),
+      (F, k, v) => Object.defineProperties(F, { [k]: { value: v } }),
+      (F, k, v) => Object.assign(F, { [k]: v }),
+      (F, k, v) => Reflect.set({}, k, v, F),
+      (F, k, v) => { new Proxy(F, {})[k] = v },
+    ];
+    ways.map((set) => {
+      function F(a) { this.a = a }
+      F.prototype.who = () => 'old';
+      const make = () => { const o = new F(1); return o.who ? o.who() + o.a : 'none' };
+      const before = each(make);
+      set(F, 'prototype', { who: () => 'new' });
+      const replaced = each(make);
+      set(F, 'prototype', 5);
+      return [before, replaced, each(make)].join();
+    }).filter((seen) => seen !== 'old1,new1,none').length
+  ") == "0"
+}
+
+pub fn a_replaced_static_method_is_the_one_called_test() {
+  assert result(sites <> "
+    class A { static get(x) { return 'a' + x } static made = 0; constructor() { A.made++ } }
+    class B extends A {}
+    const call = () => A.get(1) + B.get(2);
+    const seen = [each(call)];
+    Object.assign(A, { get: (x) => 'b' + x });
+    seen.push(each(call));
+    B.get = (x) => 'c' + x;
+    seen.push(each(call));
+    delete B.get;
+    seen.push(each(call));
+    Object.setPrototypeOf(B, { get: (x) => 'd' + x });
+    seen.push(each(call));
+    each(() => new A());
+    seen.push(A.made);
+    seen.join(' ')
+  ") == "'a1a2 b1b2 b1c2 b1b2 b1d2 40'"
+}
+
+pub fn new_gives_what_the_constructor_says_test() {
+  assert result(sites <> "
+    function R(x) { if (x) return { odd: x }; this.even = new.target === R }
+    class T { constructor(x) { if (x > 30) throw new RangeError('x' + x); this.x = x } }
+    const names = (o) => Object.keys(o).join();
+    const made = (K, x) => { try { return names(new K(x)) } catch (e) { return e.name } };
+    let i = 0;
+    const seen = [each(() => made(R, 0)), each(() => made(R, 1)), each(() => made(T, i++))];
+    [...seen, made(() => 1), made({ m() {} }.m), made(R.bind(null), 2), made(null), made(Date)].join()
+  ") == "'even,odd,x,RangeError,TypeError,TypeError,odd,TypeError,'"
+}
+
 // what such a variable holds is kept with the code that reads it
 pub fn a_variable_written_once_is_read_as_it_is_test() {
   assert result(sites <> "
