@@ -927,8 +927,8 @@ of_date(Fn, St, ?ENV, Site, Args, This, Token)
     to_primitive(Fn, St, ?ENV, Site, Args, This, Token);
 of_date(Fn, St, ?ENV, Site, [], This, {_, Which} = Token) when Which =/= date_now ->
     call_plain(Fn, St, ?ENV, Site, [], This, Token);
-of_date(Fn, St, ?ENV, Site, Args, This, Token) ->
-    dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+of_date(Fn, St, ?ENV, Site, Args, This, {_, Which} = Token) ->
+    ?IF_DONE(arc_rt_date_set_ffi:set(A, Which, This, Args)).
 
 %% a method that tells what an object is as a primitive
 to_primitive(Fn, St, ?ENV, Site, Args, This, Token) ->
