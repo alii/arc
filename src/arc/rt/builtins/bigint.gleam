@@ -99,15 +99,24 @@ fn bigint_as_int_n(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(n, st) = rt_val.to_bigint(st, bigint_v)
   case bits {
     0 -> #(mk_bigint(0), st)
-    _ -> {
-      let modulus = int.bitwise_shift_left(1, bits)
-      let m = euclid_mod(n, modulus)
-      let half = int.bitwise_shift_left(1, bits - 1)
-      case m >= half {
-        True -> #(mk_bigint(m - modulus), st)
-        False -> #(mk_bigint(m), st)
-      }
-    }
+    _ if bits > most_bits -> #(mk_bigint(n), st)
+    _ -> rt_val.bigint_of(st, fn() { low_bits_signed(n, bits) })
+  }
+}
+
+// no BigInt has as many as this. Those of few bits are answered in
+// arc_rt_number_ffi
+const most_bits = 1_073_741_824
+
+fn low_bits(n: Int, bits: Int) -> Int {
+  int.bitwise_and(n, int.bitwise_shift_left(1, bits) - 1)
+}
+
+fn low_bits_signed(n: Int, bits: Int) -> Int {
+  let low = low_bits(n, bits)
+  case low >= int.bitwise_shift_left(1, bits - 1) {
+    True -> low - int.bitwise_shift_left(1, bits)
+    False -> low
   }
 }
 
@@ -122,16 +131,8 @@ fn bigint_as_uint_n(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   let #(n, st) = rt_val.to_bigint(st, bigint_v)
   case bits {
     0 -> #(mk_bigint(0), st)
-    _ -> #(mk_bigint(euclid_mod(n, int.bitwise_shift_left(1, bits))), st)
-  }
-}
-
-// result is in [0, m) because erlang rem keeps the dividend's sign
-fn euclid_mod(n: Int, m: Int) -> Int {
-  let r = n % m
-  case r < 0 {
-    True -> r + m
-    False -> r
+    _ if bits > most_bits && n >= 0 -> #(mk_bigint(n), st)
+    _ -> rt_val.bigint_of(st, fn() { low_bits(n, bits) })
   }
 }
 

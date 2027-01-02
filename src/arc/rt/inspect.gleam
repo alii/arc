@@ -1,10 +1,14 @@
-import arc/bytecode/key.{type PropertyKey, Index, Named, Private, named}
+import arc/bytecode/key.{
+  type PropertyKey, Index, Named, Private, PrivateMethod, Symbol, named,
+}
 import arc/bytecode/names
+import arc/bytecode/symbol
 import arc/internal/ordered_entries
 import arc/rt/buffer
 import arc/rt/elements
 import arc/rt/error_stack
 import arc/rt/intl_data
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -55,8 +59,7 @@ fn inspect_at_depth(
     KBool(False) -> "false"
     KNum(n) -> rt_val.jsnum_to_string(n)
     KStr(s) -> "'" <> escape_string(s) <> "'"
-    KSym(id) ->
-      "Symbol(" <> option.unwrap(types.symbol_description(id), "") <> ")"
+    KSym(id) -> "Symbol(" <> option.unwrap(symbol.description(id), "") <> ")"
     KBig(n) -> int.to_string(n) <> "n"
     KTdz -> "<uninitialized>"
     KHandle(h) ->
@@ -83,13 +86,11 @@ fn inspect_object(
   visited: Set(Handle),
 ) -> String {
   case rt_obj.as_sobject(rt_store.cell_get(st, h)) {
-    SObject(kind:, props:, elements:, symbol_props:, ..) ->
+    SObject(kind:, props:, elements:, ..) ->
       case kind {
         ArrayObj(length:) -> inspect_array(st, elements, length, depth, visited)
         CompiledFn(..) | BytecodeFn(..) | NativeFn(..) | BoundFn(..) -> {
-          let name = case
-            rt_obj.ordinary_own_property(st, h, types.StringKey(names.name))
-          {
+          let name = case rt_obj.ordinary_own_property(st, h, names.name) {
             Some(DataProperty(value:, ..)) ->
               case classify(value) {
                 KStr(n) -> n
@@ -112,7 +113,8 @@ fn inspect_object(
         AsyncGeneratorObj(_) -> "Object [AsyncGenerator] {}"
         ArgumentsObj(length:, ..) ->
           "[Arguments] " <> inspect_array(st, elements, length, depth, visited)
-        StringObj(value: s) -> "[String: '" <> escape_string(s) <> "']"
+        StringObj(value:) ->
+          "[String: '" <> escape_string(js_string.text(value)) <> "']"
         NumberObj(value: n) -> "[Number: " <> rt_val.jsnum_to_string(n) <> "]"
         BooleanObj(value: True) -> "[Boolean: true]"
         BooleanObj(value: False) -> "[Boolean: false]"
@@ -133,10 +135,9 @@ fn inspect_object(
         SetIterator(..) -> "Object [Set Iterator] {}"
         MapIterator(..) -> "Object [Map Iterator] {}"
         AsyncFromSyncIterator(..) -> "Object [Async-from-Sync Iterator] {}"
-        DateObj(ms:) ->
-          case ms {
-            types.JInt(_) | types.JFloat(_) ->
-              "Date(" <> rt_val.jsnum_to_string(ms) <> ")"
+        DateObj(time:) ->
+          case classify(time) {
+            types.KNum(types.JInt(t)) -> "Date(" <> int.to_string(t) <> ")"
             _ -> "Invalid Date"
           }
         RegExpObj(source:, flags:, ..) -> {
@@ -181,10 +182,11 @@ fn inspect_object(
         FinalizationRegistryObj(..) -> "FinalizationRegistry {}"
         types.WeakRefObj(..) -> "WeakRef {}"
         types.ShadowRealmObj(..) -> "ShadowRealm {}"
+        types.RealmObj(..) -> "realm"
         Ordinary | types.GlobalObj | types.WatchedObj | HostObj(_) -> {
-          let body = inspect_plain_object(st, props, depth, visited)
-          case list.key_find(symbol_props, types.symbol_to_string_tag) {
-            Ok(DataProperty(value:, ..)) ->
+          let body = inspect_plain_object(st, props, elements, depth, visited)
+          case prop_map.data_value(props, names.symbol_to_string_tag) {
+            Some(value) ->
               case classify(value) {
                 KStr(t) -> "Object [" <> t <> "] " <> body
                 _ -> body
@@ -246,6 +248,7 @@ fn inspect_array_loop(
 fn inspect_plain_object(
   st: Agent,
   props: PropMap(Property),
+  elements: JsElements,
   depth: Int,
   visited: Set(Handle),
 ) -> String {
@@ -261,12 +264,16 @@ fn inspect_plain_object(
             _ -> Error(Nil)
           }
         })
+      let visible =
+        elements.numbered(elements)
+        |> list.map(fn(pair) { #(Index(pair.0), pair.1) })
+        |> list.append(visible)
       let total = list.length(visible)
       let entries =
         list.take(visible, max_items)
         |> list.map(fn(pair) {
           let #(pk, val) = pair
-          key.display_text(pk)
+          key.to_text(pk)
           <> ": "
           <> inspect_at_depth(st, val, depth + 1, visited)
         })
@@ -294,6 +301,7 @@ fn ordered_property_pairs(
       case key {
         Index(i) -> #([#(i, prop), ..idx], named)
         Named(..) | Private(..) -> #(idx, [#(key, prop), ..named])
+        Symbol(..) | PrivateMethod(..) -> acc
       }
     })
   let idx =

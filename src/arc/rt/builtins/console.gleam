@@ -1,3 +1,4 @@
+import arc/bytecode/symbol
 import arc/host_hooks.{
   type ConsoleLevel, DebugLevel, ErrorLevel, InfoLevel, LogLevel, WarnLevel,
 }
@@ -94,7 +95,7 @@ fn spec(
     _, [] -> None
     "s", [head, ..rest] ->
       case classify(head) {
-        KSym(id) -> Some(#(types.symbol_descriptive_string(id), rest, st))
+        KSym(id) -> Some(#(symbol.descriptive_string(id), rest, st))
         _ -> {
           let #(s, st) = rt_val.to_string(st, head)
           Some(#(s, rest, st))

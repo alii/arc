@@ -1,7 +1,7 @@
 %% §7.1.1 toprimitive of an object. What the builtin methods give for the objects
 %% they are meant for is worked out here, without a call of them
 -module(arc_rt_to_primitive_ffi).
--export([object/3, ordinary/3, date_number/2, on_dates/4, method/3]).
+-export([object/3, ordinary/3, joined/2, date_number/2, on_dates/4, method/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -9,6 +9,7 @@
 -compile({inline, [token/2, kind/2]}).
 
 -define(GENERAL, 'arc@rt@val').
+-define(PLAIN_ARRAY, arc_rt_plain_array_ffi).
 
 object(St, V, Hint) ->
     case arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_PRIMITIVE) of
@@ -35,11 +36,27 @@ by_methods(St, V, Name, Others) ->
             case token(St, Method) of
                 ?TOKEN_OBJECT_VALUE_OF when Others =/= [] -> by_methods(St, V, hd(Others), []);
                 none -> ?GENERAL:primitive_by_method(St, V, Method, Others);
+                ?TOKEN_ARRAY_TO_STRING ->
+                    case joined(St, V) of
+                        {done, Text, St1} -> {Text, St1};
+                        miss -> ?GENERAL:primitive_by_method(St, V, Method, Others)
+                    end;
                 Token ->
                     case method(St, V, Token) of
                         miss -> ?GENERAL:primitive_by_method(St, V, Method, Others);
                         Prim -> {Prim, St}
                     end
+            end
+    end.
+
+%% §23.1.3.36 with the builtin join, of an array whose elements run no code
+joined(St, V) ->
+    case arc_rt_obj_ffi:get_named_data(St, V, ?JOIN_KEY) of
+        miss -> miss;
+        Join ->
+            case token(St, Join) of
+                ?TOKEN_ARRAY_JOIN -> ?PLAIN_ARRAY:call(array_prototype_join, St, V, []);
+                _ -> miss
             end
     end.
 
@@ -58,7 +75,7 @@ on_dates(St, Op, X, Y) ->
             end
     end.
 
-operand(St, {?HANDLE_TAG, _} = V) -> date_number(St, V);
+operand(St, V) when ?IS_HANDLE(V) -> date_number(St, V);
 operand(_, V) -> V.
 
 %% the number that arithmetic takes a date for, or miss
@@ -66,7 +83,7 @@ date_number(St, V) ->
     case kind(St, V) of
         {?DATEOBJ_TAG, _} ->
             case arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_PRIMITIVE) of
-                {?HANDLE_TAG, _} = Exotic ->
+                Exotic when ?IS_HANDLE(Exotic) ->
                     case token(St, Exotic) of
                         ?TOKEN_DATE_TO_PRIMITIVE ->
                             case arc_rt_obj_ffi:get_named_data(St, V, ?VALUE_OF_KEY) of
@@ -85,16 +102,16 @@ date_number(St, V) ->
 method(St, V, Token)
   when Token =:= ?TOKEN_DATE_VALUE_OF; Token =:= ?TOKEN_DATE_GET_TIME ->
     case kind(St, V) of
-        {?DATEOBJ_TAG, Ms} -> arc_rt_val_ffi:mk_number(Ms);
+        {?DATEOBJ_TAG, Time} -> Time;
         _ -> miss
     end;
 method(St, V, ?TOKEN_DATE_TO_STRING) ->
     case kind(St, V) of
-        {?DATEOBJ_TAG, Ms} -> 'arc@rt@builtins@date':usual_text(St, Ms);
+        {?DATEOBJ_TAG, Time} -> 'arc@rt@builtins@date':usual_text(St, arc_rt_date_set_ffi:time(Time));
         _ -> miss
     end;
 method(St, V, ?TOKEN_OBJECT_TO_STRING) -> tagged(St, V);
-method(St, {?HANDLE_TAG, _} = V, ?TOKEN_ERROR_TO_STRING) ->
+method(St, V, ?TOKEN_ERROR_TO_STRING) when ?IS_HANDLE(V) ->
     case text_or(<<"Error">>, arc_rt_obj_ffi:get_named_data(St, V, ?NAME_KEY)) of
         miss -> miss;
         Name ->
@@ -111,7 +128,7 @@ method(_, _, _) -> miss.
 %% §20.1.3.6
 tagged(_, undefined) -> <<"[object Undefined]">>;
 tagged(_, null) -> <<"[object Null]">>;
-tagged(St, {?HANDLE_TAG, _} = V) ->
+tagged(St, V) when ?IS_HANDLE(V) ->
     case arc_rt_obj_ffi:get_symbol_data(St, V, ?SYMBOL_TO_STRING_TAG) of
         miss -> miss;
         Tag when ?IS_STR(Tag) -> in_brackets(arc_rt_js_string_ffi:text(Tag));
@@ -148,17 +165,17 @@ text_or(_, V) when ?IS_STR(V) -> arc_rt_js_string_ffi:text(V);
 text_or(_, _) -> miss.
 
 %% what an object is, and none for a primitive
-kind(St, {?HANDLE_TAG, Id}) ->
+kind(St, Id) when ?IS_HANDLE(Id) ->
     case arena_get(Id, element(?AGENT_CELLS, St)) of
-        {?SSHAPEDOBJECT_TAG, _, _, _, _} -> ?ORDINARY;
-        {?SOBJECT_TAG, Kind, _, _, _, _, _} -> Kind;
+        Cell when ?IS_SHAPED(Cell) -> ?ORDINARY;
+        {?SOBJECT_TAG, Kind, _, _, _, _} -> Kind;
+        {?SARRAY_TAG, Items, _} -> {?ARRAYOBJ_TAG, ?ITEM_COUNT(Items)};
         _ -> none
     end;
 kind(_, _) -> none.
 
 %% which builtin V is, or none
-token(St, V) ->
-    case kind(St, V) of
-        {?NATIVEFN_TAG, Token, _, _, _} -> Token;
-        _ -> none
-    end.
+token(St, V) when ?IS_HANDLE(V) ->
+    Cell = arena_get(V, element(?AGENT_CELLS, St)),
+    ?NATIVE_TOKEN(Cell);
+token(_, _) -> none.

@@ -238,6 +238,38 @@ pub fn replace_function_that_throws_test() {
     == "'2 1'"
 }
 
+pub fn a_long_text_is_split_like_a_short_one_test() {
+  // a text this long is split a window of 64 KB at a time
+  assert eval_string(
+      "const walk = (s, sep, lim) => {
+         const out = [];
+         for (let from = 0; out.length < lim;) {
+           const at = s.indexOf(sep, from);
+           if (at < 0) { out.push(s.slice(from)); break }
+           out.push(s.slice(from, at));
+           from = at + sep.length;
+         }
+         return out;
+       };
+       const same = (a, b) => a.length === b.length && b.every((piece, i) => piece === a[i]);
+       const x = 'x'.repeat(65500), few = ',,aaaa-aaaaa,bab,', bad = [];
+       for (const end of ['', 'é'])
+         for (let shift = 0; shift < 40; shift += 3) {
+           const s = '-'.repeat(shift) + x + few + few + x + few + few + end;
+           for (const sep of [',', 'aa', 'aaa', ',,', 'bab', 'z', 'é', x + ',', x])
+             for (const lim of [17, 2 ** 32 - 1])
+               if (!same(s.split(sep, lim), walk(s, sep, lim))) bad.push([end, shift, sep.slice(-5), lim]);
+         }
+       for (const text of ['abc,', 'é한,b']) {
+         const s = text.repeat(25e3), chars = s.split('');
+         if (!same(chars, [...s]) || !same(s.split('', 7e4), chars.slice(0, 7e4))) bad.push(text);
+         if (!same(s.split(','), Array(25e3).fill(text.slice(0, 3)).concat('')) && text[0] === 'a') bad.push(text, ',');
+       }
+       JSON.stringify(bad)",
+    )
+    == "'[]'"
+}
+
 pub fn split_with_a_limit_test() {
   assert eval_string(
       "var s = 'é,b,'.repeat(30);
@@ -268,4 +300,24 @@ pub fn unescape_test() {
 // an accent is a character of its own, also after the letter it belongs to
 pub fn accents_are_characters_test() {
   assert eval_string("'i\\u0307'.toLocaleUpperCase('tr').length") == "2"
+}
+
+pub fn constant_text_goes_after_what_a_variable_holds_test() {
+  assert eval_string(
+      "function built(n) { let s = ''; for (let i = 0; i < n; i++) { s += 'x'; s += 'é, ' } return s }
+       function after(v) { let s = v; s += '!'; const t = v + 'ab'; s += 'cd'; return s + t }
+       function early() { try { s += 'x'; let s = 1 } catch (e) { return e.name } }
+       function captured(v) { let s = v; const now = () => s; s += 'x'; return now() }
+       const seen = new Set();
+       for (let round = 0; round < 12; round++) {
+         const long = [1, 15, 16, 17, 31, 32, 33, 1023, 1024, 1025, 5000]
+           .every((n) => built(n) === 'xé, '.repeat(n));
+         const values = [5, 1.5, null, undefined, [1, 2], { toString() { return 'T' } }, { valueOf() { return 7 } }];
+         let thrown;
+         try { after(Symbol()) } catch (e) { thrown = e.name }
+         seen.add([long, ...values.map(after), early(), captured('a'), thrown].join());
+       }
+       [...seen].join('|')",
+    )
+    == "'true,5!cd5ab,1.5!cd1.5ab,null!cdnullab,undefined!cdundefinedab,1,2!cd1,2ab,T!cdTab,7!cd7ab,ReferenceError,ax,TypeError'"
 }

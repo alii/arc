@@ -2,10 +2,22 @@
 %% once. The sorted runs are then cut at the same few values, and what lies between
 %% two cuts is merged
 -module(arc_rt_number_sort_ffi).
--export([sort/2]).
+-export([sort/2, in_order/2]).
 
 -define(MIN_RUN, 4096).
 -define(MAX_RUNS, 32).
+%% fewer runs are less work to merge
+-define(LONG_RUNS, 16).
+-define(NUMBERS, {num_kind, float64_kind}).
+-define(PART, 65536).
+%% integers are below this, and what is from here on is a float
+-define(FLOATS_FROM, 9007199254740992).
+-define(IS_EXACT(V), (is_integer(V) andalso abs(V) < ?FLOATS_FROM orelse is_float(V) andalso V =/= -0.0)).
+%% a whole one is kept as an integer, as they take less memory
+-define(NUMBER(V), (case abs(V) < ?FLOATS_FROM andalso trunc(V) of
+                        N when N == V -> N;
+                        _ -> V
+                    end)).
 
 %% the elements of a typed array in the order of §23.2.4.7: nan last, -0 before 0
 sort(Kind, Bin) ->
@@ -17,13 +29,57 @@ sort(Kind, Bin) ->
         [Run] -> Run;
         _ -> merged(Kind, Size, PerRun * Size, Runs)
     end,
-    arc_rt_buffer_ffi:kept(with_apart(Kind, Apart, Sorted)).
+    arc_bytes_ffi:kept(with_apart(Kind, Apart, Sorted)).
+
+%% the numbers of a tree array from the lowest up, or for -1 from the highest down. False
+%% when something else or a -0 is among them
+in_order(Items, Sign) ->
+    Count = arc_tree_array_ffi:size(Items),
+    PerRun = Count div ?LONG_RUNS + 1,
+    case runs_of(Items, 0, Count, PerRun, []) of
+        false -> false;
+        Runs ->
+            arc_tree_array_ffi:from_parts(
+                fun(Bin) -> next_part(Bin, Sign) end,
+                merged(?NUMBERS, 8, PerRun * 8, Runs))
+    end.
+
+runs_of(_, Count, Count, _, Runs) -> Runs;
+runs_of(Items, From, Count, PerRun, Runs) ->
+    N = min(PerRun, Count - From),
+    maybe
+        {some, Numbers} ?= arc_tree_array_ffi:range_list(Items, From, N),
+        true ?= are_exact(Numbers),
+        Run = encoded(?NUMBERS, lists:sort(Numbers), <<>>),
+        runs_of(Items, From + N, Count, PerRun, [Run | Runs])
+    else
+        _ -> false
+    end.
+
+%% whether the numbers stay what they are as floats
+are_exact([A, B, C, D | Vs]) when ?IS_EXACT(A), ?IS_EXACT(B), ?IS_EXACT(C), ?IS_EXACT(D) ->
+    are_exact(Vs);
+are_exact([V | Vs]) when ?IS_EXACT(V) -> are_exact(Vs);
+are_exact(Rest) -> Rest =:= [].
+
+next_part(<<>>, _) -> done;
+next_part(Bin, 1) ->
+    {Part, Rest} = split_binary(Bin, min(?PART, byte_size(Bin))),
+    {numbers(Part), Rest};
+next_part(Bin, -1) ->
+    {Rest, Part} = split_binary(Bin, max(0, byte_size(Bin) - ?PART)),
+    {lists:reverse(numbers(Part)), Rest}.
+
+numbers(<<A:64/little-float, B:64/little-float, C:64/little-float, D:64/little-float, R/binary>>) ->
+    [?NUMBER(A), ?NUMBER(B), ?NUMBER(C), ?NUMBER(D) | numbers(R)];
+numbers(<<V:64/little-float, R/binary>>) -> [?NUMBER(V) | numbers(R)];
+numbers(<<>>) -> [].
 
 element_size({_, Kind}) ->
     case Kind of
         _ when Kind =:= float64_kind; Kind =:= big_int64_kind; Kind =:= big_uint64_kind -> 8;
         _ when Kind =:= float32_kind; Kind =:= int32_kind; Kind =:= uint32_kind -> 4;
-        _ when Kind =:= int16_kind; Kind =:= uint16_kind -> 2;
+        _ when Kind =:= float16_kind; Kind =:= int16_kind; Kind =:= uint16_kind -> 2;
         _ -> 1
     end.
 
@@ -37,7 +93,8 @@ runs(Kind, Bin, Bytes, Runs, Apart) ->
             {[Run | Runs], Apart1}
     end.
 
-run({_, Float} = Kind, Bin, Apart) when Float =:= float64_kind; Float =:= float32_kind ->
+run({_, Float} = Kind, Bin, Apart)
+  when Float =:= float64_kind; Float =:= float32_kind; Float =:= float16_kind ->
     {Numbers, Apart1} = finite(decoded(Kind, Bin), [], Apart),
     {encoded(Kind, lists:sort(Numbers), <<>>), Apart1};
 run(Kind, Bin, Apart) -> {encoded(Kind, lists:sort(decoded(Kind, Bin)), <<>>), Apart}.
@@ -68,7 +125,7 @@ with_apart(Kind, {Lowest, Zeros, Highest, Nans}, Sorted) ->
         0 -> {<<>>, Sorted};
         _ -> split_binary(Sorted, Size * first(Kind, Size, Sorted, 0.0, false))
     end,
-    Times = fun(N, V) -> binary:copy(encoded(Kind, [V], <<>>), N) end,
+    Times = fun(N, V) -> arc_rt_utf8_ffi:repeat(encoded(Kind, [V], <<>>), N) end,
     iolist_to_binary([Times(Lowest, js_neg_inf), Below, Times(Zeros, -0.0), Above,
                       Times(Highest, js_inf), Times(Nans, js_nan)]).
 

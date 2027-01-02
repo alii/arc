@@ -93,19 +93,8 @@ fn bind_identifier(name: String, v: ir.Value, mode: BindMode) -> Build(Nil) {
             ir.ConstBinary(bit_array.from_string(name)),
             v,
           ])
-        scope.Plain(scope.EvalEnv(_)) ->
-          anf.then(
-            expr.throw_at_rt("throw_type_error", "unsupported: direct eval"),
-            fn(_) { anf.pure(Nil) },
-          )
         scope.WithChain(..) ->
-          anf.then(
-            expr.throw_at_rt(
-              "throw_type_error",
-              "unsupported: with (" <> name <> ")",
-            ),
-            fn(_) { anf.pure(Nil) },
-          )
+          anf.then(expr.throw_unsupported_lookup(name), fn(_) { anf.pure(Nil) })
       }
     }
   }
