@@ -75,6 +75,20 @@ last_in(Target, Size, Bin, Idx, Last) ->
 
 %% what to look for: an unsigned integer of the size of an element, a zero of either
 %% sign, a nan of any kind, or nowhere if no element can be V
+target({num_kind, float16_kind} = Kind, V, NanToo) ->
+    if
+        V == 0 -> zero;
+        V =:= js_nan, NanToo -> nan;
+        is_number(V); V =:= js_inf; V =:= js_neg_inf ->
+            {?SOME, Bytes} = arc_rt_typed_elements_ffi:encode(Kind, [V]),
+            case arc_rt_typed_elements_ffi:values(Kind, Bytes) of
+                [Same] when Same == V ->
+                    <<Bits:16/little>> = Bytes,
+                    Bits;
+                _ -> nowhere
+            end;
+        true -> nowhere
+    end;
 target({num_kind, Kind}, V, NanToo) when is_number(V) ->
     case Kind of
         float64_kind when V == 0 -> zero;
@@ -127,6 +141,8 @@ scan(Target, 1, Bin, Idx) ->
         nomatch -> none;
         {At, _} -> Idx + At
     end;
+scan(zero, 2, Bin, Idx) -> zero_16(Bin, Idx);
+scan(nan, 2, Bin, Idx) -> nan_16(Bin, Idx);
 scan(Target, 2, Bin, Idx) -> scan_16(Bin, Target, Idx);
 scan(zero, 4, Bin, Idx) -> zero_32(Bin, Idx);
 scan(nan, 4, Bin, Idx) -> nan_32(Bin, Idx);
@@ -154,6 +170,14 @@ scan_32(<<>>, _, _) -> none.
 scan_64(<<Low:32/little, High:32/little, _/binary>>, Low, High, Idx) -> Idx;
 scan_64(<<_:64, R/binary>>, Low, High, Idx) -> scan_64(R, Low, High, Idx + 1);
 scan_64(<<>>, _, _, _) -> none.
+
+zero_16(<<X:16/little, _/binary>>, Idx) when X band 16#7FFF =:= 0 -> Idx;
+zero_16(<<_:16, R/binary>>, Idx) -> zero_16(R, Idx + 1);
+zero_16(<<>>, _) -> none.
+
+nan_16(<<X:16/little, _/binary>>, Idx) when X band 16#7FFF > 16#7C00 -> Idx;
+nan_16(<<_:16, R/binary>>, Idx) -> nan_16(R, Idx + 1);
+nan_16(<<>>, _) -> none.
 
 zero_32(<<X:32/little, _/binary>>, Idx) when X band ?NO_SIGN =:= 0 -> Idx;
 zero_32(<<_:32, R/binary>>, Idx) -> zero_32(R, Idx + 1);
