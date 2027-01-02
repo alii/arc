@@ -438,6 +438,11 @@ pub fn prim_to_number(v: JsVal) -> Result(JsNum, CoerceError) {
 @external(erlang, "arc_rt_val_ffi", "to_string")
 pub fn to_string(st: Agent, v: JsVal) -> #(String, Agent)
 
+/// `to_string` with the halves of surrogate pairs that are by themselves, see
+/// `js_string.wtf8`. What is made into a string again or into a key needs them
+@external(erlang, "arc_rt_val_ffi", "to_wtf8")
+pub fn to_wtf8(st: Agent, v: JsVal) -> #(String, Agent)
+
 /// `to_string` giving the js string, which keeps what is known of one
 @external(erlang, "arc_rt_val_ffi", "to_js_string")
 pub fn to_js_string(st: Agent, v: JsVal) -> #(JsVal, Agent)
@@ -499,9 +504,8 @@ fn primitive_to_prop_key(st: Agent, v: JsVal) -> #(PropertyKey, Agent) {
     KNum(JNan) -> #(names.nan, st)
     KNum(JPosInf) -> #(names.infinity, st)
     KNum(JNegInf) -> #(names.neg_infinity, st)
-    KStr(s) -> #(key.canonical(s), st)
     _ -> {
-      let #(s, st) = to_string(st, v)
+      let #(s, st) = to_wtf8(st, v)
       #(key.canonical(s), st)
     }
   }

@@ -520,7 +520,6 @@ pub fn constants_test() {
   assert idx("MAX_STRING_BYTES") == limits.max_string_bytes
   assert idx("MAX_SAFE_INT") == limits.max_safe_integer
   assert idx("MAX_DENSE_INDEX") == limits.max_dense_index
-  assert idx("MAX_STRING_BYTES") == limits.max_string_bytes
 }
 
 pub fn regexp_test() {

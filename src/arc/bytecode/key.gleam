@@ -12,7 +12,8 @@ pub const max_array_length = 4_294_967_295
 /// private names of classes. `id` is a number worked out from the rest, the
 /// same for the same key everywhere. Build these with `named`, `private_name`,
 /// `private` and `symbol`, never by hand. Two texts of eight bytes or more can
-/// share an id, so equal ids alone do not mean equal keys.
+/// share an id, so equal ids alone do not mean equal keys. A name can have half
+/// a surrogate pair in it, see js_string.wtf8
 ///
 /// The two low bits of an id say what it is: the first is set for a private
 /// name, the second when no other key can have it. A symbol's id is below

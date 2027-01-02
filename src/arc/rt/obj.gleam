@@ -29,7 +29,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
-import gleam/string
 
 @external(erlang, "arc_rt_obj_ffi", "shape_slots_new")
 pub fn shape_slots_new() -> ShapeSlots
@@ -493,7 +492,7 @@ pub fn object_key_value(key: PropertyKey) -> JsVal {
 
 fn object_key_of_value(v: JsVal) -> Option(PropertyKey) {
   case types.classify(v) {
-    types.KStr(s) -> Some(key.canonical(s))
+    types.KStr(_) -> Some(key.canonical(js_string.wtf8(v)))
     types.KSym(sym) -> Some(key.symbol(sym))
     _ -> None
   }
@@ -2317,7 +2316,8 @@ fn sobject_own_keys(st: Agent, cell: Cell) -> #(List(PropertyKey), Agent) {
   let #(dict_idx, named, symbols) = prop_map.own_keys(props)
   let named = case kind {
     ModuleNamespace(exports:) ->
-      list.sort(dict.keys(exports), string.compare) |> list.map(key.named)
+      list.sort(dict.keys(exports), js_string.compare_texts)
+      |> list.map(key.named)
     ArrayObj(_) | StringObj(_) -> [
       names.length,
       ..list.filter(named, fn(k) { k != names.length })

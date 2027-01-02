@@ -2,6 +2,7 @@
 // from the start and from each other, since the text between them is read
 // several bytes at a time
 
+import arc/internal/unsafe
 import arc/parser
 import arc/parser/ast
 import gleam/int
@@ -39,11 +40,22 @@ const escapes = [
   #("\\u{1F600}", "😀"),
   #("\\uD83D\\uDE00", "😀"),
   #("\\uD83D\\u{DE00}", "😀"),
-  #("\\uD83D\\n", "\u{FFFD}\n"),
-  #("\\uD83D", "\u{FFFD}"),
   #("\\\r\n\\\n", ""),
   #("\\\u{2028}", ""),
 ]
+
+// half a surrogate pair keeps its value, in the three bytes utf-8 would take for it
+fn halves() -> List(#(String, String)) {
+  [
+    #("\\uD83D\\n", unsafe.coerce(<<0xED, 0xA0, 0xBD, "\n">>)),
+    #("\\uD83D", unsafe.coerce(<<0xED, 0xA0, 0xBD>>)),
+    #(
+      "\\uD83Dx\\u{DE00}",
+      unsafe.coerce(<<0xED, 0xA0, 0xBD, "x", 0xED, 0xB8, 0x80>>),
+    ),
+    #("\\uDE00\\uD83D\\uDE00", unsafe.coerce(<<0xED, 0xB8, 0x80, "😀">>)),
+  ]
+}
 
 const octal_escapes = [
   #("\\101", "A"),
@@ -55,7 +67,9 @@ const octal_escapes = [
 ]
 
 pub fn escapes_at_every_distance_test() {
-  use #(written, meant) <- list.each(list.append(escapes, octal_escapes))
+  use #(written, meant) <- list.each(
+    list.flatten([escapes, halves(), octal_escapes]),
+  )
   use Nil, at <- int.range(from: 0, to: 18, with: Nil)
   let text = string.repeat("é", at / 9) <> string.repeat("x", at)
   assert string_value(text <> written <> text <> written <> "y")
@@ -63,7 +77,7 @@ pub fn escapes_at_every_distance_test() {
 }
 
 pub fn template_escapes_at_every_distance_test() {
-  use #(written, meant) <- list.each(escapes)
+  use #(written, meant) <- list.each(list.append(escapes, halves()))
   use Nil, at <- int.range(from: 0, to: 18, with: Nil)
   let text = string.repeat("x", at)
   assert template_value(text <> written <> text <> written <> "y")

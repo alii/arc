@@ -1,3 +1,5 @@
+import arc/rt/js_string
+import arc/rt/types.{type JsVal}
 import arc/rt/utf8
 import gleam/bool
 import gleam/string
@@ -49,20 +51,24 @@ pub fn repeat(s: String, count: Int) -> Result(String, Nil) {
   }
 }
 
-/// `needed` characters of `with` over and over, to go beside text of `size` bytes
+/// `needed` code units of `with` over and over, to go beside text of `size` bytes
 pub fn filler(
-  with: String,
+  with: JsVal,
   needed: Int,
   beside size: Int,
-) -> Result(String, Nil) {
-  use <- bool.guard(needed <= 0 || with == "", Ok(""))
-  let with_len = utf8.length(with)
+) -> Result(JsVal, Nil) {
+  let with_len = js_string.length(with)
+  use <- bool.guard(needed <= 0 || with_len == 0, Ok(types.mk_string("")))
   let copies = needed / with_len
-  let tail = utf8.slice(with, 0, needed % with_len)
-  let bytes = size + copies * string.byte_size(with) + string.byte_size(tail)
+  let tail = js_string.substring(with, 0, needed % with_len)
+  let bytes =
+    size + copies * js_string.byte_size(with) + js_string.byte_size(tail)
   case bytes > max_string_bytes {
     True -> Error(Nil)
-    False -> Ok(utf8.repeat(with, copies) <> tail)
+    False -> {
+      let whole = types.mk_string(utf8.repeat(js_string.wtf8(with), copies))
+      Ok(js_string.concat(whole, tail))
+    }
   }
 }
 

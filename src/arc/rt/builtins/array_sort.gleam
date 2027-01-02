@@ -238,8 +238,8 @@ fn stringify_elements(
   case values {
     [] -> #(list.reverse(acc), st)
     [val, ..rest] -> {
-      let #(s, st) = rt_val.to_string(st, val)
-      stringify_elements(st, rest, [#(s, val), ..acc])
+      let #(key, st) = sorting.text_key(st, val)
+      stringify_elements(st, rest, [#(key, val), ..acc])
     }
   }
 }

@@ -3,6 +3,8 @@
 -module(arc_rt_uri_ffi).
 -export([encode/2, decode/2, escape/1, unescape/1]).
 
+-include("../arc_rt_wtf8.hrl").
+
 %% uriReserved and #
 -define(IS_RESERVED(C),
         (C =:= $; orelse C =:= $/ orelse C =:= $? orelse C =:= $: orelse C =:= $@ orelse
@@ -30,11 +32,16 @@
             _ -> <<Acc/binary, (binary:part(Text, P, N))/binary, Last>>
         end).
 
-%% Whole leaves what separates the parts of a uri alone. The answer is ascii
+%% {ok, Text}, which is ascii, or {error, nil} for text with half a surrogate pair by
+%% itself. Whole leaves what separates the parts of a uri alone
 encode(Text, Whole) ->
     case plain(Text, Whole, 0) of
-        N when N =:= byte_size(Text) -> Text;
-        N -> encode(Text, Whole, N, <<>>)
+        N when N =:= byte_size(Text) -> {ok, Text};
+        N ->
+            case arc_rt_wtf8_ffi:half_at(Text, N) of
+                none -> {ok, encode(Text, Whole, N, <<>>)};
+                _ -> {error, nil}
+            end
     end.
 
 %% each of these goes on from the N bytes at the start of Text that stay as they are
@@ -134,6 +141,9 @@ escape(Text, N, Acc) ->
     case Text of
         <<Kept:N/binary, C/utf8, Rest/binary>> ->
             escape(Rest, kept(Rest, 0), escaped(C, <<Acc/binary, Kept/binary>>));
+        <<Kept:N/binary, ?HALF(Hi, Lo), Rest/binary>> ->
+            escape(Rest, kept(Rest, 0),
+                   escaped(?HALF_OF(Hi, Lo), <<Acc/binary, Kept/binary>>));
         _ -> whole(<<Acc/binary, Text/binary>>)
     end.
 
@@ -144,19 +154,16 @@ escaped(C, Acc) when C < 16#100 -> <<Acc/binary, $%, (hex(C bsr 4)), (hex(C band
 escaped(C, Acc) when C < 16#10000 ->
     <<Acc/binary, $%, $u, (hex(C bsr 12)), (hex((C bsr 8) band 15)),
       (hex((C bsr 4) band 15)), (hex(C band 15))>>;
-escaped(C, Acc) ->
-    U = C - 16#10000,
-    escaped(16#DC00 + (U band 16#3FF), escaped(16#D800 + (U bsr 10), Acc)).
+escaped(C, Acc) -> escaped(?LOW_HALF(C), escaped(?HIGH_HALF(C), Acc)).
 
-%% what isn't an escape stays as it is. Half a surrogate pair becomes U+FFFD
+%% what isn't an escape stays as it is
 unescape(Text) -> unescape(Text, Text, 0, 0, <<>>).
 
 unescape(<<"%u", A, B, C, D, Rest/binary>>, Text, P, N, Acc)
   when ?IS_HEX(A), ?IS_HEX(B), ?IS_HEX(C), ?IS_HEX(D) ->
     case byte(A, B) * 256 + byte(C, D) of
-        High when High >= 16#D800, High < 16#DC00 -> pair(Rest, High, Text, P, N, Acc);
-        Low when Low >= 16#DC00, Low < 16#E000 ->
-            unescape(Rest, Text, P + N + 6, 0, ?WITH_RUN(Acc, Text, P, N, 16#FFFD/utf8));
+        Half when ?IS_HALF(Half) ->
+            unescape(Rest, Text, P + N + 6, 0, ?WITH_RUN(Acc, Text, P, N, ?HALF(Half)));
         Unit -> unescape(Rest, Text, P + N + 6, 0, ?WITH_RUN(Acc, Text, P, N, Unit/utf8))
     end;
 unescape(<<$%, A, B, Rest/binary>>, Text, P, N, Acc) when ?IS_HEX(A), ?IS_HEX(B) ->
@@ -169,12 +176,3 @@ unescape(Rest, Text, P, N, Acc) ->
         none -> with_rest(Text, P, Acc);
         At -> unescape(binary:part(Text, At, byte_size(Text) - At), Text, P, At - P, Acc)
     end.
-
-pair(<<"%u", A, B, C, D, Rest/binary>>, High, Text, P, N, Acc)
-  when A =:= $d orelse A =:= $D, B >= $c andalso B =< $f orelse B >= $C andalso B =< $F,
-       ?IS_HEX(C), ?IS_HEX(D) ->
-    Low = byte(A, B) * 256 + byte(C, D),
-    Char = 16#10000 + (High - 16#D800) * 16#400 + Low - 16#DC00,
-    unescape(Rest, Text, P + N + 12, 0, ?WITH_RUN(Acc, Text, P, N, Char/utf8));
-pair(Rest, _, Text, P, N, Acc) ->
-    unescape(Rest, Text, P + N + 6, 0, ?WITH_RUN(Acc, Text, P, N, 16#FFFD/utf8)).

@@ -1,7 +1,6 @@
 "use strict";
 
-// node's lib/internal/querystring.js, with one addition. A character beyond
-// U+FFFF arrives here as one code point, not as a surrogate pair
+// node's lib/internal/querystring.js
 
 const { uriError } = require("spark:errors");
 
@@ -67,14 +66,6 @@ function encodeStr(str, noEscapeTable, hexTable) {
     if (c < 0x800) {
       lastPos = i + 1;
       out += hexTable[0xC0 | (c >> 6)] +
-             hexTable[0x80 | (c & 0x3F)];
-      continue;
-    }
-    if (c > 0xFFFF) {
-      lastPos = i + 1;
-      out += hexTable[0xF0 | (c >> 18)] +
-             hexTable[0x80 | ((c >> 12) & 0x3F)] +
-             hexTable[0x80 | ((c >> 6) & 0x3F)] +
              hexTable[0x80 | (c & 0x3F)];
       continue;
     }

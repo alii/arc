@@ -29,20 +29,19 @@ pub type JsonFailure {
   ExpectedCommaOrBrace
   ExpectedCommaOrBracket
   TrailingContent
-  InvalidUtf8
 }
 
 // shorter texts are quoted whole
 const context_units = 10
 
 pub fn message(error: JsonParseError, source: BitArray) -> String {
+  let source = valid(source)
   case error {
     RawJsonEmpty -> "JSON.rawJSON text must not be empty"
     RawJsonSurroundingWhitespace ->
       "JSON.rawJSON text must not start or end with whitespace"
     RawJsonNotPrimitive -> "JSON.rawJSON text must not be an object or an array"
     ParseFailure(kind: UnexpectedEnd, ..) -> "Unexpected end of JSON input"
-    ParseFailure(kind: InvalidUtf8, ..) -> "Invalid UTF-8 in JSON input"
     ParseFailure(kind: UnexpectedCharacter, at:) -> {
       let before = codepoints(slice_bytes(source, 0, at))
       let after =
@@ -63,6 +62,10 @@ pub fn message(error: JsonParseError, source: BitArray) -> String {
   }
 }
 
+// every character stays where it is
+@external(erlang, "arc_rt_wtf8_ffi", "valid")
+fn valid(text: BitArray) -> BitArray
+
 fn phrase(kind: JsonFailure) -> String {
   case kind {
     UnterminatedString -> "Unterminated string in JSON"
@@ -78,8 +81,7 @@ fn phrase(kind: JsonFailure) -> String {
     ExpectedCommaOrBrace -> "Expected ',' or '}' after property value in JSON"
     ExpectedCommaOrBracket -> "Expected ',' or ']' after array element in JSON"
     TrailingContent -> "Unexpected non-whitespace character after JSON"
-    UnexpectedEnd | UnexpectedCharacter | InvalidUtf8 ->
-      "Unexpected token in JSON"
+    UnexpectedEnd | UnexpectedCharacter -> "Unexpected token in JSON"
   }
 }
 

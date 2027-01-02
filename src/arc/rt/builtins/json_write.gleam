@@ -11,6 +11,7 @@ import arc/rt/builtins/helpers
 import arc/rt/builtins/json_callback.{type Callback}
 import arc/rt/builtins/json_keys
 import arc/rt/gc as rt_gc
+import arc/rt/js_string
 import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
@@ -18,7 +19,7 @@ import arc/rt/types.{
   type Agent, type Handle, type JsVal, BigIntObj, BooleanObj, KBig, KHandle,
   KNum, KStr, KSym, KTdz, KUndef, NumberObj, Ordinary, RawJsonObj, SObject,
   SShapedObject, StringObj, classify, mk_bool, mk_built_string, mk_null,
-  mk_number, mk_object, mk_string, mk_undefined,
+  mk_number, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/bool
@@ -353,8 +354,8 @@ fn write_value(
           #(text, after(state, st))
         }
         Some(StringObj(_)) -> {
-          let #(s, st) = rt_val.to_string(st, val)
-          let text = scalar(text, mark, name, line, mk_string(s))
+          let #(s, st) = rt_val.to_js_string(st, val)
+          let text = scalar(text, mark, name, line, s)
           #(text, after(state, st))
         }
         Some(BooleanObj(b)) -> #(
@@ -518,7 +519,7 @@ fn collect_property_list(
 
 fn replacer_item(st: Agent, v: JsVal) -> #(Option(String), Agent) {
   case classify(v) {
-    KStr(s) -> #(Some(s), st)
+    KStr(_) -> #(Some(js_string.wtf8(v)), st)
     KNum(_) -> {
       let #(s, st) = rt_val.to_string(st, v)
       #(Some(s), st)
@@ -526,7 +527,7 @@ fn replacer_item(st: Agent, v: JsVal) -> #(Option(String), Agent) {
     KHandle(h) ->
       case obj_kind(st, h) {
         Some(StringObj(_)) | Some(NumberObj(_)) -> {
-          let #(s, st) = rt_val.to_string(st, v)
+          let #(s, st) = rt_val.to_wtf8(st, v)
           #(Some(s), st)
         }
         _ -> #(None, st)
@@ -543,10 +544,7 @@ fn compute_gap(st: Agent, space: JsVal) -> #(String, Agent) {
           let #(n, st) = rt_val.to_number(st, space)
           #(mk_number(n), st)
         }
-        Some(StringObj(_)) -> {
-          let #(s, st) = rt_val.to_string(st, space)
-          #(mk_string(s), st)
-        }
+        Some(StringObj(_)) -> rt_val.to_js_string(st, space)
         _ -> #(space, st)
       }
     _ -> #(space, st)
@@ -559,11 +557,10 @@ fn compute_gap(st: Agent, space: JsVal) -> #(String, Agent) {
         False -> string.repeat(" ", mv)
       }
     }
-    KStr(s) ->
-      case string.length(s) <= 10 {
-        True -> s
-        False -> string.slice(s, 0, 10)
-      }
+    KStr(_) -> {
+      let size = int.min(10, js_string.length(space))
+      js_string.wtf8(js_string.substring(space, 0, size))
+    }
     _ -> ""
   }
   #(gap, st)

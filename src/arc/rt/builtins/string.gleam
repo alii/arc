@@ -189,7 +189,7 @@ pub fn dispatch(
     StringPrototypeLocaleCompare -> string_locale_compare(st, this, args)
     StringPrototypeMatchAll -> string_match_all(st, this, args)
     StringPrototypeIsWellFormed -> string_is_well_formed(st, this)
-    StringPrototypeToWellFormed -> string_transform(st, this, fn(s) { s })
+    StringPrototypeToWellFormed -> string_to_well_formed(st, this)
     StringPrototypeAnchor -> html_wrap_attr(st, this, args, "a", "name")
     StringPrototypeBig -> html_wrap(st, this, "big")
     StringPrototypeBlink -> html_wrap(st, this, "blink")
@@ -217,21 +217,20 @@ fn call_as_function(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       case classify(v) {
         types.KSym(id) -> #(mk_built_string(symbol.descriptive_string(id)), st)
         _ -> {
-          let #(s, st) = rt_val.to_string(st, v)
-          #(mk_string(s), st)
+          rt_val.to_js_string(st, v)
         }
       }
   }
 }
 
 fn string_symbol_iterator(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
+  let #(s, st) = with_this_str(st, this)
   let realm = st.realm
   let #(iter_h, st) =
     rt_store.cell_new(
       st,
       plain_object(
-        StringIterator(source: s, index: 0),
+        StringIterator(source: js_string.wtf8(s), index: 0),
         Some(realm.string_iter_proto),
         common.named_props([]),
       ),
@@ -261,8 +260,8 @@ fn string_char_code_at(
   let #(s, st) = with_this_str(st, this)
   let #(idx, st) =
     rt_val.to_integer_or_infinity(st, helpers.first_arg_or_undefined(args))
-  case js_string.codepoint_at(s, idx) {
-    Some(cp) -> #(mk_int(cp), st)
+  case js_string.unit_at(s, idx) {
+    Some(unit) -> #(mk_int(unit), st)
     None -> #(mk_number(JNan), st)
   }
 }
@@ -273,7 +272,7 @@ fn string_index_of(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let #(s, st) = with_this_str(st, this)
-  let #(search, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+  let #(search, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
   let #(pos, st) = rt_val.to_integer_or_infinity(st, helpers.arg_at(args, 1))
   let from = int.clamp(pos, 0, js_string.length(s))
   #(mk_int(js_string.index_of(s, search, from)), st)
@@ -285,7 +284,7 @@ fn string_last_index_of(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let #(s, st) = with_this_str(st, this)
-  let #(search, st) = rt_val.to_string(st, helpers.first_arg_or_undefined(args))
+  let #(search, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
   let #(num, st) = rt_val.to_number(st, helpers.arg_at(args, 1))
   let len = js_string.length(s)
   let from = case num {
@@ -300,7 +299,7 @@ fn string_includes(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  string_search_bool(st, this, args, "includes", utf8.contains)
+  string_search_bool(st, this, args, "includes", js_string.includes)
 }
 
 fn string_starts_with(
@@ -308,7 +307,7 @@ fn string_starts_with(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  string_search_bool(st, this, args, "startsWith", utf8.is_at)
+  string_search_bool(st, this, args, "startsWith", js_string.starts_with)
 }
 
 fn string_search_bool(
@@ -316,8 +315,8 @@ fn string_search_bool(
   this: JsVal,
   args: List(JsVal),
   name: String,
-  // takes the text, what to look for and the byte offset to look from
-  predicate: fn(String, String, Int) -> Bool,
+  // takes what to look for and the index to look from
+  predicate: fn(JsVal, String, Int) -> Bool,
 ) -> #(JsVal, Agent) {
   let #(s, st) = with_this_str(st, this)
   let search_val = helpers.first_arg_or_undefined(args)
@@ -331,12 +330,11 @@ fn string_search_bool(
           <> " must not be a regular expression",
       )
     False -> {
-      let #(search, st) = rt_val.to_string(st, search_val)
+      let #(search, st) = rt_val.to_wtf8(st, search_val)
       let #(pos, st) =
         rt_val.to_integer_or_infinity(st, helpers.arg_at(args, 1))
-      let from =
-        js_string.byte_offset(s, int.clamp(pos, 0, js_string.length(s)))
-      #(mk_bool(predicate(js_string.text(s), search, from)), st)
+      let from = int.clamp(pos, 0, js_string.length(s))
+      #(mk_bool(predicate(s, search, from)), st)
     }
   }
 }
@@ -356,11 +354,10 @@ fn string_ends_with(
         "First argument to String.prototype.endsWith must not be a regular expression",
       )
     False -> {
-      let #(search, st) = rt_val.to_string(st, search_val)
+      let #(search, st) = rt_val.to_wtf8(st, search_val)
       let len = js_string.length(s)
       let #(end_pos, st) = second_arg_index_or_len(st, args, len, int.clamp)
-      let at = js_string.byte_offset(s, end_pos) - string.byte_size(search)
-      #(mk_bool(utf8.is_at(js_string.text(s), search, at)), st)
+      #(mk_bool(js_string.ends_with(s, search, end_pos)), st)
     }
   }
 }
@@ -435,19 +432,17 @@ fn string_concat_loop(
     [] -> #(acc, st)
     [arg, ..rest] -> {
       let #(s, st) = rt_val.to_js_string(st, arg)
-      let size = string.byte_size(js_string.text(acc))
-      case
-        size + string.byte_size(js_string.text(s)) > limits.max_string_bytes
-      {
-        True -> rt_val.throw_range_error(st, "Invalid string length")
-        False -> string_concat_loop(st, rest, js_string.concat(acc, s))
+      case js_string.byte_size(acc) + js_string.byte_size(s) {
+        size if size > limits.max_string_bytes ->
+          rt_val.throw_range_error(st, "Invalid string length")
+        _ -> string_concat_loop(st, rest, js_string.concat(acc, s))
       }
     }
   }
 }
 
 fn string_repeat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
-  let #(s, st) = with_this_text(st, this)
+  let #(s, st) = with_this_str(st, this)
   let #(num, st) = rt_val.to_number(st, helpers.first_arg_or_undefined(args))
   case num {
     types.JPosInf | types.JNegInf ->
@@ -461,7 +456,7 @@ fn string_repeat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
             "Invalid count value: " <> int.to_string(count),
           )
         False ->
-          case limits.repeat(s, count) {
+          case limits.repeat(js_string.wtf8(s), count) {
             Ok(r) -> #(mk_string(r), st)
             Error(Nil) -> rt_val.throw_range_error(st, "Invalid string length")
           }
@@ -484,16 +479,14 @@ fn string_pad(
   let #(with, st) = case args {
     [_, v, ..] ->
       case classify(v) {
-        KUndef -> #(" ", st)
-        _ -> rt_val.to_string(st, v)
+        KUndef -> #(mk_string(" "), st)
+        _ -> rt_val.to_js_string(st, v)
       }
-    _ -> #(" ", st)
+    _ -> #(mk_string(" "), st)
   }
   let needed = target_len - js_string.length(s)
-  let size = string.byte_size(js_string.text(s))
-  case limits.filler(with, needed, beside: size) {
-    Ok("") -> #(s, st)
-    Ok(filler) -> #(join(s, mk_string(filler)), st)
+  case limits.filler(with, needed, beside: js_string.byte_size(s)) {
+    Ok(filler) -> #(join(s, filler), st)
     Error(Nil) -> rt_val.throw_range_error(st, "Invalid string length")
   }
 }
@@ -581,8 +574,16 @@ fn string_locale_compare(
 }
 
 fn string_is_well_formed(st: Agent, this: JsVal) -> #(JsVal, Agent) {
-  let #(_s, st) = with_this_text(st, this)
-  #(mk_bool(True), st)
+  let #(s, st) = with_this_str(st, this)
+  #(mk_bool(js_string.is_well_formed(s)), st)
+}
+
+fn string_to_well_formed(st: Agent, this: JsVal) -> #(JsVal, Agent) {
+  let #(s, st) = with_this_str(st, this)
+  case js_string.is_well_formed(s) {
+    True -> #(s, st)
+    False -> #(mk_string(js_string.text(s)), st)
+  }
 }
 
 fn string_this_value(
@@ -787,7 +788,7 @@ fn string_split_parts(
       }
     _ -> {
       // tostring(separator) runs before the lim=0 check
-      let #(sep, st) = rt_val.to_string(st, sep_val)
+      let #(sep, st) = rt_val.to_wtf8(st, sep_val)
       case lim {
         0 -> realm_ops.new_array(st, [])
         _ -> realm_ops.new_array_of(st, js_string.split(s, sep, lim))
@@ -804,40 +805,39 @@ fn replace_string_search(
   replace_val: JsVal,
   all all: Bool,
 ) -> #(JsVal, Agent) {
-  let text = js_string.text(s)
-  let search_text = js_string.text(search)
+  let text = js_string.wtf8(s)
+  let search_text = js_string.wtf8(search)
   let #(replacer, st) = replace.replacer(st, replace_val)
+  let can_search_bytes = !js_string.can_split(s, search_text)
   case replacer {
-    replace.Text(replacement) if search_text != "" -> {
+    replace.Text(replacement) if search_text != "" && can_search_bytes -> {
       let most_hits = case all {
         True -> string.byte_size(text) / string.byte_size(search_text)
         False -> 1
       }
       let most = most_hits * string.byte_size(replacement)
       case string.byte_size(text) + most > limits.max_string_bytes {
-        True -> replace_hits(st, s, text, search_text, replacer, all)
+        True -> replace_hits(st, s, search_text, replacer, all)
         False -> {
           let text = utf8.replace_literal(text, search_text, replacement, all)
           #(js_string.from_text_of(text, s, mk_string(replacement)), st)
         }
       }
     }
-    _ -> replace_hits(st, s, text, search_text, replacer, all)
+    _ -> replace_hits(st, s, search_text, replacer, all)
   }
 }
 
 fn replace_hits(
   st: Agent,
   s: JsVal,
-  text: String,
   search_text: String,
   replacer: replace.Replacer,
   all: Bool,
 ) -> #(JsVal, Agent) {
-  let size = string.byte_size(search_text)
   let hits = {
-    use at <- list.map(utf8.matches(text, search_text, all:))
-    types.Match(whole: #(at, size), groups: [])
+    use whole <- list.map(js_string.matches(s, search_text, all:))
+    types.Match(whole:, groups: [])
   }
   replace.matches(st, NotCompiled, hits, s, replacer)
 }
@@ -865,14 +865,14 @@ fn string_raw_loop(
   acc_rev: List(String),
 ) -> #(JsVal, Agent) {
   let #(lit_val, st) = rt_obj.get_prop(st, raw_val, key.index(index))
-  let #(lit, st) = rt_val.to_string(st, lit_val)
+  let #(lit, st) = rt_val.to_wtf8(st, lit_val)
   let acc_rev = [lit, ..acc_rev]
   case index + 1 == literal_count {
     True -> concat_within_limit(st, acc_rev)
     False ->
       case subs {
         [sub_val, ..rest] -> {
-          let #(sub, st) = rt_val.to_string(st, sub_val)
+          let #(sub, st) = rt_val.to_wtf8(st, sub_val)
           string_raw_loop(st, raw_val, rest, literal_count, index + 1, [
             sub,
             ..acc_rev
@@ -905,25 +905,19 @@ fn string_from_code_point(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 fn string_from_code_point_loop(
   st: Agent,
   args: List(JsVal),
-  acc: List(UtfCodepoint),
+  acc: List(Int),
 ) -> #(JsVal, Agent) {
   case args {
-    [] -> #(mk_string(string.from_utf_codepoints(list.reverse(acc))), st)
+    [] -> #(js_string.from_codepoints(list.reverse(acc)), st)
     [arg, ..rest] -> {
       let #(num, st) = rt_val.to_number(st, arg)
       case num {
         JInt(i) if i >= 0 && i <= 0x10FFFF ->
-          string_from_code_point_loop(st, rest, [
-            codepoint_or_replacement(i),
-            ..acc
-          ])
+          string_from_code_point_loop(st, rest, [i, ..acc])
         JFloat(f) ->
           case rt_val.integral_int(f) {
             Some(i) if i >= 0 && i <= 0x10FFFF ->
-              string_from_code_point_loop(st, rest, [
-                codepoint_or_replacement(i),
-                ..acc
-              ])
+              string_from_code_point_loop(st, rest, [i, ..acc])
             _ ->
               rt_val.throw_range_error(
                 st,
@@ -956,9 +950,8 @@ fn html_wrap_attr(
   attr: String,
 ) -> #(JsVal, Agent) {
   let #(s, st) = with_this_text(st, this)
-  let #(attr_val, st) =
-    rt_val.to_string(st, helpers.first_arg_or_undefined(args))
-  let escaped = string.replace(attr_val, "\"", "&quot;")
+  let #(attr_val, st) = rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))
+  let escaped = utf8.replace_literal(attr_val, "\"", "&quot;", all: True)
   #(
     mk_string(
       "<"
@@ -1017,7 +1010,7 @@ fn require_object_coercible(st: Agent, this: JsVal, name: String) -> Agent {
 
 fn with_this_text(st: Agent, this: JsVal) -> #(String, Agent) {
   let #(s, st) = with_this_str(st, this)
-  #(js_string.text(s), st)
+  #(js_string.wtf8(s), st)
 }
 
 // returns the js value itself so length and indexing stay o(1)
@@ -1081,12 +1074,5 @@ fn concat_within_limit(st: Agent, parts_rev: List(String)) -> #(JsVal, Agent) {
   case total > limits.max_string_bytes {
     True -> rt_val.throw_range_error(st, "Invalid string length")
     False -> #(mk_string(string.concat(parts)), st)
-  }
-}
-
-fn codepoint_or_replacement(i: Int) -> UtfCodepoint {
-  case string.utf_codepoint(i) {
-    Ok(cp) -> cp
-    Error(Nil) -> utf8.replacement_codepoint()
   }
 }

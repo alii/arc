@@ -5,11 +5,13 @@
 str_parts(S) ->
     case arc_rt_js_string_ffi:from_text(S) of
         B when is_binary(B) -> ascii;
-        {js_str, B, Len, Index} when is_integer(Index) -> {tagged, B, Len, {int_index, Index}};
-        {js_str, B, Len, Index} when is_binary(Index) -> {tagged, B, Len, {marks, Index}};
-        {js_str, B, Len, {Ascii, First, Base, Marks}} ->
-            {tagged, B, Len, {wide_index, Ascii, First, Base, Marks}}
+        {js_str, B, Len, Index} -> {tagged, B, Len, index(Index)}
     end.
+
+index(Ascii) when is_integer(Ascii) -> {int_index, Ascii};
+index(Marks) when is_binary(Marks) -> {marks, Marks};
+index({Ascii, First, Base, Marks}) -> {moved_marks, Ascii, First, Base, Marks};
+index({Kind, Index}) -> {of_kind, atom_to_binary(Kind), index(Index)}.
 
 %% a plain walk over the syntax tree's terms
 has_function([H | T]) -> has_function(H) orelse has_function(T);

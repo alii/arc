@@ -3,11 +3,15 @@ import arc/rt/intl_data.{
   type Granularity, type Segment, GraphemeGranularity, Segment,
   SentenceGranularity, WordGranularity,
 }
+import arc/rt/js_string
+import arc/rt/types
+import gleam/bit_array
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
-// approximates the root rules, with indices in utf-16 code units
+/// approximates the root rules. Halves of surrogate pairs by themselves stay, see
+/// `js_string.wtf8`
 pub fn segment_string(s: String, granularity: Granularity) -> List(Segment) {
   case granularity {
     WordGranularity -> segment_words(s)
@@ -18,37 +22,34 @@ pub fn segment_string(s: String, granularity: Granularity) -> List(Segment) {
 
 fn segment_graphemes(s: String) -> List(Segment) {
   let #(segments, _) =
-    list.fold(string.to_graphemes(s), #([], 0), fn(acc, g) {
+    list.fold(graphemes(s), #([], 0), fn(acc, g) {
       let #(segments, idx) = acc
       let segment = Segment(text: g, index: idx, word_like: False)
-      #([segment, ..segments], idx + utf16_len(g))
+      #([segment, ..segments], idx + length(g))
     })
   list.reverse(segments)
 }
 
-pub fn utf16_len(s: String) -> Int {
-  string.to_utf_codepoints(s)
-  |> list.fold(0, fn(n, cp) {
-    case string.utf_codepoint_to_int(cp) > 0xffff {
-      True -> n + 2
-      False -> n + 1
-    }
-  })
+@external(erlang, "arc_rt_wtf8_ffi", "graphemes")
+fn graphemes(s: String) -> List(String)
+
+/// the length in UTF-16 units
+pub fn length(s: String) -> Int {
+  js_string.length(types.mk_string(s))
 }
 
 fn is_word_char(g: String) -> Bool {
-  case string.to_utf_codepoints(g) {
-    [cp, ..] -> {
-      let c = string.utf_codepoint_to_int(cp)
+  case bit_array.from_string(g) {
+    <<c:utf8_codepoint, _:bytes>> -> {
+      let c = string.utf_codepoint_to_int(c)
       digits.is_ascii_alnum_code(c) || c == 0x27 || c > 0x7f
     }
-    [] -> False
+    _ -> False
   }
 }
 
 fn segment_words(s: String) -> List(Segment) {
-  let graphemes = string.to_graphemes(s)
-  segment_words_loop(graphemes, 0, [], "", 0, None)
+  segment_words_loop(graphemes(s), 0, [], "", 0, None)
 }
 
 fn segment_words_loop(
@@ -79,7 +80,7 @@ fn segment_words_loop(
         Some(k) if k == kind ->
           segment_words_loop(
             gs,
-            idx + utf16_len(g),
+            idx + length(g),
             acc,
             current <> g,
             current_start,
@@ -88,14 +89,13 @@ fn segment_words_loop(
         Some(k) ->
           segment_words_loop(
             gs,
-            idx + utf16_len(g),
+            idx + length(g),
             [Segment(text: current, index: current_start, word_like: k), ..acc],
             g,
             idx,
             Some(kind),
           )
-        None ->
-          segment_words_loop(gs, idx + utf16_len(g), acc, g, idx, Some(kind))
+        None -> segment_words_loop(gs, idx + length(g), acc, g, idx, Some(kind))
       }
     }
   }
@@ -106,7 +106,7 @@ fn segment_sentences(s: String) -> List(Segment) {
     "" -> []
     _ ->
       segment_sentences_loop(
-        string.to_graphemes(s),
+        graphemes(s),
         0,
         [],
         "",
@@ -135,7 +135,7 @@ fn segment_sentences_loop(
           ])
       }
     [g, ..gs] -> {
-      let next_idx = idx + utf16_len(g)
+      let next_idx = idx + length(g)
       let is_term = g == "." || g == "!" || g == "?"
       case after_terminator && !is_term && g != " " && g != "\n" {
         True ->

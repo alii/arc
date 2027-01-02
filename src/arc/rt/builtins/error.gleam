@@ -5,6 +5,7 @@ import arc/rt/builtins/helpers
 import arc/rt/builtins/iter_protocol
 import arc/rt/call as rt_call
 import arc/rt/error_stack
+import arc/rt/js_string
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/realm as rt_realm
@@ -166,8 +167,7 @@ fn message_string(st: Agent, message: JsVal) -> #(JsVal, Agent) {
   case classify(message) {
     KUndef | KStr(_) -> #(message, st)
     _ -> {
-      let #(message, st) = rt_val.to_string(st, message)
-      #(mk_string(message), st)
+      rt_val.to_js_string(st, message)
     }
   }
 }
@@ -335,7 +335,7 @@ fn error_name(st: Agent, proto: Option(Handle), fuel: Int) -> String {
           case rt_obj.ordinary_own_property(st, h, names.name) {
             Some(DataProperty(value: v, ..)) ->
               case classify(v) {
-                KStr(n) -> n
+                KStr(_) -> js_string.wtf8(v)
                 _ -> error_name(st, parent, fuel - 1)
               }
             _ -> error_name(st, parent, fuel - 1)
@@ -392,7 +392,7 @@ fn string_property(
   case prop_map.data_value(props, key) {
     Some(value) ->
       case classify(value) {
-        KStr(text) -> Some(#(text, value))
+        KStr(_) -> Some(#(js_string.wtf8(value), value))
         _ -> None
       }
     _ -> None
@@ -437,14 +437,16 @@ fn stack_setter(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let proto = rt_call.realm_by_id(st, realm).error.prototype
-  case classify(this), classify(helpers.first_arg_or_undefined(args)) {
+  let value = helpers.first_arg_or_undefined(args)
+  case classify(this), classify(value) {
     KNull, _ | KUndef, _ ->
       throw_type_error_in(
         st,
         realm,
         "set Error.prototype.stack called on non-object",
       )
-    KHandle(h), KStr(s) -> set_stack_ignoring_prototype(st, realm, proto, h, s)
+    KHandle(h), KStr(_) ->
+      set_stack_ignoring_prototype(st, realm, proto, h, value)
     KHandle(_), _ ->
       throw_type_error_in(
         st,
@@ -474,7 +476,7 @@ fn set_stack_ignoring_prototype(
   realm: Handle,
   proto: Handle,
   h: Handle,
-  s: String,
+  value: JsVal,
 ) -> #(JsVal, Agent) {
   case h == proto {
     True ->
@@ -486,14 +488,14 @@ fn set_stack_ignoring_prototype(
     False -> {
       let #(own, st) = rt_obj.get_own_property(st, h, names.stack)
       let #(ok, st) = case option.is_some(own) {
-        True -> rt_obj.set_prop(st, mk_object(h), names.stack, mk_string(s))
+        True -> rt_obj.set_prop(st, mk_object(h), names.stack, value)
         False ->
           rt_obj.define_own_prop(
             st,
             h,
             names.stack,
             ParsedDesc(
-              value: Some(mk_string(s)),
+              value: Some(value),
               get: None,
               set: None,
               writable: Some(True),
@@ -527,12 +529,12 @@ fn error_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
       let #(name_val, st) = rt_obj.get_prop(st, this, names.name)
       let #(name, st) = case classify(name_val) {
         KUndef -> #("Error", st)
-        _ -> rt_val.to_string(st, name_val)
+        _ -> rt_val.to_wtf8(st, name_val)
       }
       let #(msg_val, st) = rt_obj.get_prop(st, this, names.message)
       let #(msg, st) = case classify(msg_val) {
         KUndef -> #("", st)
-        _ -> rt_val.to_string(st, msg_val)
+        _ -> rt_val.to_wtf8(st, msg_val)
       }
       let result = case name, msg {
         "", _ -> msg

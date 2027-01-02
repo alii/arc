@@ -72,8 +72,9 @@ loop(Pending, NextId) ->
 
 %% Builds a double-quoted JS string literal from a UTF-8 binary. It escapes `\`,
 %% `"`, control characters and U+2028/U+2029, which are line terminators and
-%% illegal in a JS string literal. Everything else passes through as UTF-8 for
-%% the JS engine to decode.
+%% illegal in a JS string literal, and half of a surrogate pair by itself, which
+%% arc_rt_wtf8.hrl has as 3 bytes. Everything else passes through as UTF-8 for the
+%% JS engine to decode.
 js_string(Bin) when is_binary(Bin) ->
     <<$", (js_escape(Bin, <<>>))/binary, $">>.
 
@@ -84,8 +85,14 @@ js_escape(<<$\n, R/binary>>, Acc) -> js_escape(R, <<Acc/binary, "\\n">>);
 js_escape(<<$\r, R/binary>>, Acc) -> js_escape(R, <<Acc/binary, "\\r">>);
 js_escape(<<16#E2, 16#80, 16#A8, R/binary>>, Acc) -> js_escape(R, <<Acc/binary, "\\u2028">>);
 js_escape(<<16#E2, 16#80, 16#A9, R/binary>>, Acc) -> js_escape(R, <<Acc/binary, "\\u2029">>);
+js_escape(<<16#ED, B, C, R/binary>>, Acc) when B >= 16#A0 ->
+    Half = 16#D000 bor ((B band 16#3F) bsl 6) bor (C band 16#3F),
+    js_escape(R, <<Acc/binary, (unit_escape(Half))/binary>>);
 js_escape(<<C, R/binary>>, Acc) when C < 16#20; C =:= 16#7F ->
-    Hex = integer_to_list(C, 16),
-    Pad = lists:duplicate(4 - length(Hex), $0),
-    js_escape(R, <<Acc/binary, "\\u", (list_to_binary(Pad ++ Hex))/binary>>);
+    js_escape(R, <<Acc/binary, (unit_escape(C))/binary>>);
 js_escape(<<C, R/binary>>, Acc) -> js_escape(R, <<Acc/binary, C>>).
+
+unit_escape(Unit) ->
+    Hex = integer_to_list(Unit, 16),
+    Pad = lists:duplicate(4 - length(Hex), $0),
+    <<"\\u", (list_to_binary(Pad ++ Hex))/binary>>.

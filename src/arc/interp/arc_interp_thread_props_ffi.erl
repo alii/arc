@@ -1476,7 +1476,7 @@ typed_elem(Key, St, ?ENV, N, Pc, Recv, {_, Buf, Kind, Offset, Len, _})
 elem_general(Key, St, ?ENV, N, _, Recv)
   when is_binary(Recv), is_integer(Key), Key >= 0, Key < byte_size(Recv) ->
     <<_:Key/binary, Code, _/binary>> = Recv,
-    ?GO(N, <<Code>>, St);
+    ?GO(N, ?ASCII_CHAR(Code), St);
 elem_general({?KEY_SYMBOL, Id, _} = K, St, ?ENV, N, Pc, Recv) when ?ID_IS_EXACT(Id) ->
     get_exact(Recv, St, ?ENV, N, Pc, Id, K);
 elem_general(Key, St, ?ENV, N, Pc, Recv) ->

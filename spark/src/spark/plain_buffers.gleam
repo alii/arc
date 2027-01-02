@@ -4,6 +4,7 @@
 
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/host_bytes
+import arc/rt/js_string
 import arc/rt/types.{
   type JsVal, JInt, KNum, KStr, KUndef, classify, mk_bool, mk_int, mk_string,
   mk_undefined,
@@ -18,7 +19,7 @@ type Reply(host) =
   #(Result(JsVal, JsVal), Context(host))
 
 @external(erlang, "spark_buffer_ffi", "encode")
-pub fn encode(text: String, encoding: Encoding, max: Int) -> BitArray
+pub fn encode(text: BitArray, encoding: Encoding, max: Int) -> BitArray
 
 @external(erlang, "spark_buffer_ffi", "decode")
 pub fn decode(bytes: BitArray, encoding: Encoding) -> String
@@ -299,13 +300,14 @@ fn write_text(
   use encoding <- option.then(encoding_or_utf8(encoding))
   use offset <- option.then(number_or(offset, 0))
   use most <- option.then(number_or(most, size))
-  case classify(text) {
-    KStr(text) if offset >= 0 && offset <= size && most >= 0 && most <= size -> {
+  use text <- option.then(text_bytes(text, encoding))
+  case offset >= 0 && offset <= size && most >= 0 && most <= size {
+    True -> {
       let bytes = encode(text, encoding, int.min(most, size - offset))
       use ctx <- option.map(host_bytes.write(ctx, window, offset, bytes))
       number(ctx, byte_size(bytes))
     }
-    _ -> None
+    False -> None
   }
 }
 
@@ -331,10 +333,11 @@ fn fill_part(
     _, _ -> #(offset, end, mk_undefined())
   }
   use pattern <- option.then(case classify(value) {
-    KStr(text) -> {
-      use encoding <- option.map(encoding_or_utf8(encoding))
+    KStr(_) -> {
+      use encoding <- option.then(encoding_or_utf8(encoding))
+      use text <- option.map(text_bytes(value, encoding))
       case text {
-        "" -> <<0>>
+        <<>> -> <<0>>
         _ -> encode(text, encoding, no_limit)
       }
     }
@@ -358,6 +361,17 @@ fn encoding_or_utf8(val: JsVal) -> Option(Encoding) {
     KUndef -> Some(Utf8)
     KStr(name) -> encoding_named(name)
     _ -> None
+  }
+}
+
+/// a string as `encode` takes it. Half a surrogate pair is U+FFFD in utf-8 and stays
+/// what it is for the encodings of utf-16 units
+pub fn text_bytes(val: JsVal, encoding: Encoding) -> Option(BitArray) {
+  case encoding, classify(val) {
+    Utf16le, KStr(_) | Latin1, KStr(_) | Ascii, KStr(_) ->
+      Some(bit_array.from_string(js_string.wtf8(val)))
+    _, KStr(text) -> Some(bit_array.from_string(text))
+    _, _ -> None
   }
 }
 
