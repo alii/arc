@@ -13,7 +13,7 @@ run(SourceBytes, WordsPerByte, Task) ->
     Ref = make_ref(),
     {Pid, MRef} = spawn_opt(
         fun() ->
-            make_room_for(SourceBytes),
+            make_room_for_text(),
             watch_caller(Self, self()),
             Reply = try {ok, Task()}
                     catch Class:Reason:Stack -> {raise, Class, Reason, Stack}
@@ -32,13 +32,15 @@ run(SourceBytes, WordsPerByte, Task) ->
             erlang:exit(Reason)
     end.
 
-%% The source lies outside the heap. Without room for it there, every other
-%% collection would be a full one
-make_room_for(SourceBytes) ->
-    try process_flag(min_bin_vheap_size, max(46422, SourceBytes * 3 div 8)) of
-        _ -> ok
+%% The text that the code comes from lies outside the heap, all of it even for one
+%% function. Without room for it there, every other collection would be a full one
+make_room_for_text() ->
+    try
+        {_, Info} = process_info(self(), garbage_collection_info),
+        {_, Held} = lists:keyfind(bin_vheap_size, 1, Info),
+        process_flag(min_bin_vheap_size, max(46422, 3 * Held))
     catch
-        %% not a flag atomvm has
+        %% not something atomvm has
         error:badarg -> ok
     end.
 
