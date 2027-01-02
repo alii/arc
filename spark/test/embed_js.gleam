@@ -40,6 +40,7 @@ const names = [
   "tty",
   "tls",
   "web_streams",
+  "webassembly",
   "stream_iter",
   "zlib_iter",
   "blob",

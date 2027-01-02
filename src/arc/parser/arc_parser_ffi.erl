@@ -1,5 +1,14 @@
 -module(arc_parser_ffi).
--export([decode_string_escapes/1, cook_template_string/1]).
+-export([decode_string_escapes/1, cook_template_string/1, attempt/1]).
+
+%% a syntax error leaves every parse function still running at once, like a js
+%% throw leaves the interpreter's; parser.gleam throws it
+attempt(Parse) ->
+    try
+        {ok, Parse()}
+    catch
+        throw:{syntax_error, Error} -> {error, Error}
+    end.
 
 -define(IS_HEX1(C),
     ((C >= $0 andalso C =< $9) orelse

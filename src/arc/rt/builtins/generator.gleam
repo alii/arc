@@ -7,9 +7,9 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type GeneratorNative, type Handle, type JsVal,
   AsyncFunctionCtor, AsyncGeneratorFunctionCtor, AsyncGeneratorNext,
-  AsyncGeneratorReturn, AsyncGeneratorThrow, BuiltinPair, GeneratorFunctionCtor,
-  GeneratorN, GeneratorNext, GeneratorReturn, GeneratorThrow, NativeFn, SObject,
-  mk_object, mk_undefined, plain_object,
+  AsyncGeneratorReturn, AsyncGeneratorThrow, GeneratorFunctionCtor, GeneratorN,
+  GeneratorNext, GeneratorReturn, GeneratorThrow, NativeFn, SObject, mk_object,
+  mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/option.{type Option, None, Some}
@@ -19,7 +19,7 @@ pub fn init(
   iterator_proto: Handle,
   fn_proto: Handle,
   fn_ctor: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(#(BuiltinPair, BuiltinPair), Agent) {
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -40,7 +40,7 @@ pub fn init(
     )
   #(
     #(
-      BuiltinPair(prototype: gen_proto, constructor: gen_fn.constructor),
+      types.builtin_pair(prototype: gen_proto, constructor: gen_fn.constructor),
       gen_fn,
     ),
     st,
@@ -52,7 +52,7 @@ pub fn init_async(
   async_iterator_proto: Handle,
   fn_proto: Handle,
   fn_ctor: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(#(BuiltinPair, BuiltinPair), Agent) {
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -73,7 +73,10 @@ pub fn init_async(
     )
   #(
     #(
-      BuiltinPair(prototype: agen_proto, constructor: agen_fn.constructor),
+      types.builtin_pair(
+        prototype: agen_proto,
+        constructor: agen_fn.constructor,
+      ),
       agen_fn,
     ),
     st,
@@ -84,7 +87,7 @@ pub fn init_async_function(
   st: Agent,
   fn_proto: Handle,
   fn_ctor: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(BuiltinPair, Agent) {
   init_function_intrinsic(
     st,
@@ -112,7 +115,13 @@ fn init_function_intrinsic(
     rt_store.cell_new(
       st,
       plain_object(
-        NativeFn(token: ctor_token, name:, length: 1, constructible: True),
+        NativeFn(
+          token: ctor_token,
+          name:,
+          length: 1,
+          constructible: True,
+          birth: types.BirthSettled,
+        ),
         Some(fn_ctor),
         common.named_props([
           #("length", len_p),
@@ -121,7 +130,6 @@ fn init_function_intrinsic(
         ]),
       ),
     )
-  let st = rt_store.pin_root(st, ctor_h)
   let #(ctor_prop, st) = rt_store.frozen_property(st, mk_object(ctor_h))
   let ctor_prop = common.make_configurable(ctor_prop)
   let #(proto_props, st) = case generator_proto {
@@ -137,13 +145,12 @@ fn init_function_intrinsic(
     }
     None -> #([#("constructor", ctor_prop)], st)
   }
-  let #(tag_pair, st) = common.string_tag_property(st, name)
+  let #(#(tag_key, tag), st) = common.string_tag_property(st, name)
   let st =
     rt_store.cell_update(st, gfn_proto, fn(cell) {
       let assert SObject(..) = cell
-      SObject(..cell, props: common.named_props(proto_props), symbol_props: [
-        tag_pair,
-      ])
+      let props = common.named_props(proto_props)
+      SObject(..cell, props: prop_map.insert(props, tag_key, tag))
     })
   let st = case generator_proto {
     Some(gp) -> {
@@ -157,7 +164,7 @@ fn init_function_intrinsic(
     }
     None -> st
   }
-  #(BuiltinPair(prototype: gfn_proto, constructor: ctor_h), st)
+  #(types.builtin_pair(prototype: gfn_proto, constructor: ctor_h), st)
 }
 
 pub fn dispatch(
@@ -170,17 +177,17 @@ pub fn dispatch(
   case n {
     GeneratorNext -> {
       let #(h, st) =
-        rt_async.gen_next(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_next(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     GeneratorReturn -> {
       let #(h, st) =
-        rt_async.gen_return(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_return(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     GeneratorThrow -> {
       let #(h, st) =
-        rt_async.gen_throw(st, rt_async.generator_data(st, this), arg)
+        rt_async.gen_throw(st, rt_async.validate_generator(st, this), arg)
       #(mk_object(h), st)
     }
     AsyncGeneratorNext -> {

@@ -129,6 +129,8 @@ pub type Want {
   /// any number from 0 up to but not including 1, for Math.random. The answer is
   /// Fraction
   AnyFraction
+  /// what kind of machine programs run on. The answer is Facts with a Machine
+  AboutMachine
   /// what `process` shows. The answer is Facts with a Process
   AboutProcess
   /// what `os` shows. The answer is Facts with an Os
@@ -202,9 +204,9 @@ pub type Want {
   /// answer is Done
   Send(fd: Int, data: BitArray)
   /// send the program at the other end of a Channel these bytes and one of our
-  /// open sockets, which stays open here too. A `timeout` of 0 gives up if that
-  /// has to wait, with "ETIMEDOUT", and a negative one never does. The answer is
-  /// Done
+  /// open sockets, which stays open here too. The answer is Number, how many of
+  /// the bytes went. With a negative `timeout` that's all of them, and with 0
+  /// what can go at once. The socket goes with the first one
   Pass(fd: Int, data: BitArray, socket: Int, timeout: Int)
   /// the next bytes on a Channel, and the socket that came along. The answer is
   /// Passed

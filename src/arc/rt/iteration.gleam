@@ -31,7 +31,8 @@ pub fn held(st: Agent, iterable: JsVal) -> Option(#(Held, Agent))
 @external(erlang, "arc_rt_iteration_ffi", "entries")
 pub fn entries(st: Agent, iterable: JsVal) -> Iterated(#(JsVal, JsVal))
 
-/// the object's own property, if that is still the function the engine made
+/// what the object has or inherits as key, if that is still the function the engine made
+/// and finding it runs no code
 @external(erlang, "arc_rt_iteration_ffi", "engine_method")
 pub fn engine_method(
   st: Agent,
@@ -51,3 +52,28 @@ pub fn when_observable(
     Observable -> otherwise()
   }
 }
+
+pub type IterPlan {
+  Advanced(done: Bool, value: JsVal, st: Agent)
+  // an entry that still needs its pair array
+  PairAdvanced(key: JsVal, value: JsVal, st: Agent)
+  ResumeGenerator(gen_h: Handle)
+  // what map, filter and the like return, which iter_protocol.helper_step steps
+  StepHelper(helper_h: Handle)
+  IterMiss
+}
+
+/// what the next step of the record's iterator is, or what makes it. IterMiss unless the
+/// iterator is the engine's own and the step observes nothing
+@external(erlang, "arc_rt_lang_ffi", "iter_step")
+pub fn iter_step(st: Agent, rec: JsVal) -> IterPlan
+
+pub type PlainResult {
+  PlainValue(JsVal)
+  PlainDone
+  ResultMiss
+}
+
+/// what a next method returned. ResultMiss unless it's as plain as `{ done, value }`
+@external(erlang, "arc_rt_lang_ffi", "plain_result")
+pub fn plain_result(st: Agent, result: JsVal) -> PlainResult

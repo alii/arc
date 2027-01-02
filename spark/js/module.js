@@ -30,7 +30,6 @@ const gated = {
   "stream/iter": "--experimental-stream-iter",
   "zlib/iter": "--experimental-stream-iter",
 };
-const isOpen = (id) => gated[id] === undefined || getOptionValue(gated[id]);
 
 const bare = (name) => (name.startsWith("node:") ? name.slice(5) : name);
 
@@ -53,7 +52,6 @@ class BuiltinModule {
     loop.modules
       .names()
       .filter((name) => name.startsWith("node:"))
-      .filter((name) => isOpen(bare(name)))
       .map((name) => [bare(name), new BuiltinModule(bare(name))]),
   );
   constructor(id) {
@@ -187,9 +185,7 @@ const homes = {
 };
 
 internal.addLoader(
-  (id) => {
-    throw new Error("no module " + id + " here");
-  },
+  () => undefined,
   (id) => {
     if (id !== "internal/bootstrap/realm") throw new Error("no module " + id + " here");
     return { BuiltinModule, internalBinding: internal.internalBinding };
@@ -7442,8 +7438,14 @@ import.meta.done();
 const loader = load("internal/modules/cjs/loader");
 const { Module } = loader;
 const { privateSymbols } = internal.internalBinding("util");
-loader.initializeCJS();
-load("internal/modules/esm/utils").initializeESM(false);
+const { initializeESM } = load("internal/modules/esm/utils");
+loop.atStart(() => {
+  for (const id in gated) {
+    if (!getOptionValue(gated[id])) BuiltinModule.map.delete(id);
+  }
+  loader.initializeCJS();
+  initializeESM(false);
+});
 const { runEntryPointWithESMLoader } = load("internal/modules/run_main");
 
 // runs a program whose source the embedder has already read
@@ -7589,13 +7591,13 @@ loop.runMain = () => {
 
 // only says whether a file is valid
 function check(file) {
-  const found = Module._findPath(file, null, true) || file;
+  const found = Module._resolveFilename(file);
   const source = fs.readFileSync(found, "utf8");
   const isModule = found.endsWith(".mjs")
     || (found.endsWith(".js") && nearestPackage(found)?.[2] === "module")
     || compiler.containsModuleSyntax(source);
   if (isModule) new ModuleWrap(pathToFileURL(found).href, undefined, source, 0, 0);
-  else wraps.compileFunction(source, found, parameters);
+  else loader.wrapSafe(found, source, undefined, "commonjs");
 }
 
 const packages = load("internal/modules/package_json_reader");

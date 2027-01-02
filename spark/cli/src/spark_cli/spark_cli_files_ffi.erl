@@ -276,7 +276,7 @@ done({ok, _}) -> {ok, done};
 done({error, Reason}) -> failure(Reason).
 
 failure(Reason) when is_atom(Reason) ->
-    {error, {failure, string:uppercase(atom_to_binary(Reason, utf8))}};
+    {error, {failure, spark_cli_ffi:code_name(Reason)}};
 failure(_) ->
     {error, {failure, <<"EIO">>}}.
 
@@ -471,6 +471,8 @@ collect(Port, Out, Then) ->
     end.
 
 %% follows every symlink, one path part at a time
+realpath(<<>>) ->
+    failure(enoent);
 realpath(Path) ->
     follow(filename:split(filename:absname(Path)), [], 0).
 
