@@ -68,6 +68,17 @@ pub fn rejection_handled_later_in_same_drain_not_reported_test() {
   let assert [] = reports()
 }
 
+pub fn rejection_of_a_promise_marked_while_pending_not_reported_test() {
+  let st = recording_agent()
+  let #(marked, st) = rt_async.new_promise(st)
+  let #(other, st) = rt_async.new_promise(st)
+  let st = rt_async.promise_mark_handled(st, marked)
+  let st = rt_async.promise_reject(st, marked, mk_string("marked"))
+  let st = rt_async.promise_reject(st, other, mk_string("other"))
+  let _ = rt_async.drain(st)
+  assert reports() == ["Uncaught (in promise) other"]
+}
+
 pub fn unhandled_string_rejection_text_test() {
   let st = recording_agent()
   let #(_, st) = promise_static(st, "reject", mk_string("plain"))

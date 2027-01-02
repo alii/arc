@@ -124,6 +124,7 @@ compact_promise({?SOBJECT_TAG, {_, State, Handled}, Proto, Props, ?ELEMS_NONE, t
   when Props =:= #{} ->
     case State of
         {?PROMISEPENDING_TAG, _, Turn} when Turn =/= 0 -> Cell;
+        {?PROMISEPENDING_TAG, [], _} when Handled -> Cell;
         _ -> small_promise(State, Handled, Proto)
     end;
 compact_promise(Cell) -> Cell.
