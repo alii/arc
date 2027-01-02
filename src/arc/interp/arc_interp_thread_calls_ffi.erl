@@ -495,7 +495,9 @@ call_native(Fn, St, ?ENV, Site, Args, This, {Group, Which} = Token) ->
         %% §27.5.1.2 generator.prototype.next
         generator_n when Token =:= ?TOKEN_GENERATOR_NEXT ->
             call_next(Fn, St, ?ENV, Site, Args, This, Token);
-        typed_array_n when Which =:= typed_array_get_length ->
+        typed_array_n
+          when Which =:= typed_array_get_length; Which =:= typed_array_get_byte_length;
+               Which =:= typed_array_get_byte_offset; Which =:= typed_array_get_buffer ->
             call_plain(Fn, St, ?ENV, Site, Args, This, Token);
         typed_array_n -> of_bytes(Fn, St, ?ENV, Site, Args, This, Token);
         array_buffer_n -> of_bytes(Fn, St, ?ENV, Site, Args, This, Token);

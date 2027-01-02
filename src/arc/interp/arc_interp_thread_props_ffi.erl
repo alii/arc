@@ -184,10 +184,17 @@ got(Getter, Recv, St, ?ENV, N, Pc) -> ?CALLS:call_at(Getter, St, ?ENV, N, Pc, []
 %% size and length of the engine's own collections, when there is nothing to throw
 counted({map_n, map_get_size}, {?MAPOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
 counted({set_n, set_get_size}, {?SETOBJ_TAG, Table}, _) -> 'arc@internal@ordered_entries':size(Table);
-counted({typed_array_n, typed_array_get_length},
-        {?TYPEDARRAYOBJ_TAG, _, _, _, {?SOME, Len}} = Array, Cells) ->
+counted({typed_array_n, Which}, {?TYPEDARRAYOBJ_TAG, Buffer, Kind, From, {?SOME, Len}} = Array, Cells)
+  when Which =:= typed_array_get_length; Which =:= typed_array_get_byte_length;
+       Which =:= typed_array_get_byte_offset; Which =:= typed_array_get_buffer ->
     case arc_rt_buffer_ffi:is_in_bounds(Cells, Array) of
-        true -> Len;
+        true ->
+            case Which of
+                typed_array_get_length -> Len;
+                typed_array_get_byte_length -> Len * 'arc@rt@typed_array_bytes':elem_size(Kind);
+                typed_array_get_byte_offset -> From;
+                typed_array_get_buffer -> Buffer
+            end;
         false -> miss
     end;
 counted(_, _, _) -> miss.

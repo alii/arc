@@ -549,8 +549,11 @@ pub fn plain_answer(
       b_array.plain_includes(st, this, args)
     ArrayN(types.ArrayPrototypeIndexOf), _ ->
       b_array.plain_index_of(st, this, args)
-    TypedArrayN(types.TypedArrayGetLength), [] ->
-      typed_array.plain_length(st, this)
+    TypedArrayN(types.TypedArrayGetLength as getter), []
+    | TypedArrayN(types.TypedArrayGetByteLength as getter), []
+    | TypedArrayN(types.TypedArrayGetByteOffset as getter), []
+    | TypedArrayN(types.TypedArrayGetBuffer as getter), []
+    -> typed_array.plain_getter(st, getter, this)
     DateN(n), _ -> b_date.plain_answer(st, n, this)
     _, _ -> None
   }
