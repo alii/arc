@@ -753,7 +753,7 @@ fn alloc_array(st: Agent, values: List(JsVal)) -> #(JsVal, Agent) {
 }
 
 fn alloc_pojo(st: Agent, props: List(#(String, JsVal))) -> #(JsVal, Agent) {
-  let #(h, st) = common.alloc_plain_object(st, st.realm.object.prototype, props)
+  let #(h, st) = common.alloc_plain_object(st, props)
   #(mk_object(h), st)
 }
 

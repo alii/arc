@@ -95,8 +95,7 @@ pub fn write_root(
   let #(val, state) = case writer.replacer {
     Function(callback) -> {
       let st = state.st
-      let #(holder, st) =
-        common.alloc_plain_object(st, st.realm.object.prototype, [#("", val)])
+      let #(holder, st) = common.alloc_plain_object(st, [#("", val)])
       let call = replacing(callback, st, holder)
       changed(val, State(..state, st:), writer, name, call)
     }

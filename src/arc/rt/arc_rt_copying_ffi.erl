@@ -4,7 +4,8 @@
 -module(arc_rt_copying_ffi).
 -export([copy/3, assign/3, rest/3, keys/2, values/2, entries/2, rows/2, array_of_rows/2,
          from_entries/2, for_in/2, loop/2, loop_start/2, loop_next/2, listed/3, next_listed/2, items/2, names/2,
-         array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2]).
+         array_of/2, in_order/2, same_but_proto/3, all_pairs/2, of_pairs/2,
+         of_names/2]).
 
 -include("arc_rt_layout.hrl").
 
@@ -549,6 +550,36 @@ of_pairs(St, Pairs) ->
             end;
         false -> dictionary_of(St, Pairs);
         Cell -> made(St, Cell)
+    end.
+
+%% the same of names as text. Most often an object with these names was made before
+of_names(St, Named) ->
+    case named_cell(Named, ?STORED(?STORE_SHAPES, St), ?PLAIN_EMPTY_HELD, []) of
+        miss -> of_named_pairs(St, [{arc_bytecode_key_ffi:of_text(Name), V} || {Name, V} <- Named]);
+        {Held, Values} -> arc_rt_store_ffi:cell_new(St, list_to_tuple([Held, object_proto(St) | Values]))
+    end.
+
+named_cell([{Name, V} | Named], Shapes, {Sid, Places}, Values) ->
+    case arc_bytecode_key_ffi:of_text(Name) of
+        {?KEY_NAMED, Id, _} = K when not is_map_key(Id, Places) ->
+            case arc_rt_obj_ffi:shaped_next(Shapes, Sid, K) of
+                miss -> miss;
+                To -> named_cell(Named, Shapes, To, [V | Values])
+            end;
+        _ -> miss
+    end;
+named_cell([], _, Held, Values) -> {Held, lists:reverse(Values)}.
+
+of_named_pairs(St, Pairs) ->
+    case of_pairs(St, Pairs) of
+        {made, Handle, St1} -> {Handle, St1};
+        %% two of the names share a number
+        not_plain ->
+            {made, Handle, St1} = made(St, new_object(St)),
+            {Handle, lists:foldl(fun({K, V}, St2) ->
+                {true, St3} = 'arc@rt@obj':define_own_data(St2, Handle, K, V, true, true, true),
+                St3
+            end, St1, Pairs)}
     end.
 
 new_object(St) -> {?PLAIN_EMPTY_HELD, object_proto(St)}.

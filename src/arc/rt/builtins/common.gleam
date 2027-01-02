@@ -95,19 +95,12 @@ pub fn alloc_proto(
   #(h, rt_store.pin_root(st, h))
 }
 
+/// an object of the running realm. Of a name that is there twice the last counts
+@external(erlang, "arc_rt_copying_ffi", "of_names")
 pub fn alloc_plain_object(
   st: Agent,
-  object_proto: Handle,
   props: List(#(String, JsVal)),
-) -> #(Handle, Agent) {
-  use seq <- rt_store.cell_new_with(st, list.length(props))
-  let entries =
-    list.index_map(props, fn(entry, i) {
-      let #(name, value) = entry
-      #(named(name), types.plain_property(value, seq + i))
-    })
-  plain_object(Ordinary, Some(object_proto), prop_map.from_list(entries))
-}
+) -> #(Handle, Agent)
 
 pub fn alloc_rooted_native_fn(
   st: Agent,

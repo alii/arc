@@ -391,7 +391,7 @@ pub fn object(
   props: List(#(String, JsVal)),
 ) -> #(JsVal, Context(host)) {
   let st = ctx.agent
-  let #(h, st) = common.alloc_plain_object(st, st.realm.object.prototype, props)
+  let #(h, st) = common.alloc_plain_object(st, props)
   #(mk_object(h), Context(..ctx, agent: st))
 }
 

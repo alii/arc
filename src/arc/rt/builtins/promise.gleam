@@ -388,7 +388,7 @@ fn try_static(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
 fn with_resolvers(st: Agent, this: JsVal) -> #(JsVal, Agent) {
   let #(cap, st) = new_capability_from_constructor(st, this)
   let #(obj_h, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [
+    common.alloc_plain_object(st, [
       #("promise", cap.promise),
       #("resolve", cap.resolve),
       #("reject", cap.reject),

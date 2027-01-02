@@ -273,7 +273,7 @@ pub fn from_hex_static(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
 
 fn read_written_result(st: Agent, read: Int, written: Int) -> #(JsVal, Agent) {
   let #(h, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [
+    common.alloc_plain_object(st, [
       #("read", mk_int(read)),
       #("written", mk_int(written)),
     ])

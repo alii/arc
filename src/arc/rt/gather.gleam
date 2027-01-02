@@ -142,7 +142,7 @@ pub fn settled_record(
     False -> #("rejected", "reason")
   }
   let #(obj_h, st) =
-    common.alloc_plain_object(st, st.realm.object.prototype, [
+    common.alloc_plain_object(st, [
       #("status", mk_string(status)),
       #(field, value),
     ])
