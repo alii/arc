@@ -2327,6 +2327,10 @@ t(\"isAscii bad\", () => buffer.isAscii([1]));
 t(\"isLatin1 bad\", () => buffer.isLatin1(5));
 t(\"static keys\", () => Object.getOwnPropertyNames(Buffer).sort().join(\" \"));
 t(\"proto keys\", () => Object.getOwnPropertyNames(Buffer.prototype).filter((k) => !/^(read|write)[A-Z]/.test(k) || /^write$/.test(k)).sort().join(\" \"));
+t(\"long hex\", () => { const h = \"00fF7b\".repeat(20), b = Buffer.from(h, \"hex\"); return [b.length, b.toString(\"hex\") === h.toLowerCase(), Buffer.from(h + \"a\", \"hex\").length, Buffer.from(h + \"0g\" + h, \"hex\").length].join(); });
+t(\"long base64\", () => { const s = \"AP97-_\".repeat(20), b = Buffer.from(s, \"base64\"), eq = (x, e = \"base64\") => Buffer.from(x, e).equals(b); const u = s.replaceAll(\"-\", \"+\").replaceAll(\"_\", \"/\"); return [b.length, eq(s, \"base64url\"), eq(u), eq(u, \"base64url\"), eq(u.replace(/.{30}/g, \"$&\\r\\n\")), eq(s.slice(0, 50) + \"!é\" + s.slice(50)), Buffer.from(u + \"==\" + u, \"base64\").length, Buffer.from(u + \"A\", \"base64\").length, Buffer.from(u + \"QQ=\", \"base64\").length].join(); });
+t(\"long latin1\", () => Buffer.from(\"abcdefgh\\u00e9\\u20ac\\u{1f600}xyz\\u00ff\".repeat(2), \"latin1\").toString(\"hex\"));
+t(\"long atob\", () => { const s = btoa(\"\\u00ffabc\\u0000\".repeat(21)); const ok = (x) => { try { return atob(x).length } catch (e) { return e.name } }; return [s.length, ok(s), ok(s + \"\\n\\f\"), ok(s + \"YQ==\"), ok(s + \"YQ=\"), ok(s + \"Y\"), ok(s + \"Y-==\"), ok(s.slice(0, 64) + \"=\" + s.slice(64)), ok(\"YQ==\" + s)].join(); });
 t(\"require forms\", () => require(\"node:buffer\") === buffer && require(\"buffer\").Buffer === Buffer);
 "
 
@@ -2471,6 +2475,10 @@ pub fn buffer_matches_node_test() {
       "isLatin1 bad threw TypeError ERR_INVALID_ARG_TYPE \"The \\\"input\\\" argument must be of type string. Received type number (5)\"",
       "static keys -> \"alloc allocUnsafe allocUnsafeSlow byteLength compare concat copyBytesFrom from isBuffer isEncoding length name of poolSize prototype stringLength\"",
       "proto keys -> \"asciiSlice asciiWrite base64Slice base64Write base64urlSlice base64urlWrite compare constructor copy equals fill hexSlice hexWrite includes indexOf inspect lastIndexOf latin1Slice latin1Write offset parent slice subarray swap16 swap32 swap64 toJSON toLocaleString toString ucs2Slice ucs2Write utf8Slice utf8Write write\"",
+      "long hex -> \"60,true,60,60\"",
+      "long base64 -> \"90,true,true,true,true,true,90,90,91\"",
+      "long latin1 -> \"6162636465666768e9ac3d0078797aff6162636465666768e9ac3d0078797aff\"",
+      "long atob -> \"140,105,105,106,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError\"",
       "require forms -> true",
     ]
 }
