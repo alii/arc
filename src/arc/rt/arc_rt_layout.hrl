@@ -521,7 +521,7 @@
         {compiled_reg_exp, Program, Groups, Names, Global, Sticky, HasIndices}).
 -define(NO_GROUP_NAMES, no_group_names).
 -define(REGEXPSTRINGITERATOR_TAG, reg_exp_string_iterator).
--define(MATCH_FROM(Offset, Matcher), {match_from, Offset, Matcher}).
+-define(MATCH_FROM(Offset, Matcher, Ahead), {match_from, Offset, Matcher, Ahead}).
 -define(MATCHES_DONE, matches_done).
 %% the kind of RegExp itself, once its prototype has been found to be untouched
 -define(REGEXP_CONSTRUCTOR(Seen, Symbols),

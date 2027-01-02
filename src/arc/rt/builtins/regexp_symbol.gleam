@@ -86,6 +86,7 @@ fn all_matches(
     regexp.find_all(
       compiled,
       subject,
+      from: 0,
       sticky: is_sticky(compiled),
       at_most: limits.max_string_bytes,
     )
@@ -421,7 +422,9 @@ fn split_plain(
 ) -> #(List(JsVal), Match) {
   case string.byte_size(subject.text) {
     0 ->
-      case regexp.find_all(compiled, subject, sticky: False, at_most: 1) {
+      case
+        regexp.find_all(compiled, subject, from: 0, sticky: False, at_most: 1)
+      {
         [] -> #([subject.value], NoMatch)
         [found, ..] -> #([], found)
       }
@@ -429,7 +432,7 @@ fn split_plain(
       // a limit counts pieces, and each match makes one except for an empty one
       // right after the last
       compiled
-      |> regexp.find_all(subject, sticky: False, at_most: 2 * lim + 1)
+      |> regexp.find_all(subject, from: 0, sticky: False, at_most: 2 * lim + 1)
       |> list.reverse
       |> split_at(subject, size, lim, _, 0, [], 0, NoMatch)
   }
@@ -592,7 +595,7 @@ pub fn match_all_known(
   case global && last_index <= js_string.length(s) {
     True -> {
       let offset = js_string.byte_offset(s, last_index)
-      string_iterator(st, s, MatchFrom(offset:, matcher:))
+      string_iterator(st, s, MatchFrom(offset:, matcher:, ahead: []))
     }
     False -> {
       let #(matcher, st) = rt_store.cell_new(st, matcher)
@@ -658,7 +661,7 @@ pub fn string_iterator_next(st: Agent, this: JsVal) -> #(JsVal, Agent) {
         MatchesDone -> iter_result(st, mk_undefined(), done: True)
         MatchByExec(matcher:, global:) ->
           step_by_exec(st, h, matcher, subject, global)
-        MatchFrom(offset:, matcher:) -> {
+        MatchFrom(offset:, matcher:, ahead: _) -> {
           // an empty match at the end leaves it one past that
           let last_index = case
             offset > string.byte_size(js_string.text(subject))

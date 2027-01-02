@@ -11,6 +11,7 @@ import arc/rt/call as rt_call
 import arc/rt/elements
 import arc/rt/integrity
 import arc/rt/js_string
+import arc/rt/limits
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/store as rt_store
@@ -870,6 +871,7 @@ fn run_all(
   program: types.RegExpProgram,
   group_count: Int,
   s: String,
+  from: Int,
   sticky: Bool,
   well_formed: Bool,
   at_most: Int,
@@ -963,11 +965,12 @@ pub fn find_long(
   }
 }
 
-/// the first `at_most` matches, or the first from the start on that follow on from
-/// each other if sticky. The last comes first
+/// the first `at_most` matches from a byte offset on, or those that follow on from
+/// each other right there if sticky. The last comes first
 pub fn find_all(
   compiled: CompiledRegExp,
   subject: Subject,
+  from from: Int,
   sticky sticky: Bool,
   at_most at_most: Int,
 ) -> List(Match) {
@@ -977,12 +980,27 @@ pub fn find_all(
         program,
         group_count,
         subject.text,
+        from,
         sticky,
         subject.well_formed,
         at_most,
       )
     NotCompiled -> []
   }
+}
+
+// called by name from arc_rt_regexp_ffi
+/// every match from a byte offset on, the last first
+pub fn find_rest(
+  st: Agent,
+  compiled: CompiledRegExp,
+  s: JsVal,
+  from: Int,
+) -> #(List(Match), Agent) {
+  let #(subject, st) = subject(st, s)
+  let sticky = is_sticky(compiled)
+  let at_most = limits.max_string_bytes
+  #(find_all(compiled, subject, from:, sticky:, at_most:), st)
 }
 
 pub fn set_last_index(st: Agent, h: Handle, v: JsVal) -> Agent {
