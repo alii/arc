@@ -25,8 +25,8 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BufferStorage, type Handle, type JsVal, type WaiterRef,
   ArrayBufferObj, ArrayObj, DataProperty, Detached, JFloat, JInt, KHandle, KStr,
-  KUndef, Ordinary, ProxyObj, SObject, SShapedObject, Shared, StringKey,
-  classify, mk_int, mk_null, mk_object, mk_string, mk_undefined, plain_object,
+  KUndef, Ordinary, ProxyObj, SObject, SShapedObject, Shared, classify, mk_int,
+  mk_null, mk_object, mk_string, mk_undefined, plain_object,
 }
 import arc/rt/val as rt_val
 import gleam/float
@@ -692,7 +692,7 @@ fn print_native(
   let #(str, st) = rt_val.to_string(ctx.agent, host.first_arg(args))
   let global = mk_object(st.realm.global_object)
   let #(_ok, st) =
-    rt_obj.set_prop(st, global, StringKey(named(print_output)), mk_string(str))
+    rt_obj.set_prop(st, global, named(print_output), mk_string(str))
   done(ctx, st)
 }
 
@@ -716,7 +716,7 @@ fn ordinary_proto(st: Agent, h: Handle) -> Option(Handle) {
 }
 
 fn get_data(st: Agent, h: Handle, key: String) -> Option(JsVal) {
-  case rt_obj.ordinary_own_property(st, h, StringKey(named(key))) {
+  case rt_obj.ordinary_own_property(st, h, named(key)) {
     Some(DataProperty(value: val, ..)) -> Some(val)
     Some(_) -> None
     None -> option.then(ordinary_proto(st, h), get_data(st, _, key))
@@ -1066,7 +1066,7 @@ fn agent_leaving_native(
 
 fn agent_hidden_handle(st: Agent, this: JsVal, name: String) -> Option(Handle) {
   use this_h <- option.then(rt_val.handle_of(this))
-  case rt_obj.ordinary_own_property(st, this_h, StringKey(named(name))) {
+  case rt_obj.ordinary_own_property(st, this_h, named(name)) {
     Some(DataProperty(value:, ..)) -> rt_val.handle_of(value)
     _ -> None
   }

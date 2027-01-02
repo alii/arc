@@ -2,6 +2,7 @@
 %% came since the last collection, and FreshFront whether any of Front did
 -module(arc_rt_job_queue_ffi).
 -export([job_queue_new/0, job_queue_push/2, job_queue_pop/1, job_queue_to_list/1,
+         job_queue_newest/1, job_queue_of/1,
          job_queue_fresh/1, job_queue_aged/1]).
 
 -define(QUEUE(Front, Back, Fresh, FreshFront), {Front, Back, Fresh, FreshFront}).
@@ -10,6 +11,12 @@ job_queue_new() -> ?QUEUE([], [], 0, false).
 
 job_queue_push(?QUEUE(Front, Back, Fresh, FreshFront), Job) ->
     ?QUEUE(Front, [Job | Back], Fresh + 1, FreshFront).
+
+%% the one pushed last, if it is at hand
+job_queue_newest(?QUEUE(_, [Job | _], _, _)) -> Job;
+job_queue_newest(_) -> none.
+
+job_queue_of(Jobs) -> ?QUEUE(Jobs, [], 0, true).
 
 job_queue_pop(?QUEUE([Job | Front], Back, Fresh, FreshFront)) ->
     {some, {Job, ?QUEUE(Front, Back, Fresh, FreshFront)}};

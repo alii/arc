@@ -9,6 +9,9 @@ pub fn new() -> TreeArray(a)
 @external(erlang, "arc_tree_array_ffi", "from_list")
 pub fn from_list(items: List(a)) -> TreeArray(a)
 
+@external(erlang, "arc_tree_array_ffi", "to_list")
+pub fn to_list(array: TreeArray(a)) -> List(a)
+
 // none for a hole or a negative or out of bounds index
 @external(erlang, "arc_tree_array_ffi", "get")
 pub fn get(index: Int, arr: TreeArray(a)) -> Option(a)

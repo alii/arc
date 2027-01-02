@@ -6,14 +6,14 @@ import gleam/option.{None, Some}
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
-  AboutProcess, Clock, CpuTime, Exit, Kill, Memory, MemoryLimits, Stderr, Stdout,
-  Write,
+  AboutMachine, AboutProcess, Clock, CpuTime, Exit, Kill, Memory, MemoryLimits,
+  Stderr, Stdout, Write,
 }
 import spark/js
 import spark/natives
 
 /// node:process and the `process` global, which shows what the host answers to
-/// AboutProcess. It ends the program through the Exit want, so an embedder that
+/// AboutMachine and AboutProcess. It ends the program through the Exit want, so an embedder that
 /// can't end it answers that with a Failure
 pub fn builtin() -> Builtin(host) {
   Builtin(
@@ -21,6 +21,9 @@ pub fn builtin() -> Builtin(host) {
     source: js.process,
     natives: fn(io) {
       [
+        HostMethod("machine", 0, fn(ctx, _args, _this) {
+          io.ask(io, ctx, AboutMachine)
+        }),
         HostMethod("facts", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, AboutProcess)
         }),

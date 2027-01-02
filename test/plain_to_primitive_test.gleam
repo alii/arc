@@ -83,10 +83,11 @@ pub fn date_methods_agree_with_the_full_call_test() {
   const names = Object.getOwnPropertyNames(Date.prototype).filter((n) => /^(get|to|value)/.test(n));
   const receivers = [new Date(0), new Date(-1), new Date(1e15 + 1), new Date(NaN), {}, 5, Object.create(new Date(3))];
   const wrong = [];
+  function fully(f, self, args) { return Reflect.apply(f, self, { length: args.length, ...args }); }
   const outcome = (f) => { try { return f(); } catch (e) { return e.name + e.message; } };
   for (const r of receivers) for (const name of names) {
     const method = Date.prototype[name], holder = { method };
-    const direct = outcome(() => method.call(r)), full = outcome(() => Reflect.apply(method, r, []));
+    const direct = outcome(() => method.call(r)), full = outcome(() => fully(method, r, []));
     if (!Object.is(direct, full)) wrong.push(name);
   }
   names.length + ':' + wrong

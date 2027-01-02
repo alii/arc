@@ -1,6 +1,7 @@
 import arc/bytecode/lexical
 import arc/bytecode/line_table
 import arc/bytecode/opcode.{CallMethod, GetLocal, Pop, PushConst, Return}
+import arc/bytecode/packed_ops
 import arc/internal/tuple_array
 import arc/rt/builtins/disposable_stack as b_disposable_stack
 import arc/rt/bytecode.{type FuncTemplate}
@@ -8,8 +9,8 @@ import arc/rt/closure as rt_closure
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, KHandle, KNull, KUndef, classify,
-  mk_object, mk_undefined,
+  type Agent, type Handle, type JsVal, type Unit, KHandle, KNull, KUndef,
+  classify, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/option.{None, Some}
@@ -18,7 +19,7 @@ pub fn using_disposer(
   st: Agent,
   val: JsVal,
   is_async is_async: Bool,
-  unit_id unit_id: Int,
+  unit unit: Unit,
 ) -> #(JsVal, Agent) {
   case classify(val) {
     KUndef | KNull -> #(mk_undefined(), st)
@@ -28,7 +29,7 @@ pub fn using_disposer(
       case method {
         b_disposable_stack.DirectDispose(m) -> bound_disposer(st, m, val)
         b_disposable_stack.SyncFallbackDispose(m) ->
-          sync_fallback_disposer(st, m, val, unit_id)
+          sync_fallback_disposer(st, m, val, unit)
       }
     }
     _ ->
@@ -60,14 +61,14 @@ fn sync_fallback_disposer(
   st: Agent,
   method: Handle,
   val: JsVal,
-  unit_id: Int,
+  unit: Unit,
 ) -> #(JsVal, Agent) {
   let #(h, st) =
     rt_closure.new_bytecode_function(
       st,
       sync_fallback_template(),
       bytecode.env_from_list([mk_object(method), val]),
-      unit_id,
+      unit,
     )
   #(mk_object(h), st)
 }
@@ -78,7 +79,7 @@ fn sync_fallback_template() -> FuncTemplate {
     arity: 0,
     length: 0,
     local_count: 2,
-    bytecode: tuple_array.from_list([
+    bytecode: packed_ops.from_list([
       GetLocal(2),
       GetLocal(1),
       CallMethod(0),
@@ -96,7 +97,7 @@ fn sync_fallback_template() -> FuncTemplate {
     is_async: True,
     is_constructor: False,
     is_class_constructor: False,
-    local_names: None,
+    has_direct_eval: False,
     lexical: lexical.NoLexicalSlots,
     code_kind: lexical.FunctionCode,
     regs: bytecode.NoRegs,

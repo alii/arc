@@ -151,6 +151,7 @@ const load = internal.port(require, {
     const {
       Serializer,
       Deserializer,
+      setUsualViews,
     } = internalBinding('serdes');
     const {
       namespace: startupSnapshot,
@@ -497,6 +498,9 @@ const load = internal.port(require, {
                         byteLength / BYTES_PER_ELEMENT);
       }
     }
+
+    setUsualViews(DefaultSerializer.prototype._writeHostObject,
+                  DefaultDeserializer.prototype._readHostObject);
 
     function serialize(value) {
       const ser = new DefaultSerializer();

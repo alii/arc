@@ -21,8 +21,8 @@ import arc/rt/temporal_data.{
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type ObjKind, type TemporalProtos,
   type TemporalStaticName, CompareStatic, FromStatic, JFloat, JInt, JNan,
-  JNegInf, JPosInf, KHandle, KStr, KUndef, SObject, StringKey, TemporalObj,
-  classify, mk_object,
+  JNegInf, JPosInf, KHandle, KStr, KUndef, SObject, TemporalObj, classify,
+  mk_object,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -591,7 +591,7 @@ fn read_bag_int_field(
   key: String,
   conv: fn(Agent, JsVal) -> #(Int, Agent),
 ) -> #(Option(Int), Agent) {
-  let #(v, st) = rt_obj.get_prop(st, mk_object(bag), StringKey(named(key)))
+  let #(v, st) = rt_obj.get_prop(st, mk_object(bag), named(key))
   case classify(v) {
     KUndef -> #(None, st)
     _ -> {
