@@ -1,6 +1,6 @@
 %% works out the 58-bit number a property name is filed under from its bytes
 -module(arc_bytecode_key_ffi).
--export([hash/1, named/1, of_text/1, symbol/1, spelled/1, detached/1]).
+-export([hash/1, exact/1, named/1, of_text/1, symbol/1, spelled/1, detached/1]).
 
 %% builds the same key as key.named
 named(Bin) -> {named, hash(Bin) * 2, Bin}.
@@ -89,23 +89,34 @@ place(sym_async_dispose) -> 15.
 %% multiplies by an odd constant and folds the top bits back down, because a
 %% multiply only carries upwards. Every product stays under 2^59, so nothing here
 %% is ever a bignum
-hash(Bin) when is_binary(Bin) ->
-    case byte_size(Bin) of
-        0 -> 3;
-        1 -> <<N:8>> = Bin, ?SHORT(8);
-        2 -> <<N:16>> = Bin, ?SHORT(16);
-        3 -> <<N:24>> = Bin, ?SHORT(24);
-        4 -> <<N:32>> = Bin, ?SHORT(32);
-        5 -> <<N:40>> = Bin, ?SHORT(40);
-        6 -> <<N:48>> = Bin, ?SHORT(48);
-        7 -> <<N:56>> = Bin, ?SHORT(56);
-        _ -> hash_long(Bin)
-    end.
+-define(WHOLE(Bin, Long),
+        case byte_size(Bin) of
+            0 -> 3;
+            1 -> <<N:8>> = Bin, ?SHORT(8);
+            2 -> <<N:16>> = Bin, ?SHORT(16);
+            3 -> <<N:24>> = Bin, ?SHORT(24);
+            4 -> <<N:32>> = Bin, ?SHORT(32);
+            5 -> <<N:40>> = Bin, ?SHORT(40);
+            6 -> <<N:48>> = Bin, ?SHORT(48);
+            7 -> <<N:56>> = Bin, ?SHORT(56);
+            Size when Size =< 9 ->
+                case Bin of
+                    <<A:32, B:32>> when ?LETTERS(A), ?LETTERS(B) ->
+                        (((1 bsl 49) bor (packed(A) bsl 24) bor packed(B)) bsl 1) bor 1;
+                    <<A:32, B:32, C>>
+                      when ?LETTERS(A), ?LETTERS(B), C band 16#C0 =:= 16#40 ->
+                        (((1 bsl 54) bor (packed(A) bsl 30) bor (packed(B) bsl 6)
+                          bor (C band 16#3F)) bsl 1) bor 1;
+                    _ -> Long
+                end;
+            _ -> Long
+        end).
 
-hash_long(<<A:32, B:32>>) when ?LETTERS(A), ?LETTERS(B) ->
-    (((1 bsl 49) bor (packed(A) bsl 24) bor packed(B)) bsl 1) bor 1;
-hash_long(<<A:32, B:32, C>>) when ?LETTERS(A), ?LETTERS(B), C band 16#C0 =:= 16#40 ->
-    (((1 bsl 54) bor (packed(A) bsl 30) bor (packed(B) bsl 6) bor (C band 16#3F)) bsl 1) bor 1;
+hash(Bin) when is_binary(Bin) -> ?WHOLE(Bin, hash_long(Bin)).
+
+%% the same for a text whose number has it whole, and any other text as it is
+exact(Bin) when is_binary(Bin) -> ?WHOLE(Bin, Bin).
+
 hash_long(Bin) -> hash(Bin, 16#11C9DC5 + byte_size(Bin), 16#1747B28C).
 
 hash(<<W:24, Rest/binary>>, A, B) -> hash(Rest, mix_a(A bxor W), mix_b(B bxor W));

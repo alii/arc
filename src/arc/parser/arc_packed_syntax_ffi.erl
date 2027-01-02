@@ -188,10 +188,10 @@
 own(Name, _) when is_integer(Name) -> Name;
 own(_, Id) -> -1 - Id.
 
-%% The names met so far, each with its number, the same newest first, and the
-%% tables above. A name is filed as arc_compiler_name_ffi has it, which for a short
-%% one is a number, and a number is quicker to look up than a text. The browser's vm makes a literal anew each time it is used, so
-%% these are handed on from here
+%% The names met so far, each with its number, the same newest first, and the tables
+%% above. A name is filed as name_id.gleam has it, which is most often a number, and that
+%% is quicker to look up than a text. The browser's vm makes a literal anew each time it
+%% is used, so these are handed on from here
 no_names() -> {#{}, [], {?OPS, ?NODES}}.
 
 %% Where its text starts and its size, what the code around it needs to know, the
@@ -390,7 +390,7 @@ op(Kind, Out, {Ops, _}) -> numbered_op(map_get(Kind, Ops), Out).
 numbered_op(Op, Out) when Op < ?COMMON -> [Op | Out];
 numbered_op(Op, Out) -> [?RARE, Op - ?COMMON | Out].
 
-key(Name) -> arc_compiler_name_ffi:of_text(Name).
+key(Name) -> arc_bytecode_key_ffi:exact(Name).
 
 name(Op, Key, Left, Line, Out, Own, Newest, Table, T) when is_integer(Key) ->
     case Own of
