@@ -13,7 +13,7 @@ import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type IteratorRecord, type JsVal,
   type MapKey, type ObjKind, type SetIterKind, type SetNative, JFloat, JNan,
-  KNull, KNum, KUndef, SObject, SetAdd, SetClear, SetConstructor, SetDelete,
+  KNum, SObject, SetAdd, SetClear, SetConstructor, SetDelete,
   SetDifference, SetEntries, SetForEach, SetGetSize, SetHas, SetIntersection,
   SetIsDisjointFrom, SetIsSubsetOf, SetIsSupersetOf, SetIterEntries,
   SetIterValues, SetIterator, SetN, SetObj, SetSymmetricDifference, SetUnion,
@@ -132,10 +132,11 @@ fn set_constructor(
       r.set.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let add = iteration.engine_method(st, proto, names.add, SetN(SetAdd))
-  use <- bool.lazy_guard(add == None || rt_val.is_nullish(iterable), fn() {
-    filled_set(st, iterable, proto)
+  use <- bool.lazy_guard(rt_val.is_nullish(iterable), fn() {
+    realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
   })
+  let add = iteration.engine_method(st, proto, names.add, SetN(SetAdd))
+  use <- bool.lazy_guard(add == None, fn() { filled_set(st, iterable, proto) })
   case collections.of_values(st, iterable) {
     Some(#(entries, st)) -> realm_ops.alloc_object(st, SetObj(entries:), proto)
     None -> gathered_set(st, iterable, proto)
@@ -181,19 +182,14 @@ fn filled_set(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
   let #(set_h, st) =
     realm_ops.alloc_object(st, SetObj(entries: ordered_entries.new()), proto)
   let set_v = mk_object(set_h)
-  case classify(iterable) {
-    KUndef | KNull -> #(set_h, st)
-    _ -> {
-      let #(adder, st) = rt_obj.get_prop(st, set_v, names.add)
-      case rt_val.is_callable(st, adder) {
-        False ->
-          rt_val.throw_type_error(st, "'add' property of Set is not a function")
-        True -> {
-          let #(_set, st) =
-            iter_protocol.add_values_from_iterable(st, set_v, iterable, adder)
-          #(set_h, st)
-        }
-      }
+  let #(adder, st) = rt_obj.get_prop(st, set_v, names.add)
+  case rt_val.is_callable(st, adder) {
+    False ->
+      rt_val.throw_type_error(st, "'add' property of Set is not a function")
+    True -> {
+      let #(_set, st) =
+        iter_protocol.add_values_from_iterable(st, set_v, iterable, adder)
+      #(set_h, st)
     }
   }
 }

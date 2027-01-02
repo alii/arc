@@ -631,13 +631,21 @@ made_for(Cells, Token, Fn) ->
         _ -> ?NONE
     end.
 
-%% the object's own Key, if that is still the function that the engine made for Token
+%% what the object has or inherits as Key, if that is still the function that the engine
+%% made for Token and finding it runs no code
 engine_method(St, Id, Key, Token) when ?IS_HANDLE(Id) ->
-    Cells = element(?AGENT_CELLS, St),
-    Slot = ?KEY_ID(Key),
+    engine_method_in(element(?AGENT_CELLS, St), {?SOME, Id}, ?KEY_ID(Key), Token).
+
+engine_method_in(_, ?NONE, _, _) -> ?NONE;
+engine_method_in(Cells, {?SOME, Id}, Slot, Token) ->
     case arc_rt_arena_ffi:get(Id, Cells) of
         {?SOBJECT_TAG, _, _, #{Slot := {_, Fn, _}}, _, _} -> made_for(Cells, Token, Fn);
         {?SOBJECT_TAG, _, _, #{Slot := [Fn | _]}, _, _} -> made_for(Cells, Token, Fn);
+        {?SOBJECT_TAG, Kind, Above, Props, _, _}
+          when ?IS_PLAIN_KIND(Kind), not is_map_key(Slot, Props) ->
+            engine_method_in(Cells, Above, Slot, Token);
+        Cell when ?IS_SHAPED(Cell), not is_map_key(Slot, ?OFFSETS(Cell)) ->
+            engine_method_in(Cells, ?SHAPED_PROTO(Cell), Slot, Token);
         _ -> ?NONE
     end.
 
@@ -660,7 +668,25 @@ view_way(_, _) -> miss.
 
 %% next, with nothing to observe; or {lesson, way, what to keep} when that took
 %% proving, {has_return, next} when only stopping early can be observed, or miss
-by_itself(St, Way, {?SOME, P}) ->
+by_itself(St, Way, Proto) ->
+    case by_class(St, Way, Proto) of
+        miss when Way =/= ?GENERATOR, Proto =/= ?NONE -> by_subclass(St, Way, Proto);
+        By -> By
+    end.
+
+%% a class that extends the one of Way, without a method of its own for that
+by_subclass(St, Way, {?SOME, P}) ->
+    Key = ?KEY_ID(method(Way)),
+    case arc_rt_arena_ffi:get(P, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_SHAPED(Cell), not is_map_key(Key, ?OFFSETS(Cell)) ->
+            by_itself(St, Way, ?SHAPED_PROTO(Cell));
+        {?SOBJECT_TAG, Kind, Above, Props, _, _}
+          when ?IS_PLAIN_KIND(Kind), not is_map_key(Key, Props) ->
+            by_itself(St, Way, Above);
+        _ -> miss
+    end.
+
+by_class(St, Way, {?SOME, P}) ->
     Cells = element(?AGENT_CELLS, St),
     Realm = element(?AGENT_REALM, St),
     Known = element(?CALLEES_ITERATION, ?STORED(?STORE_CALLEES, St)),
@@ -676,7 +702,7 @@ by_itself(St, Way, {?SOME, P}) ->
             end;
         true -> prove(Cells, Realm, Way, P)
     end;
-by_itself(_, _, ?NONE) -> miss.
+by_class(_, _, ?NONE) -> miss.
 
 %% the method that is called to get the iterator
 there(?MATCHES, _) -> none;

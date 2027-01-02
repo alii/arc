@@ -1489,10 +1489,49 @@ fn write_species_result(
   set_length: Option(Int),
 ) -> Agent {
   use <- within_budget(st, length)
-  let st = write_species_elements(st, target, els, 0, length)
+  let all_at_once = {
+    use vals <- option.then(elements.range_list(els, 0, length))
+    write_side_by_side(st, target, 0, vals, length)
+  }
+  let st = {
+    use <- option.lazy_unwrap(all_at_once)
+    write_species_elements(st, target, els, 0, length)
+  }
   case set_length {
     None -> st
     Some(n) -> generic_set_length(st, target, n)
+  }
+}
+
+// what writing one after the other leaves, when target is an array that takes them all as
+// plain data: no property of its own is in the way, and its length can grow
+fn write_side_by_side(
+  st: Agent,
+  target: Handle,
+  from: Int,
+  vals: List(JsVal),
+  count: Int,
+) -> Option(Agent) {
+  use <- bool.guard(count == 0, Some(st))
+  case rt_store.cell_get(st, target) {
+    SObject(
+      kind: ArrayObj(length:),
+      props:,
+      elements: els,
+      extensible: integrity.True,
+      ..,
+    ) as cell
+      if from + count <= max_array_length
+    -> {
+      let takes_all =
+        index_range_plain(st, props, None, from, count)
+        && !prop_map.has_key(props, names.length)
+      use <- bool.guard(!takes_all, None)
+      let kind = ArrayObj(int.max(length, from + count))
+      let elements = elements.write_list(els, from, vals)
+      Some(rt_store.cell_set(st, target, SObject(..cell, kind:, elements:)))
+    }
+    _ -> None
   }
 }
 
@@ -1552,6 +1591,25 @@ fn copy_range_to_species(
   fuel: Int,
 ) -> Agent {
   check_budget(st, fuel <= 0 && remaining > 0)
+  let all_at_once = {
+    use #(els, _proto) <- option.then(dense_snapshot(st, src))
+    use vals <- option.then(elements.range_list(els, src_idx, remaining))
+    write_side_by_side(st, target, dst_idx, vals, remaining)
+  }
+  use <- option.lazy_unwrap(all_at_once)
+  copy_each_to_species(st, src, src_idx, target, dst_idx, remaining, fuel)
+}
+
+fn copy_each_to_species(
+  st: Agent,
+  src: JsVal,
+  src_idx: Int,
+  target: Handle,
+  dst_idx: Int,
+  remaining: Int,
+  fuel: Int,
+) -> Agent {
+  check_budget(st, fuel <= 0 && remaining > 0)
   case remaining <= 0 {
     True -> st
     False -> {
@@ -1560,7 +1618,7 @@ fn copy_range_to_species(
         None -> st
         Some(val) -> write_species_element(st, target, dst_idx, val)
       }
-      copy_range_to_species(
+      copy_each_to_species(
         st,
         src,
         src_idx + 1,
