@@ -1,11 +1,11 @@
 //// signatures, with the rules that openssl has for them
 
+import arc/rt/utf8
 import gleam/bit_array
 import gleam/bool
 import gleam/int
 import gleam/option.{None, Some}
 import gleam/result
-import gleam/string
 import spark/crypto/digest
 import spark/crypto/eddsa
 import spark/crypto/key.{type Key}
@@ -140,7 +140,7 @@ fn check(key: Key, scheme: Scheme, signs signs: Bool) -> Result(How, String) {
     key.Edwards(..), Ok(_) -> Error("invalid digest")
     _, Error(Nil) -> Error("invalid digest")
     key.Ec(..), Ok(_) if scheme.padding == sm2 ->
-      case string.lowercase(scheme.digest) {
+      case utf8.lowercase(scheme.digest) {
         "sm3" -> Ok(Sm2)
         _ -> Error("invalid digest")
       }

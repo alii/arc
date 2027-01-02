@@ -2,6 +2,7 @@
 //// Nothing here changes in place. What a cipher needs between two pieces of a
 //// message is a State
 
+import arc/rt/utf8
 import gleam/bit_array
 import gleam/int
 import gleam/list
@@ -58,7 +59,7 @@ pub type Cipher {
 /// by any of the names that openssl knows a cipher by, in any case, or by its
 /// object identifier
 pub fn by_name(name: String) -> Result(Cipher, Nil) {
-  let name = string.lowercase(name)
+  let name = utf8.lowercase(name)
   use #(_, cipher) <- result.map(
     list.find(ciphers(), fn(entry) {
       list.contains(entry.0, name) || identifier(entry.1) == Ok(name)

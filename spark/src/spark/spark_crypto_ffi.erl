@@ -109,11 +109,11 @@ algorithm(<<"sha256">>) -> {ok, sha256};
 algorithm(<<"sha1">>) -> {ok, sha};
 algorithm(<<"md5">>) -> {ok, md5};
 algorithm(<<"sha512">>) -> {ok, sha512};
-algorithm(Name) -> algorithm(string:lowercase(c_text(Name)), table() ++ hidden()).
+algorithm(Name) -> algorithm(arc_rt_utf8_ffi:lowercase(c_text(Name)), table() ++ hidden()).
 
 algorithm(_, []) -> {error, nil};
 algorithm(Name, [{Known, Algorithm} | Rest]) ->
-    case string:lowercase(Known) =:= Name of
+    case arc_rt_utf8_ffi:lowercase(Known) =:= Name of
         true -> {ok, Algorithm};
         false -> algorithm(Name, Rest)
     end.
@@ -121,7 +121,14 @@ algorithm(Name, [{Known, Algorithm} | Rest]) ->
 %% openssl reads a name up to its first zero, and doesn't mind spaces after it
 c_text(Name) ->
     [Text | _] = binary:split(Name, <<0>>),
-    string:trim(Text, trailing, " ").
+    without_spaces(Text, byte_size(Text)).
+
+without_spaces(Text, 0) -> binary:part(Text, 0, 0);
+without_spaces(Text, Size) ->
+    case binary:at(Text, Size - 1) of
+        $\s -> without_spaces(Text, Size - 1);
+        _ -> binary:part(Text, 0, Size)
+    end.
 
 digest_size({both, One, Other}) -> digest_size(One) + digest_size(Other);
 digest_size({_, _, Size}) -> Size;

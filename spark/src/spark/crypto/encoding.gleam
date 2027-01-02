@@ -1,5 +1,6 @@
 //// the ways to write a key down: PEM or DER, with a password or without
 
+import arc/rt/utf8
 import gleam/bit_array
 import gleam/bool
 import gleam/list
@@ -295,7 +296,7 @@ fn write_old(label: String, der: BitArray, lock: Lock) -> Written {
   // the one name that openssl has in small letters too
   let name = case cipher.mode {
     cipher.Stream -> "ChaCha20"
-    _ -> string.uppercase(cipher.name)
+    _ -> utf8.uppercase(cipher.name)
   }
   let headers =
     "Proc-Type: 4,ENCRYPTED\nDEK-Info: "

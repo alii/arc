@@ -1,5 +1,6 @@
 //// message authentication codes, by openssl's names for them
 
+import arc/rt/utf8
 import gleam/bit_array
 import gleam/bool
 import gleam/int
@@ -46,7 +47,7 @@ pub fn run(
   let Options(digest:, cipher:, iv:, customization:, salt:, size:) = options
   let key_size = bit_array.byte_size(key)
   let filled = option.unwrap(_, <<>>)
-  case string.lowercase(name) {
+  case utf8.lowercase(name) {
     "hmac" -> {
       use digest <- needed(digest, "options.digest' is required for HMAC")
       use <- only(name, options, ["digest"])
@@ -168,7 +169,7 @@ fn only(
 
 // the names of what a digest signs with aren't names of the digest here
 fn digest_named(name: String) -> Result(digest.Algorithm, Nil) {
-  let lower = string.lowercase(name)
+  let lower = utf8.lowercase(name)
   case string.contains(lower, "rsa") || lower == "dss1" {
     True -> Error(Nil)
     False -> digest.algorithm(name)

@@ -2,12 +2,12 @@ import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/rt/types.{
   type JsVal, KBool, KStr, classify, mk_bool, mk_int, mk_null, mk_string,
 }
+import arc/rt/utf8
 import gleam/bit_array
 import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 import spark/builtin.{type Builtin, Builtin}
 import spark/crypto/agree
 import spark/crypto/curve
@@ -499,7 +499,7 @@ fn codes() -> List(HostMethod(host)) {
 // netscape's SignedPublicKeyAndChallenge, as base64 of the DER
 fn spkac(text: BitArray) -> Result(#(BitArray, BitArray, Bool), Nil) {
   use text <- result.try(bit_array.to_string(text))
-  use bytes <- result.try(bit_array.base64_decode(string.trim(text)))
+  use bytes <- result.try(bit_array.base64_decode(utf8.trim_js_ws(text)))
   use #(whole, _) <- result.try(der.first(bytes))
   use parts <- result.try(der.open(whole, 0x30))
   use signed <- result.try(list.first(parts))
