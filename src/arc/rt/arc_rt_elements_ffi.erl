@@ -3,7 +3,8 @@
 -export([plain_items/2, whole/3, own_element/3, each/5, map/6, flat_map/7, filter/6, reduce/7,
          until/7, numbers/5, flat/4, from_array/4, from_walk/5, keyed_array/3, from_like/6, has_none/3,
          arg_list/2, run/3, set/3, set_numbered/3, delete_numbered/2, numbered/1,
-         chain_lacks_index/4, index_kind_is_plain/1, elem_has/2, after_gap/5, lacks_index/3, find/7]).
+         chain_lacks_index/4, index_kind_is_plain/1, elem_has/2, after_gap/5, lacks_index/3, find/7,
+         flattened/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -481,8 +482,12 @@ walked(St, Obj, Idx, End, Step, How, Call, Acc, K, Run, Cells, Cell) ->
 %% Acc with V, or with all that V holds when that is an array
 flattened(St, V, [Count | Values]) when ?IS_HANDLE(V) ->
     case arena_get(V, element(?AGENT_CELLS, St)) of
+        {?SARRAY_TAG, {A}, _} when A =/= ?ELEMS_HOLE -> [Count + 1, A | Values];
         {?SARRAY_TAG, {A, B}, _} when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
             [Count + 2, B, A | Values];
+        {?SARRAY_TAG, {A, B, C}, _}
+          when A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE, C =/= ?ELEMS_HOLE ->
+            [Count + 3, C, B, A | Values];
         Cell ->
             case held(Cell) of
                 alone -> [Count + 1, V | Values];
@@ -514,8 +519,13 @@ flat(_, _, _, _, ?DEEP) -> miss;
 flat(Values, 0, _, Acc, _) -> lists:reverse(Values, Acc);
 flat([V | Values], Left, Cells, Acc, Depth) when ?IS_HANDLE(V) ->
     case arena_get(V, Cells) of
+        {?SARRAY_TAG, {A}, _} when Left =:= 1, A =/= ?ELEMS_HOLE ->
+            flat(Values, Left, Cells, [A | Acc], Depth);
         {?SARRAY_TAG, {A, B}, _} when Left =:= 1, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE ->
             flat(Values, Left, Cells, [B, A | Acc], Depth);
+        {?SARRAY_TAG, {A, B, C}, _}
+          when Left =:= 1, A =/= ?ELEMS_HOLE, B =/= ?ELEMS_HOLE, C =/= ?ELEMS_HOLE ->
+            flat(Values, Left, Cells, [C, B, A | Acc], Depth);
         Cell ->
             case held(Cell) of
                 alone -> flat(Values, Left, Cells, [V | Acc], Depth);

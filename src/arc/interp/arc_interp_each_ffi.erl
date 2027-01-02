@@ -7,9 +7,10 @@
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
 -include("arc_interp_thread.hrl").
--compile({inline, [back/3, still/3, framed/2]}).
+-compile({inline, [length_of/1, called/8, went/5, back/3, still/3, framed/2]}).
 
 -define(ARRAY, 'arc@rt@builtins@array').
+-define(ARRAY_FROM, 'arc@rt@builtins@array_from').
 -define(ELEMENTS, arc_rt_elements_ffi).
 -define(MOST_ROUNDS, 10000000).
 %% between two stretches of a long array it may collect what the calls left behind
@@ -27,30 +28,27 @@
 %% a part of the array whose elements sit side by side. They are still those of the array
 %% while the heap is cells, or else while the array is cell
 -record(run, {cells, cell}).
+%% what calls give makes a list, that of a long array a part at a time
+-define(MAKES_A_LIST(How),
+        (How =:= map orelse How =:= filter orelse How =:= flat orelse How =:= from
+         orelse How =:= like)).
 
-call(Which, A, Token, This, [Fn | More] = Args) when ?IS_HANDLE(This), ?IS_HANDLE(Fn) ->
-    Cells = ?CELLS(A),
-    Cell = arena_get(This, Cells),
-    Len = case Cell of
-        {?SARRAY_TAG, Items, _} -> ?ITEM_COUNT(Items);
-        %% one with names of its own, or with more length than elements
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, {?ELEMS_DENSE, _}, _}
-          when not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props) ->
-            Length;
-        _ -> none
+call(array_from = Which, A, Token, This, [Obj, Fn | More] = Args)
+  when ?IS_HANDLE(Obj), ?IS_HANDLE(Fn) ->
+    Arrays = element(?REALM_ARRAY, A#agent.realm),
+    Cell = arena_get(Obj, ?CELLS(A)),
+    Len = case length_of(Cell) of
+        none -> length_alone(A, Obj, Cell);
+        Length -> Length
     end,
-    case arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, Cells)) of
-        #s_closure{} = Closure when Len =< ?MOST_ROUNDS ->
-            try over(Which, A, This, Len, Cell, {Fn, Closure}, More) of
-                miss -> generally(A, Token, This, Args);
-                Done -> Done
-            catch
-                error:?JS_THROW(A1, Thrown) ->
-                    erlang:error(
-                      ?JS_THROW(A1#agent{gc_at = ?DUE_AFTER(A#agent.gc_at, A1)}, Thrown))
-            end;
+    case element(?BUILTINPAIR_CONSTRUCTOR, Arrays) of
+        This when is_integer(Len) ->
+            called(Which, A, Obj, Len, Cell, Fn, More, {Token, This, Args});
         _ -> generally(A, Token, This, Args)
     end;
+call(Which, A, Token, This, [Fn | More] = Args) when ?IS_HANDLE(This), ?IS_HANDLE(Fn) ->
+    Cell = arena_get(This, ?CELLS(A)),
+    called(Which, A, This, length_of(Cell), Cell, Fn, More, {Token, This, Args});
 call(Which, A, Token, This, [])
   when ?IS_HANDLE(This), (Which =:= array_prototype_sort orelse Which =:= array_prototype_to_sorted) ->
     case arc_rt_array_order_ffi:by_default(A, Which, This) of
@@ -60,6 +58,41 @@ call(Which, A, Token, This, [])
 call(_, A, Token, This, Args) -> generally(A, Token, This, Args).
 
 generally(A, Token, This, Args) -> 'arc@rt@builtins':dispatch_native(A, Token, This, Args).
+
+length_of({?SARRAY_TAG, Items, _}) -> ?ITEM_COUNT(Items);
+%% one with names of its own, or with more length than elements
+length_of({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, {?ELEMS_DENSE, _}, _})
+  when not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props) ->
+    Length;
+length_of(_) -> none.
+
+%% the length of a plain object that can't be gone through any other way, and where nothing
+%% but Object.prototype could have elements for it
+length_alone(A, Obj, Cell) when ?IS_SHAPED(Cell) ->
+    case ?SHAPED_PROTO(Cell) =:= ?REALM_SHARES(?REALMSHARED_OBJECT_PROTO, A#agent.realm)
+         andalso arc_rt_obj_ffi:get_symbol_data(A, Obj, ?SYMBOL_ITERATOR) of
+        undefined ->
+            case arc_rt_obj_ffi:get_named_data(A, Obj, ?LENGTH_KEY) of
+                Len when ?IS_INT(Len), Len >= 0 -> Len;
+                _ -> none
+            end;
+        _ -> none
+    end;
+length_alone(_, _, _) -> none.
+
+called(Which, A, Obj, Len, Cell, Fn, More, {Token, This, Args}) ->
+    case arc_interp_thread_calls_ffi:closure_in(arena_get(Fn, ?CELLS(A))) of
+        #s_closure{} = Closure when Len =< ?MOST_ROUNDS ->
+            try over(Which, A, Obj, Len, Cell, {Fn, Closure}, More) of
+                miss -> generally(A, Token, This, Args);
+                Done -> Done
+            catch
+                error:?JS_THROW(A1, Thrown) ->
+                    erlang:error(
+                      ?JS_THROW(A1#agent{gc_at = ?DUE_AFTER(A#agent.gc_at, A1)}, Thrown))
+            end;
+        _ -> generally(A, Token, This, Args)
+    end.
 
 %% going over it ends early at a hole, or where the program changed the array on the way,
 %% and the method itself goes on from there
@@ -99,6 +132,44 @@ over(array_prototype_filter, A, Obj, Len, Cell, Fn, More) ->
                         ?ARRAY:array_filter_loop(A1, Obj, Idx, Len, Call, from_the_end(Kept)),
                     array_of(A2, Kept1, Proto)
             end
+    end;
+over(array_prototype_flat_map, A, Obj, Len, Cell, Fn, More) ->
+    Proto = element(?ARRAY_PROTO, Cell),
+    case arc_rt_plain_array_ffi:species(A, Proto) of
+        no -> miss;
+        A0 ->
+            This = this(More),
+            case each(flat, 0, Len, [], A0, Obj, Cell, Fn, This) of
+                {Len, Made, A1} -> array_of(A1, Made, Proto);
+                {Idx, Made, A1} ->
+                    Call = prepared(A1, Fn, This),
+                    {Made1, A2} =
+                        ?ARRAY:array_flat_map_loop(A1, Obj, Idx, Len, Call, from_the_end(Made), 0,
+                                                   'arc@rt@gc':watch(A1)),
+                    array_of(A2, Made1, Proto)
+            end
+    end;
+over(array_from, A, Obj, Len, Cell, Fn, More) when ?IS_SHAPED(Cell) ->
+    This = this(More),
+    case each(like, 0, Len, [], A, Obj, Cell, Fn, This) of
+        {Len, Made, A1} -> array_of(A1, Made, arrays_proto(A1));
+        {Idx, Made, A1} ->
+            Call = prepared(A1, Fn, This),
+            ?ARRAY_FROM:from_like_on(A1, Obj, Idx, Len, Call, from_the_end(Made))
+    end;
+over(array_from, A, Obj, Len, Cell, Fn, More) ->
+    case arc_rt_lang_ffi:array_iter_start(A, Obj) of
+        {{?ARC_ITER, Obj, 0, _, ?VIEW_VALUES} = Walk, A0} ->
+            This = this(More),
+            {Idx, Made, A1} = each(from, 0, Len, [], A0, Obj, Cell, Fn, This),
+            case length_of(arena_get(Obj, ?CELLS(A1))) of
+                Idx -> array_of(A1, Made, arrays_proto(A1));
+                _ ->
+                    Call = prepared(A1, Fn, This),
+                    ?ARRAY_FROM:from_walk_on(A1, setelement(3, Walk, Idx), Idx, Call,
+                                             from_the_end(Made))
+            end;
+        _ -> miss
     end;
 over(array_prototype_reduce, A, Obj, Len, Cell, Fn, [Init | _]) ->
     reduce(0, Len, Init, A, Obj, Cell, Fn);
@@ -148,6 +219,8 @@ sorted(Which, A, Obj, Len, Cell, {_, Closure} = Fn) ->
 
 this([V | _]) -> V;
 this([]) -> undefined.
+
+arrays_proto(#agent{realm = Realm}) -> ?REALM_SHARES(?REALMSHARED_ARRAY_PROTO, Realm).
 
 prepared(A, {Fn, _}, This) ->
     arc_interp_thread_calls_ffi:prepare_call(A, Fn, arena_get(Fn, ?CELLS(A)), This).
@@ -207,9 +280,9 @@ each(How, Idx, End, Acc, A, Obj, Cell, Fn, This) ->
 
 each(How, Idx, End, Acc, A, Calls) when End - Idx =< ?STRETCH ->
     runs(How, Idx, End, Acc, A, Calls);
-each(How, Idx, End, Acc, A, Calls) when How =:= map; How =:= filter ->
+each(How, Idx, End, Acc, A, Calls) when ?MAKES_A_LIST(How) ->
     Made = arc_tree_array_ffi:with_more(lists:reverse(Acc), arc_tree_array_ffi:nothing_yet()),
-    stretched(How, Idx, End, Made, A, Calls, 0, 'arc@rt@gc':watch(A));
+    stretched(How, Idx, End, Made, A, Calls, element(2, Made) div 16, 'arc@rt@gc':watch(A));
 each(How, Idx, End, Acc, A, Calls) ->
     stretches(How, Idx, End, Acc, A, Calls, 0, 'arc@rt@gc':watch(A)).
 
@@ -232,6 +305,19 @@ first(How, Idx, End, Acc, A, Obj, {H, _} = Fn, This) ->
 first_call(map, A, Obj, Idx, Next, Call, Acc) -> ?ELEMENTS:map(A, Obj, Idx, Next, Call, Acc);
 first_call(filter, A, Obj, Idx, Next, Call, Acc) ->
     ?ELEMENTS:filter(A, Obj, Idx, Next, Call, Acc);
+first_call(flat, A, Obj, Idx, Next, Call, Acc) ->
+    case ?ELEMENTS:flat_map(A, Obj, Idx, Next, Call, 0, Acc) of
+        {flat_mapped, Idx1, ?NONE, _, Acc1, A1} -> {Idx1, Acc1, A1};
+        {flat_mapped, Idx, {?SOME, V}, _, Acc1, A1} ->
+            {Acc2, A2} = spread_out(A1, V, Acc1),
+            {Next, Acc2, A2}
+    end;
+first_call(like, A, Obj, Idx, Next, Call, Acc) ->
+    ?ELEMENTS:from_like(A, Obj, Idx, Next, Call, Acc);
+first_call(from, A, Obj, Idx, Next, Call, Acc) ->
+    try ?ELEMENTS:from_like(A, Obj, Idx, Next, Call, Acc)
+    catch error:?JS_THROW(A1, Thrown) -> stopped(A1, Thrown, Obj, Idx)
+    end;
 first_call(reduce, A, Obj, Idx, Next, Call, Acc) ->
     ?ELEMENTS:reduce(A, Obj, Idx, Next, 1, Call, Acc);
 first_call(each, A, Obj, Idx, Next, Call, Acc) ->
@@ -293,11 +379,11 @@ calls(#agent{realm = Running, call_depth = Depth, frames = Frames, gc_at = Due} 
 stretched(How, Idx, End, Made, A, Calls, Count, Watch) ->
     Stop = min(End, Idx + ?STRETCH),
     {Idx1, More, A1} = runs(How, Idx, Stop, [], A, Calls),
-    {Rest, _, Leaves} = Made1 = arc_tree_array_ffi:with_more(lists:reverse(More), Made),
+    {Rest, Size, Leaves} = Made1 = arc_tree_array_ffi:with_more(lists:reverse(More), Made),
     if
         Idx1 =:= Stop, Stop < End ->
             %% Rest is held again each time
-            Count1 = Count + 1 + ?STRETCH div 16,
+            Count1 = Count + 1 + (Size - element(2, Made)) div 16,
             {Watch1, A2} = arc_rt_gc_ffi:between_calls(A1, Watch, [Rest | Leaves], Count1),
             stretched(How, Stop, End, Made1, A2, Calls, Count1, Watch1);
         true -> {Idx1, Made1, A1}
@@ -323,6 +409,14 @@ runs(How, Idx, End, Acc, A, #calls{obj = Obj} = Calls) ->
     Cells = ?CELLS(A),
     runs(How, Idx, End, Acc, A, Calls, Cells, arena_get(Obj, Cells)).
 
+runs(like, Idx, End, Acc, A, #calls{obj = Obj, frame = F} = Calls, Cells, Cell) ->
+    case arc_rt_array_ffi:chain_index_range_plain(A, {?SOME, Obj}, Idx, End - Idx) of
+        true ->
+            {?SOME, Above} = ?SHAPED_PROTO(Cell),
+            Run = #run{cells = Cells, cell = [Cell, Above | arena_get(Above, Cells)]},
+            went(like, like(End, Idx, Run, F, Acc, A, Calls), Idx, End, Calls);
+        false -> {Idx, Acc, A}
+    end;
 runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
     Held = case Cell of
         {?SARRAY_TAG, Items0, _} -> Items0;
@@ -341,17 +435,19 @@ runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
                         map -> map(Vs, Idx, Run, F, Acc, A, Calls);
                         filter -> filter(Vs, Idx, Run, F, Acc, A, Calls);
                         reduce -> reduced(Vs, Idx, Run, F, Acc, A, Calls);
+                        flat -> flat(Vs, Idx, Run, F, Acc, A, Calls);
+                        from -> from(Vs, Idx, Run, F, Acc, A, Calls);
                         _ when How =:= until; How =:= find ->
                             until(Vs, Idx, Run, F, Acc, A, Calls)
                     end,
-                    case Went of
-                        {Idx1, Acc1, A1} when Idx1 =/= End, Idx1 =/= Idx ->
-                            runs(How, Idx1, End, Acc1, A1, Calls);
-                        _ -> Went
-                    end;
+                    went(How, Went, Idx, End, Calls);
                 none -> {Idx, Acc, A}
             end
     end.
+
+went(How, {Idx1, Acc, A}, Idx, End, Calls) when Idx1 =/= End, Idx1 =/= Idx ->
+    runs(How, Idx1, End, Acc, A, Calls);
+went(_, Went, _, _, _) -> Went.
 
 side_by_side(Slots, 0, Size) when tuple_size(Slots) =< Size -> tuple_to_list(Slots);
 side_by_side(Slots, From, To) ->
@@ -396,6 +492,60 @@ filter(?HERE(V)) when V =/= ?ELEMS_HOLE ->
     end,
     ?ON(filter, Kept);
 filter(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+flat(?HERE(V)) when V =/= ?ELEMS_HOLE ->
+    ?R_OF([V, Idx, Obj]),
+    if
+        ?IS_HANDLE(R) ->
+            {Acc1, A2} = spread_out(A1, R, Acc),
+            case still(A2, Run, Obj) of
+                changed -> {Idx + 1, Acc1, A2};
+                Run1 -> flat(Vs, Idx + 1, Run1, F1, Acc1, A2, Calls)
+            end;
+        true -> ?ON(flat, [R | Acc])
+    end;
+flat(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+%% Acc with V, or with all that V holds when that is an array
+spread_out(A, V, Acc) ->
+    case ?ELEMENTS:flattened(A, V, [0 | Acc]) of
+        miss ->
+            {Acc1, _, A1} = ?ARRAY:flat_map_value(A, V, Acc, 0),
+            {Acc1, A1};
+        [_ | Acc1] -> {Acc1, A}
+    end.
+
+%% a throw stops the iterator, for which there is a method to call once somebody adds one
+from(?HERE(V)) when V =/= ?ELEMS_HOLE ->
+    #calls{obj = Obj, fn = Fn, this = This, env = Env, home = Home, entry = Entry,
+           start = Start, code = C} = Calls,
+    F1 = framed(F, A),
+    try back(Entry(This, [V, Idx], F1, Env, A, ?FAR, C, Fn, Home, undefined, Start), A, Calls) of
+        [R | A1] -> ?ON(from, [R | Acc])
+    catch
+        error:?JS_THROW(A1, Thrown) -> stopped(A1, Thrown, Obj, Idx)
+    end;
+from(_, Idx, _, _, Acc, A, _) -> {Idx, Acc, A}.
+
+stopped(A, Thrown, Obj, Idx) ->
+    Walk = {?ARC_ITER, Obj, Idx + 1, none, ?VIEW_VALUES},
+    erlang:error(?JS_THROW('arc@rt@lang':iter_close(A, Walk, true), Thrown)).
+
+%% for an object that has no elements, as long as neither it nor what it inherits from
+%% changes
+like(End, End, _, _, Acc, A, _) -> {End, Acc, A};
+like(End, Idx, Run, F, Acc, A, Calls) ->
+    ?R_OF([undefined, Idx]),
+    case A1 of
+        #agent{cells = Cells} when Cells =:= Run#run.cells ->
+            like(End, Idx + 1, Run, F1, [R | Acc], A1, Calls);
+        #agent{cells = Cells} ->
+            #run{cell = [Cell, Above | AboveCell]} = Run,
+            case arena_get(Obj, Cells) =:= Cell andalso arena_get(Above, Cells) =:= AboveCell of
+                true -> like(End, Idx + 1, Run, F1, [R | Acc], A1, Calls);
+                false -> {Idx + 1, [R | Acc], A1}
+            end
+    end.
 
 until(?HERE(V)) when V =/= ?ELEMS_HOLE ->
     ?R_OF([V, Idx, Obj]),

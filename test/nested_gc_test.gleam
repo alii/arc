@@ -163,6 +163,8 @@ pub fn a_long_run_of_short_callbacks_keeps_what_it_gave_test() {
            right: list.reduceRight((all, i) => junk([all, i]), null)[0][0][1] === 2,
            find: list.map(i => ({ i })).find(o => junk(o).i === 2900).i === 2900,
            flat: list.flatMap(i => junk([{ i }, { i }])).every((o, i) => o.i === i >> 1),
+           flatter: list.slice(0, 900).flatMap(i => junk(few.concat(few, few, few, few).map((_, j) => ({ i: i * 35 + j })))).every((o, i) => junk(o).i === i),
+           like: Array.from({ length: 3000 }, (_, i) => junk({ v: { i } })).every((o, i) => junk(o).v.i === i),
            from: Array.from(list, i => junk({ v: { i } })).every((o, i) => junk(o).v.i === i),
            walked: Array.from(list.values(), i => junk({ v: { i } })).every((o, i) => o.v.i === i),
            groups: Map.groupBy(list, i => junk(few[i % 7])).get(few[3])[2] === 17,

@@ -694,7 +694,8 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                Which =:= array_prototype_for_each; Which =:= array_prototype_reduce;
                Which =:= array_prototype_some; Which =:= array_prototype_every;
                Which =:= array_prototype_find; Which =:= array_prototype_find_index;
-               Which =:= array_prototype_sort; Which =:= array_prototype_to_sorted ->
+               Which =:= array_prototype_sort; Which =:= array_prototype_to_sorted;
+               Which =:= array_prototype_flat_map; Which =:= array_from ->
             ?NATIVELY(A1, arc_interp_each_ffi:call(Which, A1, Token, This, Args),
                       call_general(Fn, St, ?ENV, Site, Args, This));
         _ when Which =:= array_prototype_values; Which =:= array_prototype_keys;
