@@ -99,13 +99,17 @@ diff_changed([_ | _] = Old, [_ | _] = New, Acc) when length(Old) > 0, length(New
     Length = length(New),
     diff_list(Old, New, Length - length(Old), Length, Acc);
 diff_changed(Old, New, Acc) when is_map(Old), is_map(New) ->
-    maps:fold(fun(K, V, A) ->
-                  case Old of
-                      #{K := OV} -> diff_refs(OV, V, A);
-                      _ -> push_refs(V, push_refs(K, A))
-                  end
-              end, [-map_size(New) - 1 | Acc], New);
+    diff_map(maps:next(maps:iterator(New)), Old, [-map_size(New) - 1 | Acc]);
 diff_changed(_, New, Acc) -> push_refs(New, Acc).
+
+diff_map({K, V, Rest}, Old, Acc) ->
+    Acc1 = case Old of
+        #{K := V} -> Acc;
+        #{K := OV} -> diff_changed(OV, V, Acc);
+        _ -> push_refs(V, push_refs(K, Acc))
+    end,
+    diff_map(?NEXT_ENTRY(Rest), Old, Acc1);
+diff_map(none, _, Acc) -> Acc.
 
 %% a list mostly grows or shrinks at the front, and then is only measured, which
 %% is far quicker than going through it
