@@ -1,0 +1,58 @@
+import spark/builtin.{type Builtin, Builtin}
+import spark/js
+
+/// node:stream/iter: streams as plain iterables of batches of bytes. Like node,
+/// the loader only gives it to a program with `--experimental-stream-iter`
+pub fn builtin() -> Builtin(host) {
+  Builtin(
+    specifier: "node:stream/iter",
+    source: js.stream_iter,
+    natives: fn(_io) { [] },
+    dependencies: [
+      "spark:internal", "spark:encoding", "spark:dom_events", "node:buffer",
+      "node:stream", "node:util",
+    ],
+    optional: [],
+    exports: [
+      "Stream",
+      "toStreamable",
+      "toAsyncStreamable",
+      "broadcastProtocol",
+      "shareProtocol",
+      "shareSyncProtocol",
+      "drainableProtocol",
+      "push",
+      "duplex",
+      "from",
+      "fromSync",
+      "pull",
+      "pullSync",
+      "pipeTo",
+      "pipeToSync",
+      "bytes",
+      "text",
+      "arrayBuffer",
+      "array",
+      "bytesSync",
+      "textSync",
+      "arrayBufferSync",
+      "arraySync",
+      "merge",
+      "broadcast",
+      "Broadcast",
+      "share",
+      "shareSync",
+      "Share",
+      "SyncShare",
+      "tap",
+      "tapSync",
+      "ondrain",
+      "fromReadable",
+      "fromWritable",
+      "toReadable",
+      "toReadableSync",
+      "toWritable",
+    ],
+    globals: [],
+  )
+}

@@ -18,7 +18,6 @@ import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/io as console
 import gleam/list
-import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import simplifile
@@ -309,12 +308,13 @@ fn in_node(node: String, page: Page) -> #(Result(Nil, String), BitArray) {
 }
 
 fn in_spark() -> Runner {
-  let assert Ok(compiled) = spark.compile(program.blank_engine())
-  run_page(share(compiled), _)
+  let assert Ok(platform) = machine.platform()
+  let prepared = program.prepare(machine.this_machine(platform))
+  run_page(share(prepared), _)
 }
 
 fn run_page(
-  compiled: fn() -> spark.Compiled(Nil),
+  prepared: fn() -> spark.Prepared(Nil),
   page: Page,
 ) -> #(Result(Nil, String), BitArray) {
   let events = process.new_subject()
@@ -341,7 +341,7 @@ fn run_page(
   let pid =
     process.spawn_unlinked(fn() {
       limit_heap(2000)
-      case program.run(Some(compiled()), program) {
+      case program.run(prepared(), program) {
         Ok(Nil) -> Nil
         Error(error) -> {
           let message = spark.start_error_message(error)

@@ -78,9 +78,7 @@ const shims = {
     return { Event: found.Event, ...found.internals };
   },
   "internal/process/task_queues": () => ({
-    queueMicrotask: (callback) => {
-      Promise.resolve().then(callback);
-    },
+    queueMicrotask: loop.enqueueMicrotask,
   }),
   async_hooks: () => require("node:async_hooks"),
 };
@@ -1218,10 +1216,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error("no module " + name + " in this port");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,

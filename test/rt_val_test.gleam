@@ -1,8 +1,9 @@
+import arc/bytecode/symbol.{SymIterator, UserSymbol, WellKnownSymbol}
+import arc/rt/arena
 import arc/rt/types.{
-  Handle, JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull,
-  KNum, KStr, KSym, KTdz, KUndef, SymIterator, UserSymbol, WellKnownSymbol,
-  classify, mk_bigint, mk_bool, mk_int, mk_null, mk_number, mk_object, mk_string,
-  mk_symbol, mk_tdz, mk_undefined,
+  JFloat, JInt, JNan, JNegInf, JPosInf, KBig, KBool, KHandle, KNull, KNum, KStr,
+  KSym, KTdz, KUndef, classify, handle_at, mk_bigint, mk_bool, mk_int, mk_null,
+  mk_number, mk_object, mk_string, mk_symbol, mk_tdz, mk_undefined,
 }
 import gleam/option.{None, Some}
 
@@ -91,12 +92,12 @@ pub fn symbol_well_known_round_trips_test() {
 }
 
 pub fn handle_round_trips_test() {
-  let h = Handle(id: 5)
+  let h = handle_at(arena.first_id + 5)
   assert classify(mk_object(h)) == KHandle(h)
 }
 
-pub fn handle_zero_round_trips_test() {
-  let h = Handle(id: 0)
+pub fn the_first_handle_round_trips_test() {
+  let h = handle_at(arena.first_id)
   assert classify(mk_object(h)) == KHandle(h)
 }
 

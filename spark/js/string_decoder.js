@@ -5,6 +5,7 @@
 
 const errors = require("spark:errors");
 const { Buffer } = require("node:buffer");
+const { wholeText } = native;
 
 function normalizeEncoding(enc) {
   if (enc == null || enc === "utf8" || enc === "utf-8") return "utf8";
@@ -90,8 +91,14 @@ function hold(state, data, from, count) {
 }
 
 function decode(state, view) {
-  const data = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   const encoding = encodings[state[kEncodingField]];
+  // most chunks neither begin nor end inside a character
+  if (state[kMissingBytes] === 0) {
+    const text = wholeText(view, encoding);
+    if (text !== undefined) return text;
+  }
+
+  const data = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   if (encoding === "ascii" || encoding === "hex" || encoding === "latin1") {
     return makeString(data, encoding);
   }
@@ -339,10 +346,7 @@ function own(name) {
 // lets other ports load the files here, but not the stand-ins, which only
 // answer this port's own requires
 function shared(name) {
-  if (!Object.hasOwn(files, name)) {
-    throw new Error("no module " + name + " in this port");
-  }
-  return own(name);
+  return Object.hasOwn(files, name) ? own(name) : undefined;
 }
 
 // the files here call this as require. It tries this file's modules first,
