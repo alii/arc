@@ -53,7 +53,7 @@ from_text_of(Bin, {?STR_TAG, Bin, _, _} = A, _) -> A;
 from_text_of(Bin, _, _) -> from_text(Bin).
 
 %% text that isn't all ascii, where the first Ascii bytes are
-tag(Bin, _) when byte_size(Bin) =< ?STRIDE ->
+tag(Bin, _) when is_binary(Bin), byte_size(Bin) =< ?STRIDE ->
     case narrow_length(Bin, 0) of
         wide -> wide_tag(Bin, count(Bin, byte_size(Bin), 0), 0, []);
         Len -> {?STR_TAG, Bin, Len, 0}
@@ -194,7 +194,7 @@ pack([D, C, B, A | More]) ->
 %% the text, with U+FFFD for half a surrogate pair by itself. so it is valid utf-8, and
 %% anything can take it
 text({?STR_TAG, B, _, {half, _}}) -> arc_rt_wtf8_ffi:valid(B);
-text({?STR_TAG, B, _, _}) -> B;
+text({?STR_TAG, B, _, _}) when is_binary(B) -> B;
 text(B) when is_binary(B) -> B.
 
 %% the same with a codepoint of its own for each half, for who tells texts apart
@@ -202,7 +202,7 @@ distinct_text({?STR_TAG, B, _, {half, _}}) -> element(1, arc_rt_wtf8_ffi:stand_i
 distinct_text(S) -> text(S).
 
 %% the text with its halves, for who knows of them
-wtf8({?STR_TAG, B, _, _}) -> B;
+wtf8({?STR_TAG, B, _, _}) when is_binary(B) -> B;
 wtf8(B) when is_binary(B) -> B.
 
 is_well_formed({?STR_TAG, B, _, {half, _}}) -> arc_rt_wtf8_ffi:half_at(B, 0) =:= none;
@@ -249,7 +249,7 @@ is_halfway(B, Off) ->
 
 %% byte offset of unit I, 0 =< I =< len
 byte_offset(B, I) when is_binary(B) -> I;
-byte_offset({?STR_TAG, B, I, _}, I) -> byte_size(B);
+byte_offset({?STR_TAG, B, I, _}, I) when is_binary(B) -> byte_size(B);
 byte_offset({?STR_TAG, B, _, {_, Index}}, I) ->
     Place = place(Index, I),
     Base = ?PLACE_BASE(Place),
@@ -279,7 +279,7 @@ skip(<<_, R/binary>>, N, Off) -> skip(R, N - 1, Off + 1).
 
 %% the text from a byte offset, both ends where a unit begins
 byte_slice(B, Off, Size) when is_binary(B) -> ?PIECE(B, Off, Size);
-byte_slice({?STR_TAG, B, _, _} = S, 0, Size) when Size =:= byte_size(B) -> S;
+byte_slice({?STR_TAG, B, _, _} = S, 0, Size) when is_binary(B), Size =:= byte_size(B) -> S;
 byte_slice({?STR_TAG, B, _, {_, _}}, Off, Size) when Size =< ?OWN_INDEX ->
     from_text(arc_rt_wtf8_ffi:part(B, Off, Off + Size));
 byte_slice({?STR_TAG, B, _, _}, Off, Size) when Size =< ?OWN_INDEX ->
@@ -296,7 +296,7 @@ byte_slice({?STR_TAG, B, _, Index} = S, Off, Size) ->
     end.
 
 trim(B) when is_binary(B) -> arc_rt_utf8_ffi:trim_js_ws(B);
-trim({?STR_TAG, B, _, _} = S) ->
+trim({?STR_TAG, B, _, _} = S) when is_binary(B) ->
     From = arc_rt_utf8_ffi:trim_leading_js_ws(B),
     Kept = arc_rt_utf8_ffi:trim_trailing_js_ws(From),
     byte_slice(S, byte_size(B) - byte_size(From), byte_size(Kept)).
@@ -312,15 +312,15 @@ trim_end({?STR_TAG, B, _, _} = S) ->
 
 %% the index of the unit at a byte offset
 index_at(B, Off) when is_binary(B) -> Off;
-index_at({?STR_TAG, B, L, _}, Off) when Off =:= byte_size(B) -> L;
+index_at({?STR_TAG, B, L, _}, Off) when is_binary(B), Off =:= byte_size(B) -> L;
 index_at({?STR_TAG, B, _, {_, Index}}, Off) -> index_at(Index, B, Off);
 index_at({?STR_TAG, B, _, Index}, Off) -> index_at(Index, B, Off).
 
-index_at(Marks, B, Off) when is_binary(Marks) ->
+index_at(Marks, B, Off) when is_binary(Marks), is_binary(B) ->
     seek(Marks, Off, 0, 0, byte_size(Marks) div ?MARK_BYTES, byte_size(B), 4, B, 0, 0);
 index_at(Ascii, B, Off) when is_integer(Ascii) -> index_after(B, Off, Ascii, Ascii);
 index_at({Ascii, _, _, _}, _, Off) when Off =< Ascii -> Off;
-index_at({Ascii, First, Base, Marks}, B, Off) ->
+index_at({Ascii, First, Base, Marks}, B, Off) when is_binary(Marks), is_binary(B) ->
     case mark(Marks, 0) of
         Start when Off < Base + Start -> index_after(B, Off, Ascii, Ascii);
         Start ->
@@ -460,7 +460,7 @@ chars(<<>>) -> [].
 
 %% {some, {the codepoint at a byte offset of wtf-8 text as a string, the offset after it}}
 %% or none at its end or outside it
-char_at_offset(B, Off) when Off >= 0, Off < byte_size(B) ->
+char_at_offset(B, Off) when is_binary(B), Off >= 0, Off < byte_size(B) ->
     Char = case B of
         <<_:Off/binary, C/utf8, _/binary>> -> char(C);
         <<_:Off/binary, ?HALF(Hi, Lo), _/binary>> -> char(?HALF_OF(Hi, Lo))
@@ -524,7 +524,7 @@ split({?STR_TAG, B, _, _} = S, Sep, Lim) ->
                 Spans -> between(B, 0, Spans)
             end,
             arc_tree_array_ffi:from_list(lists:sublist(Pieces, Lim));
-        false when byte_size(B) =< ?AT_ONCE; Lim =< ?FEW_PIECES ->
+        false when is_binary(B), byte_size(B) =< ?AT_ONCE; Lim =< ?FEW_PIECES ->
             arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)));
         false -> split_long(B, Strings, Sep, Lim)
     end.
@@ -728,13 +728,13 @@ concat(A, B) when is_binary(A), is_binary(B) -> ?JOINED(A, B);
 concat(<<>>, B) -> B;
 concat(A, <<>>) -> A;
 %% no half can meet another one in ascii
-concat({?STR_TAG, TA, LA, {Kind, Index} = Wide}, B) when is_binary(B) ->
+concat({?STR_TAG, TA, LA, {Kind, Index} = Wide}, B) when is_binary(TA), is_binary(B) ->
     Len = LA + byte_size(B),
     {?STR_TAG, ?JOINED(TA, B), Len, case next_mark(Index) of
         Next when Len =< ?STRIDE; Next > Len -> Wide;
         Next -> {Kind, extended(Index, TA, LA, B, Next)}
     end};
-concat(A, {?STR_TAG, TB, LB, {Kind, Index} = Wide}) when is_binary(A) ->
+concat(A, {?STR_TAG, TB, LB, {Kind, Index} = Wide}) when is_binary(A), is_binary(TB) ->
     LA = byte_size(A),
     {?STR_TAG, ?JOINED(A, TB), LA + LB, case LA + LB =< ?STRIDE of
         true -> Wide;
@@ -742,7 +742,7 @@ concat(A, {?STR_TAG, TB, LB, {Kind, Index} = Wide}) when is_binary(A) ->
     end};
 concat({?STR_TAG, _, _, {_, _}} = A, B) -> wide_concat(A, B);
 concat(A, {?STR_TAG, _, _, {_, _}} = B) -> wide_concat(A, B);
-concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A) ->
+concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A), is_binary(TB) ->
     LA = byte_size(A),
     {?STR_TAG, ?JOINED(A, TB), LA + LB, case LA + LB =< ?STRIDE of
         true -> 0;
@@ -751,7 +751,7 @@ concat(A, {?STR_TAG, TB, LB, Index}) when is_binary(A) ->
 concat({?STR_TAG, TA, LA, Index}, B) when is_binary(B) ->
     added(TA, LA, Index, B, byte_size(B));
 concat({?STR_TAG, TA, LA, Index}, {?STR_TAG, TB, LB, IndexB})
-  when LA < LB, LA + LB > ?STRIDE, not is_integer(IndexB) ->
+  when is_binary(TA), is_binary(TB), LA < LB, LA + LB > ?STRIDE, not is_integer(IndexB) ->
     Text = ?JOINED(TA, TB),
     {?STR_TAG, Text, LA + LB, before(Index, TA, LA, IndexB, Text)};
 concat({?STR_TAG, TA, LA, Index}, {?STR_TAG, TB, LB, _}) -> added(TA, LA, Index, TB, LB).
@@ -782,7 +782,7 @@ narrowed(S) -> S.
 has_half({?STR_TAG, _, _, {half, _}}) -> true;
 has_half(_) -> false.
 
-added(TA, LA, Index, TB, LB) ->
+added(TA, LA, Index, TB, LB) when is_binary(TA), is_binary(TB) ->
     Text = ?JOINED(TA, TB),
     Len = LA + LB,
     {?STR_TAG, Text, Len, case next_mark(Index) of
@@ -806,7 +806,8 @@ extended(Index, TA, LA, TB, Next) ->
 %% the first unit that has no mark yet
 next_mark(Ascii) when is_integer(Ascii) -> Ascii + ?STRIDE;
 next_mark(Marks) when is_binary(Marks) -> byte_size(Marks) div ?MARK_BYTES * ?STRIDE;
-next_mark({_, First, _, Marks}) -> First + byte_size(Marks) div ?MARK_BYTES * ?STRIDE.
+next_mark({_, First, _, Marks}) when is_binary(Marks) ->
+    First + byte_size(Marks) div ?MARK_BYTES * ?STRIDE.
 
 indexed(0, 0, 0, Marks) -> Marks;
 indexed(Ascii, First, Base, Marks) -> {Ascii, First, Base, Marks}.
@@ -913,7 +914,7 @@ matches({?STR_TAG, B, _, {_, _}}, Needle, All) ->
     end;
 matches(Hay, Needle, All) -> sized(arc_rt_utf8_ffi:matches(wtf8(Hay), Needle, All), Needle).
 
-sized(Offs, Needle) ->
+sized(Offs, Needle) when is_binary(Needle) ->
     Size = byte_size(Needle),
     [{Off, Size} || Off <- Offs].
 

@@ -443,11 +443,11 @@ exec_answer(St, Cells, Compiled, S, {match, Whole, Groups} = Match) ->
     ?REGEXP:exec_with_names(matched(St, Cells, S, Match), Compiled, S, Whole, Groups).
 
 text(S) when is_binary(S) -> S;
-text({?STR_TAG, Text, _, _}) -> Text.
+text({?STR_TAG, Text, _, _}) when is_binary(Text) -> Text.
 
 %% where an index is in the text, or one past the end
 offset(S, I) when is_binary(S); I =:= 0 -> I;
-offset({?STR_TAG, Text, Length, _}, I) when I > Length -> byte_size(Text) + 1;
+offset({?STR_TAG, Text, Length, _}, I) when I > Length, is_binary(Text) -> byte_size(Text) + 1;
 offset(S, I) -> arc_rt_js_string_ffi:byte_offset(S, I).
 
 index_at(S, Offset) when is_binary(S) -> Offset;
@@ -573,7 +573,7 @@ wide(Text, [{match, {Start, Length} = Whole, Groups} | Spans], Fill, Most, From,
     end;
 wide(_, [], _, _, From, Acc) -> {ok, {From, Acc}}.
 
-filled(Fill, _, _, _, Room) when byte_size(Fill) =< Room -> Fill;
+filled(Fill, _, _, _, Room) when is_binary(Fill), byte_size(Fill) =< Room -> Fill;
 filled(Fill, _, _, _, _) when is_binary(Fill) -> too_long;
 filled(Segments, Text, Whole, Groups, Room) ->
     More = [wide_segment(Segment, Text, Whole, Groups) || Segment <- Segments],
@@ -584,7 +584,8 @@ filled(Segments, Text, Whole, Groups, Room) ->
 
 %% End is whole if Spans are all there are, or else part
 replace_spans(Text, [{match, {Start, Length}, _} | Spans], Replacement, Most, From, Acc, End)
-  when byte_size(Acc) + Start - From + byte_size(Replacement) =< Most ->
+  when is_binary(Acc), is_binary(Replacement),
+       byte_size(Acc) + Start - From + byte_size(Replacement) =< Most ->
     replace_spans(Text, Spans, Replacement, Most, Start + Length,
                   joined(Acc, Text, From, Start, Replacement), End);
 replace_spans(Text, [], _, Most, From, Acc, whole) -> rest_onto(Text, Most, From, Acc);
@@ -597,7 +598,8 @@ with_rest({?STR_TAG, Text, _, {_, _}}, Most, From, Acc) ->
     rest_onto(Rest, Most, 0, Acc);
 with_rest(S, Most, From, Acc) -> rest_onto(text(S), Most, From, Acc).
 
-rest_onto(Text, Most, From, Acc) when byte_size(Acc) + byte_size(Text) - From =< Most ->
+rest_onto(Text, Most, From, Acc)
+  when is_binary(Acc), is_binary(Text), byte_size(Acc) + byte_size(Text) - From =< Most ->
     {ok, joined(Acc, Text, From, byte_size(Text), <<>>)};
 rest_onto(_, _, _, _) -> {error, nil}.
 
@@ -661,7 +663,7 @@ wide_segment('after', Text, {Start, Length}, _) ->
     arc_rt_wtf8_ffi:part(Text, Start + Length, byte_size(Text)).
 
 fill_spans(Text, [{match, {Start, _} = Whole, Groups} | Spans], Segments, Most, From, Acc, End)
-  when byte_size(Acc) + Start - From =< Most ->
+  when is_binary(Acc), byte_size(Acc) + Start - From =< Most ->
     fill(Segments, Text, Whole, Groups, Spans, Segments, Most,
          joined(Acc, Text, From, Start, <<>>), End);
 fill_spans(Text, [], _, Most, From, Acc, whole) -> rest_onto(Text, Most, From, Acc);

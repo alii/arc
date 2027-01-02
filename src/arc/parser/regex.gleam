@@ -10,10 +10,10 @@ import arc/parser/regex_error.{
   InvalidGroupName, InvalidHexEscape, InvalidModifierFlags,
   InvalidNamedReference, InvalidPropertyName, InvalidUnicodeEscape,
   InvalidUnicodeEscapeValue, LoneClassBracket, LoneQuantifierBrackets,
-  MissingClosingParen, NothingToRepeat, OutOfOrderClassRange,
-  OutOfOrderQuantifier, PropertyOfStringsRequiresVFlag, RepeatedModifierFlag,
-  ReservedDoublePunctuator, UnmatchedParen, UnterminatedClass,
-  UnterminatedGroupName, UnterminatedRegex,
+  MissingClosingParen, NegatedClassOfStrings, NothingToRepeat,
+  OutOfOrderClassRange, OutOfOrderQuantifier, PropertyOfStringsRequiresVFlag,
+  RepeatedModifierFlag, ReservedDoublePunctuator, UnmatchedParen,
+  UnterminatedClass, UnterminatedGroupName, UnterminatedRegex,
 }
 import gleam/bit_array
 import gleam/bool
@@ -91,9 +91,14 @@ pub fn ordered_flags(flags: String) -> String {
   case are_in_order(<<flags:utf8>>) {
     True -> flags
     False ->
-      string.to_graphemes(flags)
-      |> list.sort(string.compare)
-      |> string.concat
+      string.to_utf_codepoints(flags)
+      |> list.sort(fn(a, b) {
+        int.compare(
+          string.utf_codepoint_to_int(a),
+          string.utf_codepoint_to_int(b),
+        )
+      })
+      |> string.from_utf_codepoints
   }
 }
 
@@ -181,10 +186,7 @@ pub fn validate_pattern(
     )
   use #(stop, _names) <- result.try(parse_disjunction(ctx, start))
   use <- bool.guard(stop < end, Error(UnmatchedParen(stop)))
-  case ctx.mode {
-    UnicodeSets -> check_v_mode_property_escapes(ctx, start, [])
-    Legacy | Unicode -> Ok(Nil)
-  }
+  Ok(Nil)
 }
 
 fn byte_range(bytes: BitArray, start: Int, end: Int) -> BitArray {
@@ -493,8 +495,8 @@ fn parse_term(
       }
     Some("(") -> parse_group(ctx, pos)
     Some("[") -> {
-      use pos2 <- result.map(parse_class(ctx, pos + 1))
-      ParsedTerm(pos2, [], AtomTerm)
+      use class <- result.map(parse_class(ctx, pos + 1))
+      ParsedTerm(class.after, [], AtomTerm)
     }
     Some("*") | Some("+") | Some("?") -> Error(NothingToRepeat(pos))
     Some("{") if strict -> Error(LoneQuantifierBrackets(pos))
@@ -684,7 +686,8 @@ fn parse_atom_escape(
 
 type ClassAtom {
   ClassCharacter(after: Int, value: Int)
-  CharacterClassEscape(after: Int)
+  // strings is whether it may have one that isn't a character, as some do with v
+  CharacterClassEscape(after: Int, strings: Bool)
 }
 
 // escapes read the same in and out of a class, as in quickjs get_class_atom
@@ -709,14 +712,13 @@ fn parse_character_escape(
     | Ascii("s")
     | Ascii("S")
     | Ascii("w")
-    | Ascii("W") -> Ok(CharacterClassEscape(after: pos + 2))
+    | Ascii("W") -> Ok(CharacterClassEscape(after: pos + 2, strings: False))
     Ascii("p" as ch) | Ascii("P" as ch) ->
       case ctx.mode {
         Legacy -> char(pos + 2, ascii_code(ch))
         Unicode | UnicodeSets -> {
-          let allow_strings = ctx.mode == UnicodeSets
-          use len <- result.map(property_escape_length(ctx, pos, allow_strings:))
-          CharacterClassEscape(after: pos + len)
+          let allow_strings = ctx.mode == UnicodeSets && ch == "p"
+          property_escape(ctx, pos, allow_strings:)
         }
       }
     Ascii("f") -> char(pos + 2, 0x0C)
@@ -885,14 +887,26 @@ fn join_trailing_surrogate(
   }
 }
 
-fn parse_class(ctx: PatternContext, pos: Int) -> Result(Int, PatternError) {
-  let body_start = case ascii_at(ctx, pos) {
-    Some("^") -> pos + 1
-    _ -> pos
+fn parse_class(
+  ctx: PatternContext,
+  pos: Int,
+) -> Result(ClassAtom, PatternError) {
+  let negated = ascii_at(ctx, pos) == Some("^")
+  let body_start = case negated {
+    True -> pos + 1
+    False -> pos
   }
   case ctx.mode {
-    UnicodeSets -> skip_class_set(ctx, body_start, prev_atom: False)
-    Legacy | Unicode -> parse_class_ranges(ctx, body_start)
+    UnicodeSets ->
+      case parse_class_set(ctx, body_start, before: EmptySet, strings: False) {
+        Ok(CharacterClassEscape(strings: True, ..)) if negated ->
+          Error(NegatedClassOfStrings(pos))
+        class -> class
+      }
+    Legacy | Unicode -> {
+      use after <- result.map(parse_class_ranges(ctx, body_start))
+      CharacterClassEscape(after:, strings: False)
+    }
   }
 }
 
@@ -987,60 +1001,83 @@ fn parse_class_escape(
   }
 }
 
-// a v flag class is only skipped, matching validates it later
-fn skip_class_set(
+type ClassSet {
+  EmptySet
+  // one operand, which an operator can follow
+  Single(ClassAtom)
+  // the last of several
+  Several(ClassAtom)
+  // the operands of an operator, which has to come before each further one
+  Operation(operator: String)
+}
+
+fn parse_class_set(
   ctx: PatternContext,
   pos: Int,
-  prev_atom prev_atom: Bool,
-) -> Result(Int, PatternError) {
-  use <- bool.guard(pos >= ctx.end, Error(UnterminatedClass(pos)))
-  let continue = fn(next_pos) { skip_class_set(ctx, next_pos, prev_atom: True) }
-  let operator = fn(allowed) {
-    case allowed {
-      True -> skip_class_set(ctx, pos + 2, prev_atom: False)
-      False -> Error(InvalidClassSetOperation(pos))
+  before set: ClassSet,
+  strings strings: Bool,
+) -> Result(ClassAtom, PatternError) {
+  let next = ascii_at(ctx, pos + 1)
+  case ascii_at(ctx, pos), set {
+    Some("]"), _ -> Ok(CharacterClassEscape(after: pos + 1, strings:))
+    Some("&" as ch), _ | Some("-" as ch), _ if next == Some(ch) -> {
+      let goes_on = case set {
+        Single(_) -> True
+        Operation(operator) -> operator == ch
+        EmptySet | Several(_) -> False
+      }
+      let three = ch == "&" && ascii_at(ctx, pos + 2) == Some("&")
+      use <- bool.guard(!goes_on || three, Error(InvalidClassSetOperation(pos)))
+      use atom <- result.try(parse_class_set_atom(ctx, pos + 2))
+      let strings = strings && { ch == "-" || has_strings(atom) }
+      parse_class_set(ctx, atom.after, before: Operation(ch), strings:)
+    }
+    Some("-"), Single(low) | Some("-"), Several(low) -> {
+      use high <- result.try(parse_class_set_atom(ctx, pos + 1))
+      use Nil <- result.try(check_range(ctx, low, high, pos))
+      let range = CharacterClassEscape(after: high.after, strings: False)
+      parse_class_set(ctx, high.after, before: Several(range), strings:)
+    }
+    _, Operation(_) if pos < ctx.end -> Error(InvalidClassSetOperation(pos))
+    _, _ -> {
+      use atom <- result.try(parse_class_set_atom(ctx, pos))
+      let set = case set {
+        EmptySet -> Single(atom)
+        Single(_) | Several(_) | Operation(_) -> Several(atom)
+      }
+      let strings = strings || has_strings(atom)
+      parse_class_set(ctx, atom.after, before: set, strings:)
     }
   }
+}
+
+fn has_strings(atom: ClassAtom) -> Bool {
+  case atom {
+    CharacterClassEscape(strings:, ..) -> strings
+    ClassCharacter(..) -> False
+  }
+}
+
+fn parse_class_set_atom(
+  ctx: PatternContext,
+  pos: Int,
+) -> Result(ClassAtom, PatternError) {
   let next = ascii_at(ctx, pos + 1)
-  let after_next = ascii_at(ctx, pos + 2)
   case ascii_at(ctx, pos) {
-    Some("]") -> Ok(pos + 1)
-    Some("[") -> {
-      let nested_start = case next {
-        Some("^") -> pos + 2
-        _ -> pos + 1
-      }
-      use after <- result.try(skip_class_set(
-        ctx,
-        nested_start,
-        prev_atom: False,
-      ))
-      continue(after)
-    }
+    Some("[") -> parse_class(ctx, pos + 1)
     Some("\\") ->
-      case next, after_next {
-        Some("p"), Some("{")
-        | Some("P"), Some("{")
-        | Some("q"), Some("{")
-        | Some("u"), Some("{")
-        -> result.try(skip_to_close_brace(ctx, pos + 3), continue)
-        Some("p"), _ | Some("P"), _ | Some("q"), _ | Some("u"), _ ->
-          continue(pos + 2)
-        _, _ -> continue(pos + 1 + char_width_at(ctx, pos + 1))
-      }
-    Some("&") if next == Some("&") ->
-      operator(
-        prev_atom
-        && after_next != Some("]")
-        && after_next != Some("&")
-        && pos + 2 < ctx.end,
-      )
-    Some("-") if next == Some("-") ->
-      operator(prev_atom && after_next != Some("]") && pos + 2 < ctx.end)
-    Some("-") ->
-      case prev_atom && next != Some("]") && pos + 1 < ctx.end {
-        True -> skip_class_set(ctx, pos + 1, prev_atom: False)
-        False -> Error(InvalidClassCharacter(pos))
+      case next {
+        Some("q") ->
+          case ascii_at(ctx, pos + 2) {
+            Some("{") -> parse_class_strings(ctx, pos + 3, 0, strings: False)
+            _ -> Error(InvalidClassEscape(pos))
+          }
+        Some(ch) ->
+          case is_class_set_escape(ch) {
+            True -> Ok(ClassCharacter(after: pos + 2, value: ascii_code(ch)))
+            False -> parse_class_escape(ctx, pos)
+          }
+        None -> parse_class_escape(ctx, pos)
       }
     Some(ch) ->
       case is_class_set_syntax_char(ch) {
@@ -1048,21 +1085,32 @@ fn skip_class_set(
         False ->
           case is_class_set_reserved_punctuator(ch) && next == Some(ch) {
             True -> Error(ReservedDoublePunctuator(pos))
-            False -> continue(pos + 1)
+            False -> parse_class_atom(ctx, pos)
           }
       }
-    None -> continue(pos + char_width_at(ctx, pos))
+    None -> parse_class_atom(ctx, pos)
   }
 }
 
-fn skip_to_close_brace(
+// what a \q{ has, where length is how long the alternative at pos is up to there
+fn parse_class_strings(
   ctx: PatternContext,
   pos: Int,
-) -> Result(Int, PatternError) {
-  use <- bool.guard(pos >= ctx.end, Error(UnterminatedClass(pos)))
+  length: Int,
+  strings strings: Bool,
+) -> Result(ClassAtom, PatternError) {
+  let strings_by_now = strings || length != 1
   case ascii_at(ctx, pos) {
-    Some("}") -> Ok(pos + 1)
-    _ -> skip_to_close_brace(ctx, pos + 1)
+    Some("}") ->
+      Ok(CharacterClassEscape(after: pos + 1, strings: strings_by_now))
+    Some("|") -> parse_class_strings(ctx, pos + 1, 0, strings: strings_by_now)
+    _ ->
+      case parse_class_set_atom(ctx, pos) {
+        Ok(ClassCharacter(after:, ..)) ->
+          parse_class_strings(ctx, after, length + 1, strings:)
+        Ok(CharacterClassEscape(..)) -> Error(InvalidClassCharacter(pos))
+        error -> error
+      }
   }
 }
 
@@ -1088,6 +1136,15 @@ fn is_class_set_reserved_punctuator(ch: String) -> Bool {
   case ch {
     "&" | "!" | "#" | "$" | "%" | "*" | "+" | "," | "." -> True
     ":" | ";" | "<" | "=" | ">" | "?" | "@" | "^" | "`" | "~" -> True
+    _ -> False
+  }
+}
+
+// §22.2.1 ClassSetReservedPunctuator, which a backslash can go before
+fn is_class_set_escape(ch: String) -> Bool {
+  case ch {
+    "&" | "-" | "!" | "#" | "%" | "," | ":" -> True
+    ";" | "<" | "=" | ">" | "@" | "`" | "~" -> True
     _ -> False
   }
 }
@@ -1179,11 +1236,11 @@ fn skip_property_chars(ctx: PatternContext, pos: Int) -> Int {
   }
 }
 
-fn property_escape_length(
+fn property_escape(
   ctx: PatternContext,
   pos: Int,
   allow_strings allow_strings: Bool,
-) -> Result(Int, PatternError) {
+) -> Result(ClassAtom, PatternError) {
   let invalid = Error(InvalidPropertyName(pos))
   use <- bool.guard(ascii_at(ctx, pos + 2) != Some("{"), invalid)
   let name_start = pos + 3
@@ -1192,7 +1249,10 @@ fn property_escape_length(
   case ascii_at(ctx, name_end) {
     Some("}") ->
       case classify_lone(name), allow_strings {
-        ValidProperty, _ | StringsProperty, True -> Ok(name_end + 1 - pos)
+        ValidProperty, _ ->
+          Ok(CharacterClassEscape(after: name_end + 1, strings: False))
+        StringsProperty, True ->
+          Ok(CharacterClassEscape(after: name_end + 1, strings: True))
         StringsProperty, False -> Error(PropertyOfStringsRequiresVFlag(pos))
         InvalidProperty, _ -> invalid
       }
@@ -1203,35 +1263,11 @@ fn property_escape_length(
         bytes.unsafe_slice(ctx.bytes, value_start, value_end - value_start)
       use <- bool.guard(ascii_at(ctx, value_end) != Some("}"), invalid)
       case classify_pair(name, value) {
-        ValidProperty -> Ok(value_end + 1 - pos)
+        ValidProperty ->
+          Ok(CharacterClassEscape(after: value_end + 1, strings: False))
         StringsProperty | InvalidProperty -> invalid
       }
     }
     _ -> invalid
-  }
-}
-
-// \p of strings is only allowed outside negated classes
-fn check_v_mode_property_escapes(
-  ctx: PatternContext,
-  pos: Int,
-  class_negations: List(Bool),
-) -> Result(Nil, PatternError) {
-  use <- bool.guard(pos >= ctx.end, Ok(Nil))
-  let continue = fn(next_pos, class_negations) {
-    check_v_mode_property_escapes(ctx, next_pos, class_negations)
-  }
-  case ascii_at(ctx, pos), ascii_at(ctx, pos + 1) {
-    Some("\\"), Some("p" as ch) | Some("\\"), Some("P" as ch) -> {
-      let in_negated_class = list.contains(class_negations, True)
-      let allow_strings = ch == "p" && !in_negated_class
-      use len <- result.try(property_escape_length(ctx, pos, allow_strings:))
-      continue(pos + len, class_negations)
-    }
-    Some("\\"), _ -> continue(pos + 2, class_negations)
-    Some("["), Some("^") -> continue(pos + 2, [True, ..class_negations])
-    Some("["), _ -> continue(pos + 1, [False, ..class_negations])
-    Some("]"), _ -> continue(pos + 1, list.drop(class_negations, 1))
-    _, _ -> continue(pos + 1, class_negations)
   }
 }

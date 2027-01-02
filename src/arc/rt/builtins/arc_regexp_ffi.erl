@@ -58,42 +58,153 @@ compile(Written, Flags) ->
     NL = newline_mode(Flags),
     CI = lists:member(caseless, Opts),
     {GroupCount, Names} = count_groups(Pattern, false, 0, []),
-    ByName = index_by_name(Names),
-    Translated = fun(Halves) ->
-        Body = tr(Pattern, false, [NL], {Mode, CI, ByName, Halves}, []),
-        iolist_to_binary([leading_star_prefix(Pattern, NL) | Body])
+    Groups = {GroupCount, index_by_name(Names)},
+    Case = if not CI -> false; Mode =:= none -> apart; true -> true end,
+    Prefix = [["(?r)" || Case =:= apart] | leading_star_prefix(Pattern, NL)],
+    %% a class of the v flag has others in it, and can take nothing or more than one
+    Differs = Mode =:= v orelse can_differ(Pattern),
+    Grouped = case Mode of
+        v -> Pattern;
+        _ -> arc_regexp_words_ffi:grouped(Pattern, CI)
     end,
-    Program = case matchers(Mode, Translated, Opts) of
-        {ok, MP, units} ->
+    Compiled = fun(Halves) ->
+        Body = iolist_to_binary(tr(Grouped, false, [NL], {Mode, CI, Groups, Halves}, [])),
+        {Body, matcher(Prefix, Body, Opts, Case, Differs, GroupCount)}
+    end,
+    Program = case matchers(Mode, Compiled) of
+        {ok, Matcher, units} ->
             Wide = case wide_reading(Pattern) of
-                character -> MP;
-                loops -> {loops, MP};
+                character -> Matcher;
+                loops -> {loops, Matcher};
                 units -> units
             end,
-            {MP, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check(), Wide};
-        {ok, MP, Wide} ->
-            {MP, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check(), Wide};
-        %% a pattern pcre won't take matches nothing
+            {Matcher, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check(), Wide};
+        {ok, Matcher, Wide} ->
+            {Matcher, arc_regexp_short_ffi:compile(Pattern, Flags), can_skip_check(), Wide};
+        %% a pattern that neither pcre nor arc_regexp_exact_ffi takes matches nothing
         {error, _Reason} -> never
     end,
     {Program, GroupCount, Names}.
 
-matchers(Mode, Translated, Opts) ->
-    WithHalves = Translated(stand_ins),
-    case re:compile(WithHalves, Opts) of
-        {ok, MP} when Mode =:= none -> {ok, MP, units};
-        {ok, MP} ->
+matchers(Mode, Compiled) ->
+    case Compiled(stand_ins) of
+        {_, {ok, Matcher}} when Mode =:= none -> {ok, Matcher, units};
+        {WithHalves, {ok, Matcher}} ->
             %% the stand-ins are all there is to tell the two apart by
             case binary:match(WithHalves, [<<"\\x{10D">>, <<"\\x{10E000}">>]) of
-                nomatch -> {ok, MP, MP};
+                nomatch -> {ok, Matcher, Matcher};
                 _ ->
-                    case re:compile(Translated(absent), Opts) of
-                        {ok, WithNone} -> {ok, WithNone, MP};
-                        {error, _} = Error -> Error
+                    case Compiled(absent) of
+                        {_, {ok, WithNone}} -> {ok, WithNone, Matcher};
+                        {_, {error, _} = Error} -> Error
                     end
             end;
+        {_, {error, _} = Error} -> Error
+    end.
+
+%% A matcher is one of pcre's, {exact, Exact} for a pattern that only arc_regexp_exact_ffi
+%% can do, or {spans, Matcher, Wrong, Exact} where pcre finds the match, but may be wrong in
+%% what the groups in Wrong have
+matcher(Prefix, Pattern, Opts, Case, false, GroupCount) ->
+    case re:compile([Prefix | Pattern], Opts) of
+        {ok, _} = Ok -> Ok;
+        %% it has a limit for how long a pattern is and how often a loop goes round
+        {error, _} -> matcher(Prefix, Pattern, Opts, Case, true, GroupCount)
+    end;
+matcher(Prefix, Pattern, Opts, Case, true, GroupCount) ->
+    case arc_regexp_exact_ffi:read(Pattern, Case) of
+        {ok, Ways} ->
+            case arc_regexp_exact_ffi:kind(Ways) of
+                {finds, Refs, Wrong} ->
+                    Checked = arc_regexp_exact_ffi:with_checked_refs(Pattern, Refs),
+                    found_by(re:compile([Prefix | Checked], Opts), Wrong, Ways, GroupCount);
+                other -> exact(Ways, GroupCount)
+            end;
+        {error, _} -> re:compile([Prefix | Pattern], Opts)
+    end.
+
+found_by({ok, _} = Ok, [], _, _) -> Ok;
+found_by({ok, Matcher}, Wrong, Ways, GroupCount) ->
+    case exact(Ways, GroupCount) of
+        {ok, {exact, Exact}} -> {ok, {spans, Matcher, Wrong, Exact}};
+        {error, _} = Error -> Error
+    end;
+found_by({error, _}, _, Ways, GroupCount) -> exact(Ways, GroupCount).
+
+exact(Ways, GroupCount) ->
+    case arc_regexp_exact_ffi:compile(Ways, GroupCount) of
+        {ok, Exact} -> {ok, {exact, Exact}};
         {error, _} = Error -> Error
     end.
+
+%% Whether pcre may do otherwise than js, in doubt true. That takes a backreference, a group
+%% in a lookbehind or a loop, or a loop over what can take nothing. Takes is whether the way
+%% so far has to take something, None whether one before it in the same group may take
+%% nothing, and Groups whether there are groups in this one
+can_differ(Pattern) -> can_differ(Pattern, false, false, false, []).
+
+can_differ(<<$\\, C, R/binary>>, Takes, None, Groups, Around) ->
+    if
+        C >= $1, C =< $9; C =:= $k -> true;
+        C =:= $b; C =:= $B -> can_differ(R, Takes, None, Groups, Around);
+        C =:= $x; C =:= $u; C =:= $c; C =:= $p; C =:= $P; C =:= $0 ->
+            R1 = after_escape(R),
+            can_differ(R1, Takes orelse takes(R) andalso takes(R1), None, Groups, Around);
+        true -> can_differ(R, Takes orelse takes(R), None, Groups, Around)
+    end;
+can_differ(<<$[, R/binary>>, Takes, None, Groups, Around) ->
+    R1 = after_class(R),
+    can_differ(R1, Takes orelse takes(R1), None, Groups, Around);
+can_differ(<<$|, R/binary>>, Takes, None, Groups, Around) ->
+    can_differ(R, false, None orelse not Takes, Groups, Around);
+can_differ(<<$(, R/binary>>, Takes, None, Groups, Around) ->
+    {Kind, R1} = case R of
+        <<"?:", Body/binary>> -> {ways, Body};
+        <<"?", C, Body/binary>> when C =:= $=; C =:= $! -> {ahead, Body};
+        <<"?<", C, Body/binary>> when C =:= $=; C =:= $! -> {behind, Body};
+        <<"?<", Name/binary>> -> {group, element(2, take_group_name(Name))};
+        <<"?", Modifiers/binary>> -> {ways, lists:last(binary:split(Modifiers, <<$:>>))};
+        _ -> {group, R}
+    end,
+    can_differ(R1, false, false, false, [{Kind, Takes, None, Groups} | Around]);
+can_differ(<<$), R/binary>>, Takes, None, Groups, [{Kind, Takes1, None1, Groups1} | Around]) ->
+    Takes2 = Takes andalso not None andalso (Kind =:= ways orelse Kind =:= group),
+    Groups2 = Groups orelse Kind =:= group,
+    Differs = Groups andalso Kind =:= behind orelse case R of
+        <<$?, _/binary>> -> not Takes2;
+        <<C, _/binary>> when C =:= $*; C =:= $+; C =:= ${ -> Groups2 orelse not Takes2;
+        _ -> false
+    end,
+    Differs orelse can_differ(R, Takes1 orelse Takes2 andalso takes(R), None1,
+                              Groups1 orelse Groups2, Around);
+can_differ(<<${, C, R/binary>>, Takes, None, Groups, Around)
+  when C >= $0, C =< $9 ->
+    can_differ(after_brace(R), Takes, None, Groups, Around);
+can_differ(<<C, R/binary>>, Takes, None, Groups, Around)
+  when Takes; C =:= $*; C =:= $+; C =:= $?; C =:= $^; C =:= $$ ->
+    can_differ(R, Takes, None, Groups, Around);
+can_differ(<<_, R/binary>>, _, None, Groups, Around) ->
+    can_differ(R, takes(R), None, Groups, Around);
+can_differ(<<>>, _, _, _, _) -> false.
+
+%% whether a character has to be taken, by what comes after it or after its first byte
+takes(<<C, _/binary>>) when C =:= $*; C =:= $?; C >= 16#80, C < 16#C0 -> false;
+takes(<<"{0", _/binary>>) -> false;
+takes(_) -> true.
+
+after_escape(<<${, R/binary>>) -> after_brace(R);
+after_escape(R) -> after_word(R).
+
+after_word(<<C, R/binary>>)
+  when C >= $0, C =< $9; C >= $a, C =< $z; C >= $A, C =< $Z -> after_word(R);
+after_word(R) -> R.
+
+after_brace(R) -> lists:last(binary:split(R, <<$}>>)).
+
+after_class(<<$\\, _, R/binary>>) -> after_class(R);
+after_class(<<$], R/binary>>) -> R;
+after_class(<<_, R/binary>>) -> after_class(R);
+after_class(<<>>) -> <<>>.
 
 %% How a pattern without u or v can read a codepoint past U+FFFF:
 %%   character   as one character, since it passes it by
@@ -445,23 +556,28 @@ tr(<<$\\, $B, R/binary>>, false, MS, {Mode, _, _, _} = Env, Acc) ->
     W = word_atom(Mode),
     Src = ["(?:(?<=", W, ")(?=", W, ")|(?<!", W, ")(?!", W, "))"],
     tr(R, false, MS, Env, [Src | Acc]);
-tr(<<$\\, $k, $<, R/binary>> = In, false, MS, {_, _, ByName, _} = Env, Acc) ->
+tr(<<$\\, $k, $<, R/binary>>, false, MS, {_, _, {_, [_ | _] = ByName}, _} = Env, Acc) ->
     {Name, R2} = take_group_name(R),
-    case lists:keyfind(Name, 1, ByName) of
-        {_, [Idx]} ->
-            tr(R2, false, MS, Env, [["\\g{", integer_to_list(Idx), "}"] | Acc]);
-        {_, Idxs} ->
-            Refs = [["\\g{", integer_to_list(I), "}"] || I <- Idxs],
-            tr(R2, false, MS, Env, [["(?:", lists:join("|", Refs), ")"] | Acc]);
-        false ->
-            <<_:2/binary, R1/binary>> = In,
-            tr(R1, false, MS, Env, [<<"\\k">> | Acc])
+    {_, Idxs} = lists:keyfind(Name, 1, ByName),
+    %% at most one of them has a capture, and the others match nothing
+    Refs = case [backreference(Idx) || Idx <- Idxs] of
+        [Ref] -> Ref;
+        Several -> ["(?:", Several, ")"]
+    end,
+    tr(R2, false, MS, Env, [Refs | Acc]);
+tr(<<$\\, D, Digits/binary>> = In, false, MS, {Mode, _, {GroupCount, _}, _} = Env, Acc)
+  when D >= $1, D =< $9 ->
+    R = past_digits(Digits),
+    Size = byte_size(In) - byte_size(R) - 1,
+    case binary_to_integer(binary_part(In, 1, Size)) of
+        N when N =< GroupCount; Mode =/= none ->
+            tr(R, false, MS, Env, [backreference(N) | Acc]);
+        _ -> tr_old_escape(In, false, MS, Env, Acc)
     end;
-tr(<<$\\, C, R/binary>>, InClass, MS, Env, Acc)
-  when C =:= $v; C =:= $a; C =:= $e; C =:= $g;
-       C =:= $h; C =:= $H; C =:= $V; C =:= $R; C =:= $X; C =:= $N;
-       C =:= $z; C =:= $Z; C =:= $A; C =:= $G; C =:= $C; C =:= $K ->
-    tr(R, after_atom(InClass), MS, Env, [hex_escape(js_escape_cp(C)) | Acc]);
+tr(<<$\\, _, _/binary>> = In, InClass, MS, {none, _, _, _} = Env, Acc) ->
+    tr_old_escape(In, InClass, MS, Env, Acc);
+tr(<<$\\, $v, R/binary>>, InClass, MS, Env, Acc) ->
+    tr(R, after_atom(InClass), MS, Env, [hex_escape($\v) | Acc]);
 tr(<<$\\, C, R/binary>>, InClass, MS, Env, Acc) ->
     tr(R, after_atom(InClass), MS, Env, [<<$\\, C>> | Acc]);
 tr(<<$[, R/binary>>, false, MS, {v, CI, _, Halves} = Env, Acc) ->
@@ -480,14 +596,17 @@ tr(<<$[, R/binary>>, false, MS, Env, Acc) ->
     open_class(R, MS, Env, Acc);
 tr(<<$], R/binary>>, IC, MS, Env, Acc) when ?IN_CLASS(IC) ->
     tr(R, false, MS, Env, [$] | Acc]);
+%% pcre has names for classes that begin with one, as in [[:alpha:]]
+tr(<<$[, R/binary>>, _, MS, Env, Acc) ->
+    tr(R, atom, MS, Env, [<<"\\[">> | Acc]);
 %% group names live in Names, pcre only sees the index
 tr(<<$(, $?, $<, C, _/binary>> = In, false, [Cur | _] = MS, Env, Acc)
   when C =/= $=, C =/= $! ->
     <<_:3/binary, R/binary>> = In,
     {_Name, R2} = take_group_name(R),
     tr(R2, false, [Cur | MS], Env, [$( | Acc]);
-tr(<<$(, R/binary>>, false, [Cur | _] = MS, Env, Acc) ->
-    case take_modifiers(R, Cur) of
+tr(<<$(, R/binary>>, false, [Cur | _] = MS, {Mode, _, _, _} = Env, Acc) ->
+    case take_modifiers(R, Mode, Cur) of
         {ok, Src, Cur2, R2} ->
             tr(R2, false, [Cur2 | MS], Env, [[$( | Src] | Acc]);
         none ->
@@ -507,6 +626,12 @@ tr(<<$$, R/binary>>, false, [{false, _S} | _] = MS, Env, Acc) ->
     tr(R, false, MS, Env, ["\\z" | Acc]);
 tr(<<$$, R/binary>>, false, [{true, _S} | _] = MS, Env, Acc) ->
     tr(R, false, MS, Env, ["(?=[" ?JS_LT "]|\\z)" | Acc]);
+%% pcre takes {,2} and { 1, 2 } for loops
+tr(<<${, R/binary>>, false, MS, Env, Acc) ->
+    case is_times(R) of
+        true -> tr(R, false, MS, Env, [${ | Acc]);
+        false -> tr(R, false, MS, Env, [<<"\\{">> | Acc])
+    end;
 tr(In, InClass, MS, Env, Acc) ->
     case plain_len(In, 0) of
         0 ->
@@ -517,10 +642,56 @@ tr(In, InClass, MS, Env, Acc) ->
             tr(R, after_atom(InClass), MS, Env, [Run | Acc])
     end.
 
+is_times(<<D, R/binary>>) when D >= $0, D =< $9 ->
+    case past_digits(R) of
+        <<$}, _/binary>> -> true;
+        <<$,, R1/binary>> -> binary:first(<<(past_digits(R1))/binary, 0>>) =:= $};
+        _ -> false
+    end;
+is_times(_) -> false.
+
+backreference(N) -> ["\\g{", integer_to_list(N), "}"].
+
+tr_old_escape(<<$\\, C, R/binary>> = In, InClass, MS, Env, Acc) ->
+    case old_escape(In, ?IN_CLASS(InClass)) of
+        {V, R1} -> tr(R1, after_atom(InClass), MS, Env, [hex_escape(V) | Acc]);
+        none -> tr(R, after_atom(InClass), MS, Env, [<<$\\, C>> | Acc])
+    end.
+
+%% the character that an escape stands for without u or v, where a letter with no meaning
+%% is itself, and what comes after it. It is none if pcre reads the escape as js does
+old_escape(<<"\\c", C, R/binary>>, InClass)
+  when C >= $a, C =< $z; C >= $A, C =< $Z;
+       InClass, C >= $0, C =< $9; InClass, C =:= $_ ->
+    {C band 31, R};
+%% that is a backslash with a c after it
+old_escape(<<$\\, $c, _/binary>> = In, _) -> {$\\, binary_part(In, 1, byte_size(In) - 1)};
+old_escape(<<"\\x", A, B, R/binary>> = In, _) ->
+    case is_hex(A) andalso is_hex(B) of
+        true -> {list_to_integer([A, B], 16), R};
+        false -> {$x, binary_part(In, 2, byte_size(In) - 2)}
+    end;
+old_escape(<<$\\, A, B, C, R/binary>>, _)
+  when A >= $0, A =< $3, B >= $0, B =< $7, C >= $0, C =< $7 ->
+    {(A - $0) * 64 + (B - $0) * 8 + C - $0, R};
+old_escape(<<$\\, A, B, R/binary>>, _) when A >= $0, A =< $7, B >= $0, B =< $7 ->
+    {(A - $0) * 8 + B - $0, R};
+old_escape(<<$\\, A, R/binary>>, _) when A >= $0, A =< $7 -> {A - $0, R};
+old_escape(<<$\\, $v, R/binary>>, _) -> {$\v, R};
+old_escape(<<$\\, $B, R/binary>>, true) -> {$B, R};
+old_escape(<<$\\, C, _/binary>>, _)
+  when C =:= $b; C =:= $B; C =:= $d; C =:= $D; C =:= $f; C =:= $n; C =:= $r; C =:= $s;
+       C =:= $S; C =:= $t; C =:= $w; C =:= $W ->
+    none;
+old_escape(<<$\\, C, R/binary>>, _)
+  when C >= $a, C =< $z; C >= $A, C =< $Z; C =:= $8; C =:= $9 ->
+    {C, R};
+old_escape(_, _) -> none.
+
 %% bytes with no clause of their own in tr
 plain_len(<<C, R/binary>>, N)
   when C =/= $\\, C =/= $[, C =/= $], C =/= $(, C =/= $), C =/= $.,
-       C =/= $^, C =/= $$, C =/= $- ->
+       C =/= $^, C =/= $$, C =/= $-, C =/= ${ ->
     plain_len(R, N + 1);
 plain_len(_, N) ->
     N.
@@ -541,9 +712,6 @@ after_atom(_InClass) -> atom.
 after_class_item(false) -> false;
 after_class_item(_InClass) -> true.
 
-js_escape_cp($v) -> 16#0B;
-js_escape_cp(C) -> C.
-
 %% the first character of the range is the last of what there is
 translate_range_hi(L, MS, {Mode, _, _, Halves} = Env, [Last | _] = Acc) ->
     case range_end(L, Mode) of
@@ -553,14 +721,15 @@ translate_range_hi(L, MS, {Mode, _, _, Halves} = Env, [Last | _] = Acc) ->
 
 %% the codepoint that a range ends with, if that is written as an escape with a u or is
 %% past the halves of surrogate pairs
-range_end(<<$\\, $u, ${, _/binary>>, none) -> none;
+range_end(<<$\\, $u, ${, _/binary>> = In, none) -> {$u, binary_part(In, 2, byte_size(In) - 2)};
 range_end(<<$\\, $u, R/binary>>, Mode) ->
     case parse_uescape(R) of
         {ok, V, R1} when binary_part(R, 0, 1) =/= <<"{">> -> joined(V, R1, Mode);
         {ok, V, R1} -> {V, R1};
-        none -> none
+        none -> {$u, R}
     end;
 range_end(<<$\\, C/utf8, R/binary>>, _) when C >= 16#E000 -> {C, R};
+range_end(<<$\\, _, _/binary>> = In, none) -> old_escape(In, true);
 range_end(<<C/utf8, R/binary>>, _) when C >= 16#E000 -> {C, R};
 range_end(_, _) -> none.
 
@@ -581,50 +750,34 @@ last_codepoint(Chunk) ->
         Text -> lists:last([C || <<C/utf8>> <= Text])
     end.
 
-range_hi_verbatim(<<$\\, $x, A, B, R/binary>> = L, MS, Env, Acc) ->
-    case is_hex(A) andalso is_hex(B) of
-        true -> tr(R, true, MS, Env, [<<$-, $\\, $x, A, B>> | Acc]);
-        false -> range_hi_escape(L, MS, Env, Acc)
-    end;
-range_hi_verbatim(<<$\\, $c, C, R/binary>> = L, MS, Env, Acc) ->
-    case (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) of
-        true -> tr(R, true, MS, Env, [<<$-, $\\, $c, C>> | Acc]);
-        false -> range_hi_escape(L, MS, Env, Acc)
-    end;
-range_hi_verbatim(<<$\\, $u, R/binary>>, MS, Env, Acc) ->
-    tr(R, true, MS, Env, [<<"-u">> | Acc]);
-range_hi_verbatim(L, MS, Env, Acc) ->
-    range_hi_escape(L, MS, Env, Acc).
-
-range_hi_escape(<<$\\, C, R/binary>>, MS, Env, Acc)
-  when C =:= $v; C =:= $a; C =:= $e; C =:= $g;
-       C =:= $h; C =:= $H; C =:= $V; C =:= $R; C =:= $X; C =:= $N;
-       C =:= $z; C =:= $Z; C =:= $A; C =:= $G; C =:= $C; C =:= $K ->
-    tr(R, true, MS, Env, [[$- | hex_escape(js_escape_cp(C))] | Acc]);
-range_hi_escape(<<$\\, C/utf8, R/binary>>, MS, Env, Acc) ->
+range_hi_verbatim(<<$\\, $v, R/binary>>, MS, Env, Acc) ->
+    tr(R, true, MS, Env, [[$- | hex_escape($\v)] | Acc]);
+range_hi_verbatim(<<$\\, $x, A, B, R/binary>>, MS, Env, Acc) ->
+    tr(R, true, MS, Env, [<<$-, $\\, $x, A, B>> | Acc]);
+range_hi_verbatim(<<$\\, $c, C, R/binary>>, MS, Env, Acc) ->
+    tr(R, true, MS, Env, [<<$-, $\\, $c, C>> | Acc]);
+range_hi_verbatim(<<$\\, C/utf8, R/binary>>, MS, Env, Acc) ->
     tr(R, true, MS, Env, [<<$-, $\\, C/utf8>> | Acc]);
-range_hi_escape(<<$\\, C, R/binary>>, MS, Env, Acc) ->
-    tr(R, true, MS, Env, [<<$-, $\\, C>> | Acc]);
-range_hi_escape(<<C/utf8, R/binary>>, MS, Env, Acc) ->
-    tr(R, true, MS, Env, [<<$-, C/utf8>> | Acc]);
-range_hi_escape(<<C, R/binary>>, MS, Env, Acc) ->
-    tr(R, true, MS, Env, [<<$-, C>> | Acc]).
+range_hi_verbatim(<<$[, R/binary>>, MS, Env, Acc) ->
+    tr(R, true, MS, Env, [<<"-\\[">> | Acc]);
+range_hi_verbatim(<<C/utf8, R/binary>>, MS, Env, Acc) ->
+    tr(R, true, MS, Env, [<<$-, C/utf8>> | Acc]).
 
-take_modifiers(<<$?, Rest/binary>>, Cur) ->
+take_modifiers(<<$?, Rest/binary>>, Mode, Cur) ->
     {Add, R1} = take_ims(Rest, []),
+    %% without u or v no letter past ascii has k or s for its other case
+    Added = [$? | [$r || Mode =:= none, lists:member($i, Add)]] ++ Add,
     case R1 of
-        <<$:, R2/binary>> ->
-            {ok, [$? | Add] ++ ":", apply_ims(Cur, Add, []), R2};
+        <<$:, R2/binary>> -> {ok, Added ++ ":", apply_ims(Cur, Add, []), R2};
         <<$-, R1b/binary>> ->
             case take_ims(R1b, []) of
                 {Rem, <<$:, R2/binary>>} ->
-                    {ok, [$? | Add] ++ [$- | Rem] ++ ":",
-                     apply_ims(Cur, Add, Rem), R2};
+                    {ok, Added ++ [$- | Rem] ++ ":", apply_ims(Cur, Add, Rem), R2};
                 _ -> none
             end;
         _ -> none
     end;
-take_modifiers(_Rest, _Cur) -> none.
+take_modifiers(_Rest, _Mode, _Cur) -> none.
 
 take_ims(<<C, Rest/binary>>, Acc) when C =:= $i; C =:= $m; C =:= $s ->
     take_ims(Rest, [C | Acc]);
@@ -760,7 +913,7 @@ find(Program, GroupCount, String, Offset, Sticky, Checked) ->
 %% the same, or give_up when it is pcre's to find. Offset is where a character begins,
 %% or past the end
 find_short(never, _, _, _, _) -> no_match;
-find_short(_, _, String, Offset, _) when Offset > byte_size(String) -> no_match;
+find_short(_, _, String, Offset, _) when is_binary(String), Offset > byte_size(String) -> no_match;
 find_short({_, none, _, _}, _, _, _, _) -> give_up;
 find_short({_, Short, _, _}, GroupCount, String, Offset, Sticky) ->
     arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount).
@@ -772,7 +925,8 @@ find_few({_, Short, _, _}, GroupCount, String, From, AtMost) ->
 %% every match from a byte offset on, the last first, as {done, Found}. A text can have
 %% millions, so after Batch of them it is {part, Found, Next}, where Next() finds more
 find_all(never, _, _, _, _, _, _) -> {done, []};
-find_all(_, _, String, From, _, _, _) when From > byte_size(String) -> {done, []};
+find_all(_, _, String, From, _, _, _) when is_binary(String), From > byte_size(String) ->
+    {done, []};
 find_all({_, Short, _, _} = Program, GroupCount, String, From, Sticky, Checked, Batch) ->
     Near = Short =/= none andalso not Sticky
         andalso arc_regexp_short_ffi:all(Short, String, From, GroupCount, Batch),
@@ -794,7 +948,7 @@ and_more([{match, Whole, _} | _] = Found, Task, Batch) ->
 
 after_match(Whole, {_, _, String, _, _} = Task, AtMost) ->
     case past(Whole, String) of
-        At when At > byte_size(String) -> [];
+        At when is_binary(String), At > byte_size(String) -> [];
         At -> some(Task, At, AtMost)
     end.
 
@@ -829,7 +983,7 @@ far({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found, Pa
     case run(Program, GroupCount, String, From, Sticky, Checked) of
         {match, {Start, _} = Whole, _} = Match when Left > 1 ->
             case past(Whole, String) of
-                At when At > byte_size(String) -> [Match | Found];
+                At when is_binary(String), At > byte_size(String) -> [Match | Found];
                 At when Patience > 0, Start - From < ?NEAR ->
                     near(Task, At, Left - 1, [Match | Found], Patience);
                 At -> far(Task, At, Left - 1, [Match | Found], Patience)
@@ -841,7 +995,28 @@ far({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found, Pa
 past({Start, 0}, String) -> arc_bytes_ffi:next_char_boundary(String, Start);
 past({Start, Length}, _) -> Start + Length.
 
+run({{exact, Exact}, _, _, _}, _, String, Offset, Sticky, _) ->
+    arc_regexp_exact_ffi:find(Exact, String, Offset, Sticky);
+run({{spans, MP, Wrong, Exact}, _, CanSkipCheck, _}, GroupCount, String, Offset, Sticky,
+    Checked) ->
+    case with_pcre(MP, CanSkipCheck, GroupCount, String, Offset, Sticky, Checked) of
+        {match, {Start, _}, Groups} = Found ->
+            case has_any(Wrong, 1, Groups) of
+                true -> arc_regexp_exact_ffi:match_at(Exact, String, Start, Found);
+                false -> Found
+            end;
+        no_match -> no_match
+    end;
 run({MP, _, CanSkipCheck, _}, GroupCount, String, Offset, Sticky, Checked) ->
+    with_pcre(MP, CanSkipCheck, GroupCount, String, Offset, Sticky, Checked).
+
+%% whether any of the groups that are listed, in order, has a capture
+has_any([N | _], N, [{Start, _} | _]) when Start >= 0 -> true;
+has_any([N | Listed], N, [_ | Groups]) -> has_any(Listed, N + 1, Groups);
+has_any([_ | _] = Listed, N, [_ | Groups]) -> has_any(Listed, N + 1, Groups);
+has_any(_, _, _) -> false.
+
+with_pcre(MP, CanSkipCheck, GroupCount, String, Offset, Sticky, Checked) ->
     Opts0 = [{offset, Offset}, {capture, all, index}],
     Opts = case Sticky of
         true -> [anchored | Opts0];

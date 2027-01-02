@@ -500,7 +500,7 @@ run(?SHORT, Bin, Offset, Sticky, Groups) when Anchored; Sticky ->
         {{W0, W1, W2}, <<_:Offset/binary, C, _/binary>>} when C < 128, not ?IN(C) -> no_match;
         _ -> within(?GLANCE, Match, Bin, Offset, Groups)
     end;
-run(Short, Bin, Offset, _, Groups) ->
+run(Short, Bin, Offset, _, Groups) when is_binary(Bin) ->
     if byte_size(Bin) - Offset =< ?WINDOW ->
            from(Short, Bin, Offset, Groups, 1, ?WINDOW, only_one);
        %% a loop's, and its next match tends to be near
@@ -520,10 +520,10 @@ within(Bytes, Match, Bin, Offset, Groups) ->
 
 %% the bytes from Offset on, and more in place of those past the first Bytes, which
 %% are a multiple of 16
-window(Bin, Offset, Bytes) when byte_size(Bin) - Offset > Bytes ->
+window(Bin, Offset, Bytes) when is_binary(Bin), byte_size(Bin) - Offset > Bytes ->
     <<_:Offset/binary, Rest/binary>> = Bin,
     listed(Rest, Bytes);
-window(Bin, Offset, _) when Offset =:= byte_size(Bin) -> [];
+window(Bin, Offset, _) when is_binary(Bin), Offset =:= byte_size(Bin) -> [];
 window(Bin, Offset, _) -> binary_to_list(Bin, Offset + 1, byte_size(Bin)).
 
 listed(_, 0) -> more;
