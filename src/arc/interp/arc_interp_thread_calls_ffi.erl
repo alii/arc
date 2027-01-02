@@ -17,6 +17,7 @@
 
 %% goes on with V, which a builtin made in A1
 -define(REALM_OPS, 'arc@rt@builtins@realm_ops').
+-define(JSON_WRITE, 'arc@rt@builtins@json_write').
 -define(MADE(V, A1),
         case A1 of
             #agent{next_id = Id, gc_at = Due} when ?DUE_IN_RUN(Id, Due, F#frame.began) ->
@@ -632,7 +633,8 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                Which =:= array_prototype_concat; Which =:= array_prototype_reverse;
                Which =:= array_prototype_join; Which =:= array_prototype_at;
                Which =:= array_prototype_fill; Which =:= array_prototype_shift;
-               Which =:= array_prototype_unshift; Which =:= array_prototype_splice ->
+               Which =:= array_prototype_unshift; Which =:= array_prototype_splice;
+               Which =:= array_prototype_flat; Which =:= array_from, tl(Args) =:= [] ->
             case arc_rt_plain_array_ffi:call(Which, A, This, Args) of
                 {done, Done, A1} -> ?MADE(Done, A1);
                 miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
@@ -652,6 +654,11 @@ of_array(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
             ?IF_DONE(arc_rt_iterators_ffi:made(A, Which, This));
         array_prototype_to_string when ?IS_HANDLE(This) ->
             ?IF_DONE(arc_rt_to_primitive_ffi:joined(A, This));
+        array_constructor ->
+            case arc_rt_plain_array_ffi:call(Which, A, Fn, Args) of
+                {done, Made, A1} -> ?MADE(Made, A1);
+                miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
         _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
     end.
 
@@ -825,10 +832,30 @@ of_reflect(Fn, St, ?ENV, Site, Args, This, Token, Which) ->
                 miss -> dispatch(Fn, St, ?ENV, Site, Args, This, Token);
                 A1 -> ?GO(?NEXT, true, St, A1)
             end;
+        [Of, List | More] when Which =:= reflect_construct ->
+            NewTarget = case More of
+                [] -> Of;
+                [Other | _] -> Other
+            end,
+            case constructs(A, Of) andalso constructs(A, NewTarget)
+                 andalso arc_interp_ffi:list_from_array_like(A, List) of
+                Args1 when is_list(Args1) -> construct(Of, St, ?ENV, Site, Args1, NewTarget);
+                _ -> dispatch(Fn, St, ?ENV, Site, Args, This, Token)
+            end;
         %% it finds what it calls before a frame for it is there
         _ when Which =:= reflect_apply -> call_general(Fn, St, ?ENV, Site, Args, This);
         _ -> ?IF_DONE(arc_rt_object_calls_ffi:reflect(Which, A, Args))
     end.
+
+%% whether it is a function that can be called with new, as plain as they come
+constructs(A, Id) when ?IS_HANDLE(Id) ->
+    case arena_get(Id, ?CELLS(A)) of
+        {?SOBJECT_TAG, #bytecode_fn{template = #func_template{is_constructor = Is}}, _, _, _, _} ->
+            Is;
+        {?SOBJECT_TAG, {?NATIVEFN_TAG, _, _, _, Is, _}, _, _, _, _} -> Is;
+        _ -> false
+    end;
+constructs(_, _) -> false.
 
 has_own(Fn, St, ?ENV, Site, Args, This, Token, Of, Key) ->
     case arc_rt_has_ffi:has_own(A, Of, Key) of
@@ -930,8 +957,15 @@ to_primitive(Fn, St, ?ENV, Site, Args, This, Token) ->
 of_json(Fn, St, ?ENV, Site, [S], This, _, {json_parse, Realm})
   when ?IS_STR(S), Realm =:= element(?REALM_ID, A#agent.realm) ->
     parse_json(Fn, St, ?ENV, Site, S, This);
+of_json(Fn, St, ?ENV, Site, Args, This, _, {json_stringify, Realm} = Which)
+  when Realm =:= element(?REALM_ID, A#agent.realm) ->
+    ?NATIVELY(A1, arc_rt_string_ffi:made(stringified(A1, Args, Realm), Which),
+              call_general(Fn, St, ?ENV, Site, Args, This));
 of_json(Fn, St, ?ENV, Site, Args, This, Token, _) ->
     dispatch(Fn, St, ?ENV, Site, Args, This, Token).
+
+stringified(A, [V], _) -> ?JSON_WRITE:stringify_alone(A, V);
+stringified(A, Args, Realm) -> ?JSON_WRITE:stringify(A, Args, Realm).
 
 %% §25.5.1 with no reviver. only text with an error in it needs the preparation
 parse_json(Fn, St, ?ENV, Site, S, This) ->
@@ -1219,6 +1253,11 @@ construct_native(Fn, St, ?ENV, Site, Args, Fn, {Group, Which} = Token)
                 miss -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
             end;
         _ -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
+    end;
+construct_native(Fn, St, ?ENV, Site, Args, Fn, {array_n, array_constructor} = Token) ->
+    case arc_rt_plain_array_ffi:call(array_constructor, A, Fn, Args) of
+        {done, Made, A1} -> ?MADE(Made, A1);
+        miss -> construct_any(Fn, St, ?ENV, Site, Args, Fn, Token)
     end;
 construct_native(Fn, St, ?ENV, Site, Args, NewTarget, Token) ->
     construct_any(Fn, St, ?ENV, Site, Args, NewTarget, Token).
