@@ -60,9 +60,10 @@ call(_, A, Token, This, Args) -> generally(A, Token, This, Args).
 generally(A, Token, This, Args) -> 'arc@rt@builtins':dispatch_native(A, Token, This, Args).
 
 length_of({?SARRAY_TAG, Items, _}) -> ?ITEM_COUNT(Items);
-%% one with names of its own, or with more length than elements
-length_of({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, {?ELEMS_DENSE, _}, _})
-  when not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props) ->
+%% one with names of its own, with more length than elements, or that begins after some
+%% empty slots
+length_of({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length}, _, Props, Els, _})
+  when ?IS_DENSE(Els), not is_map_key(?KEY_ID(?CONSTRUCTOR_KEY), Props) ->
     Length;
 length_of(_) -> none.
 
@@ -418,31 +419,27 @@ runs(like, Idx, End, Acc, A, #calls{obj = Obj, frame = F} = Calls, Cells, Cell) 
         false -> {Idx, Acc, A}
     end;
 runs(How, Idx, End, Acc, A, #calls{frame = F} = Calls, Cells, Cell) ->
-    Held = case Cell of
-        {?SARRAY_TAG, Items0, _} -> Items0;
-        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, {?ELEMS_DENSE, Items0}, _} -> Items0;
+    Found = case Cell of
+        {?SARRAY_TAG, Items, _} -> arc_tree_array_ffi:run_at(Idx, Items);
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, Els, _} when ?IS_DENSE(Els) ->
+            ?ELEMENTS:run_at(Idx, Els);
         _ -> none
     end,
-    case Held of
-        none -> {Idx, Acc, A};
-        Items ->
-            case arc_tree_array_ffi:run_at(Idx, Items) of
-                {Base, Slots} ->
-                    Vs = side_by_side(Slots, Idx - Base, End - Base),
-                    Run = #run{cells = Cells, cell = Cell},
-                    Went = case How of
-                        each -> each(Vs, Idx, Run, F, Acc, A, Calls);
-                        map -> map(Vs, Idx, Run, F, Acc, A, Calls);
-                        filter -> filter(Vs, Idx, Run, F, Acc, A, Calls);
-                        reduce -> reduced(Vs, Idx, Run, F, Acc, A, Calls);
-                        flat -> flat(Vs, Idx, Run, F, Acc, A, Calls);
-                        from -> from(Vs, Idx, Run, F, Acc, A, Calls);
-                        _ when How =:= until; How =:= find ->
-                            until(Vs, Idx, Run, F, Acc, A, Calls)
-                    end,
-                    went(How, Went, Idx, End, Calls);
-                none -> {Idx, Acc, A}
-            end
+    case Found of
+        {Base, Slots} ->
+            Vs = side_by_side(Slots, Idx - Base, End - Base),
+            Run = #run{cells = Cells, cell = Cell},
+            Went = case How of
+                each -> each(Vs, Idx, Run, F, Acc, A, Calls);
+                map -> map(Vs, Idx, Run, F, Acc, A, Calls);
+                filter -> filter(Vs, Idx, Run, F, Acc, A, Calls);
+                reduce -> reduced(Vs, Idx, Run, F, Acc, A, Calls);
+                flat -> flat(Vs, Idx, Run, F, Acc, A, Calls);
+                from -> from(Vs, Idx, Run, F, Acc, A, Calls);
+                _ when How =:= until; How =:= find -> until(Vs, Idx, Run, F, Acc, A, Calls)
+            end,
+            went(How, Went, Idx, End, Calls);
+        none -> {Idx, Acc, A}
     end.
 
 went(How, {Idx1, Acc, A}, Idx, End, Calls) when Idx1 =/= End, Idx1 =/= Idx ->
