@@ -46,6 +46,10 @@ import spark/fetch
 import spark/fs
 import spark/global
 import spark/handles
+import spark/http
+import spark/http_binding
+import spark/http_parser
+import spark/https
 import spark/io.{
   type Answer, type Failure, type FileInfo, type Io, type ReplySlip, type Want,
   AboutLoad, AboutNetwork, AboutOs, AboutProcess, Accept, Access, AnyFraction,
@@ -166,6 +170,9 @@ fn builtins() -> List(Builtin(Nil)) {
     console.builtin(),
     diagnostics_channel.builtin(),
     module.builtin(),
+    https.builtin(),
+    http.builtin(),
+    http_binding.builtin(),
     vm.builtin(),
     contextify.builtin(),
     test_reporters.builtin(),
@@ -191,6 +198,7 @@ fn builtins() -> List(Builtin(Nil)) {
     worker_threads.builtin(),
     tty.builtin(),
     tls.builtin(),
+    ..http.parts()
   ]
 }
 
@@ -1082,7 +1090,9 @@ pub fn the_engine_writes_through_io_test() {
 pub fn declared_exports_match_the_module_test() {
   let public =
     list.filter(builtins(), fn(builtin) {
+      // as in a node that was built without openssl, this one only throws
       string.starts_with(builtin.specifier, "node:")
+      && builtin.specifier != "node:https"
     })
   // one program, so each module only loads once
   use rt, builtin <- list.fold(public, node_runtime())
@@ -3025,9 +3035,18 @@ fn network_answer(want: Want) -> Result(Answer, Failure) {
   case want {
     Connect(from: option.None, to: io.Internet(host: "10.0.0.7", port: 7), ..) ->
       Ok(Number(40))
+    Connect(from: option.None, to: io.Internet(host: "10.0.0.8", port: 80), ..) ->
+      Ok(Number(41))
     Connect(from: option.None, ..) -> Error(Failure("ECONNREFUSED"))
     Connect(from: option.Some(fd), ..) -> Ok(Number(fd))
     BindDatagram(..) -> Ok(Number(50))
+    Offer(fd: 41, data:) -> {
+      note(text(data))
+      stash(41, <<
+        "HTTP/1.1 200 Fine\r\nX-Two: 2\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nmade \r\n2\r\nup\r\n0\r\nX-Sum: 1\r\n\r\n":utf8,
+      >>)
+      Ok(Number(bit_array.byte_size(data)))
+    }
     Offer(fd:, data:) -> {
       stash(fd, data)
       Ok(Number(bit_array.byte_size(data)))
@@ -3137,6 +3156,29 @@ pub fn name_servers_are_asked_through_the_wants_test() {
       ",
     )
     == ["EBADNAME", "192.0.2.1 300", "192.0.2.2 60", "queryMx ENODATA made.up"]
+}
+
+pub fn http_goes_through_the_wants_test() {
+  assert on_the_network(
+      "
+      const http = require('http');
+      const request = http.request({ host: '10.0.0.8', port: 80, path: '/there', method: 'POST', headers: { 'X-One': '1' } }, (response) => {
+        out.push(response.statusCode + ' ' + response.statusMessage, JSON.stringify(response.headers));
+        response.setEncoding('utf8');
+        response.on('data', (part) => out.push(part));
+        response.on('end', () => out.push(JSON.stringify(response.trailers)));
+      });
+      request.end('hello');
+      ",
+    )
+    == [
+      "200 Fine", "{\"x-two\":\"2\",\"transfer-encoding\":\"chunked\"}", "made ",
+      "up", "{\"x-sum\":\"1\"}",
+    ]
+  assert notes()
+    == [
+      "POST /there HTTP/1.1\r\nX-One: 1\r\nHost: 10.0.0.8\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\nhello",
+    ]
 }
 
 pub fn a_child_goes_through_the_wants_test() {
@@ -6101,4 +6143,184 @@ pub fn the_serializer_writes_what_node_does_test() {
       "√",
       "Error Symbol(x) could not be cloned.",
     ]
+}
+
+// what node's own parser says of each
+const http_messages = [
+  #(
+    http_parser.Request,
+    "POST /a?b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;q=\"a\\\"b\"\r\nhello\r\n3\r\n, t\r\n0\r\nX-Sum: 1\r\n\r\n",
+    [
+      "begin",
+      "1.1 POST /a?b Host|x|Transfer-Encoding|chunked http stays",
+      "body hello, t",
+      "complete X-Sum|1",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "\r\nGET / HTTP/1.1\r\nX-Empty:\r\n\r\nPUT /two HTTP/1.0\r\nContent-Length: 2\r\n\r\nokGET /three HTTP/1.1\r\nConnection: close\r\n\r\nleft",
+    [
+      "begin",
+      "1.1 GET / X-Empty| http stays",
+      "complete",
+      "begin",
+      "1.0 PUT /two Content-Length|2 http closes",
+      "body ok",
+      "complete",
+      "HPE_CLOSED_CONNECTION Data after `Connection: close`",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "GET /chat HTTP/1.1\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\nraw",
+    [
+      "begin",
+      "1.1 GET /chat Connection|upgrade|Upgrade|websocket upgrade stays",
+      "complete",
+      "left raw",
+    ],
+  ),
+  #(
+    http_parser.Request,
+    "POST / HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n",
+    [
+      "begin",
+      "HPE_INVALID_TRANSFER_ENCODING Transfer-Encoding can't be present with Content-Length",
+    ],
+  ),
+  #(http_parser.Request, "GET / HTTP/1.1\r\nX: a\u{0001}\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_HEADER_TOKEN Invalid header value char",
+  ]),
+  #(http_parser.Request, "GET / HTTP/1.1\r\nX Y: 1\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_HEADER_TOKEN Invalid header token",
+  ]),
+  #(http_parser.Request, "FROB / HTTP/1.1\r\n\r\n", [
+    "begin",
+    "HPE_INVALID_METHOD Invalid method encountered",
+  ]),
+  #(http_parser.Response, "HTTP/1.1 200 Very Fine\r\nX: 1\r\n\r\nall of it", [
+    "begin",
+    "1.1 200 Very Fine X|1 http closes",
+    "body all of it",
+    "complete",
+  ]),
+  #(
+    http_parser.Response,
+    "HTTP/1.1 204\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nsho",
+    [
+      "begin",
+      "1.1 204   http stays",
+      "complete",
+      "begin",
+      "1.1 200 OK Content-Length|5 http stays",
+      "body sho",
+      "HPE_INVALID_EOF_STATE Invalid EOF state",
+    ],
+  ),
+  #(
+    http_parser.Response,
+    "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1, 1\r\n\r\n",
+    [
+      "begin",
+      "1.1 100 Continue  http stays",
+      "complete",
+      "begin",
+      "HPE_INVALID_CONTENT_LENGTH Invalid character in Content-Length",
+    ],
+  ),
+]
+
+// every event as a line, from bytes cut up in these chunks
+fn http_events(
+  parser: http_parser.Parser,
+  chunks: List(BitArray),
+  lines: List(String),
+) -> List(String) {
+  case chunks {
+    [] -> {
+      let #(event, parser) = http_parser.finish(parser)
+      case event {
+        http_parser.Hungry -> list.reverse(lines)
+        http_parser.Failed(..) -> list.reverse(http_event(event, lines))
+        _ -> http_events(parser, [], http_event(event, lines))
+      }
+    }
+    [chunk, ..rest] -> {
+      let #(event, parser, left) = http_parser.next(parser, chunk, 0)
+      case event {
+        http_parser.Hungry -> http_events(parser, rest, lines)
+        http_parser.Failed(..) -> list.reverse(http_event(event, lines))
+        http_parser.Upgraded ->
+          list.reverse([
+            "left " <> text(bit_array.concat([left, ..rest])),
+            ..lines
+          ])
+        _ -> http_events(parser, [left, ..rest], http_event(event, lines))
+      }
+    }
+  }
+}
+
+fn http_event(event: http_parser.Event, lines: List(String)) -> List(String) {
+  let joined = fn(headers) { list.map(headers, text) |> string.join("|") }
+  case event, lines {
+    http_parser.MessageBegan, _ -> ["begin", ..lines]
+    http_parser.HeadersEnded(head:), _ -> {
+      let #(first, second) = case head.status {
+        0 -> #(
+          list.key_find(list.map(http_parser.methods, pair.swap), head.method)
+            |> result.unwrap("?"),
+          text(option.unwrap(head.url, <<>>)),
+        )
+        status -> #(int.to_string(status), text(head.message))
+      }
+      let line = [
+        int.to_string(head.major) <> "." <> int.to_string(head.minor),
+        first,
+        second,
+        joined(option.unwrap(head.headers, [])),
+        either(head.upgrade, "upgrade", "http"),
+        either(head.keep_alive, "stays", "closes"),
+      ]
+      [string.join(line, " "), ..lines]
+    }
+    http_parser.Body(data:), ["body " <> start, ..before] -> [
+      "body " <> start <> text(data),
+      ..before
+    ]
+    http_parser.Body(data:), _ -> ["body " <> text(data), ..lines]
+    http_parser.MoreHeaders(headers:, ..), _ -> [
+      "complete " <> joined(headers),
+      ..lines
+    ]
+    http_parser.MessageEnded, ["complete " <> _, ..] -> lines
+    http_parser.MessageEnded, _ -> ["complete", ..lines]
+    http_parser.Failed(code:, reason:), _ -> [code <> " " <> reason, ..lines]
+    http_parser.Hungry, _
+    | http_parser.LimitWanted, _
+    | http_parser.Upgraded, _
+    -> lines
+  }
+}
+
+pub fn http_messages_are_read_as_node_does_test() {
+  use #(kind, message, expected) <- list.each(http_messages)
+  let whole = <<message:utf8>>
+  let cut =
+    list.map(string.to_utf_codepoints(message), fn(byte) {
+      <<string.utf_codepoint_to_int(byte)>>
+    })
+  let read = http_events(http_parser.new(kind, 0, 16_384), _, [])
+  assert read([whole]) == expected
+  assert read(cut) == expected
+}
+
+fn either(first: Bool, one: a, other: a) -> a {
+  case first {
+    True -> one
+    False -> other
+  }
 }
