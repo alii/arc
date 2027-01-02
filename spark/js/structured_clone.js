@@ -173,6 +173,7 @@ function cloned(value, memory) {
 
   const mode = modeOf(value);
   if (mode !== undefined) return clonedHost(value, mode, memory);
+  if (transferable?.shared.has(value)) return value;
 
   const itsKind = kind(value);
   let copy;
@@ -241,14 +242,20 @@ function cloned(value, memory) {
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
-    case "object":
+    case "object": {
       if (moverOf(value) !== undefined) {
         throw refused("Object that needs transfer was found in message but not listed in transferList");
+      }
+      const native = transferable?.nativeOf(value);
+      if (native !== undefined) {
+        copy = native.from(native.parts(value));
+        break;
       }
       copy = {};
       memory.set(value, copy);
       copyProperties(value, copy, memory);
       return copy;
+    }
     default:
       throw refused(`${described(value, itsKind)} could not be cloned.`);
   }

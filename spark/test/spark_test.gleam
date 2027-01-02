@@ -1780,9 +1780,79 @@ pub fn performance_reads_the_hosts_clocks_test() {
     )
   assert out_lines(rt)
     == [
-      "true", "0", "1700000000000", "{\"timeOrigin\":1700000000000}",
+      "true", "0", "1700000000000",
+      "{\"nodeTiming\":{\"name\":\"node\",\"entryType\":\"node\",\"startTime\":0,\"duration\":0,\"nodeStart\":0,\"v8Start\":0,\"bootstrapComplete\":0,\"environment\":0,\"loopStart\":-1,\"loopExit\":-1,\"idleTime\":0},\"timeOrigin\":1700000000000,\"eventLoopUtilization\":{\"idle\":0,\"active\":0,\"utilization\":0}}",
       "[object Performance]",
       "TypeError [ERR_ILLEGAL_CONSTRUCTOR]: Illegal constructor code",
+    ]
+}
+
+pub fn perf_hooks_has_nodes_histograms_and_observers_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+const perf = require(\"perf_hooks\");
+const h = perf.createHistogram({ figures: 2, halfLife: 10, threshold: 500 });
+for (let i = 1; i <= 200; i++) h.record(i * 7);
+h.record(10n ** 9n);
+const early = h.snapshot();
+h.recordCorrected(1000, 300);
+out.push([h.count, h.min, h.max, h.mean, h.stddev, h.exceeds, h.percentile(50), h.percentileBigInt(99)].join());
+out.push([h.skewness, h.kurtosis, h.ewmaMean, h.ewmaStddev, h.ewmaErrorRate, h.burnRate(0.9)].map((n) => n.toFixed(6)).join());
+out.push([...h.percentilesAt([10, 90]), ...h.linearBuckets(5e8)].join(\";\"));
+out.push([h.cdf(700), h.countAt(700), h.diff(early).count, h.resetCount].join());
+out.push(JSON.stringify([h.ksTest(early), h.welchTest(early), h.mannWhitneyTest(early), h.cohensD(early)], (_, n) => typeof n === \"number\" ? +n.toPrecision(9) : n));
+const copy = perf.importHistogram(h.export());
+out.push([h.export().length, copy.count, copy.max === h.max, structuredClone(h).mean === h.mean].join());
+const window = perf.createSlidingWindowHistogram({ chunks: 2, recordsPerChunk: 3 });
+for (let i = 1; i <= 8; i++) window.record(i);
+out.push([window.snapshot().count, window.snapshot().min].join());
+for (const bad of [() => h.record(-1), () => h.record(2n ** 64n), () => perf.importHistogram(new Uint8Array(3)), () => perf.createHistogram({ figures: 9 })]) {
+  try { bad(); } catch (error) { out.push(`${error.name} ${error.code} ${error.message}`); }
+}
+const observer = new perf.PerformanceObserver((list, same) => {
+  out.push(list.getEntries().map((entry) => `${entry.entryType} ${entry.name} ${JSON.stringify(entry.detail ?? null)}`).join(\"; \"), same === observer);
+  observer.disconnect();
+  h.qrde({ bins: 4, dequantize: \"none\" }).then((found) => {
+    out.push([...found.quantiles].map((n) => n.toPrecision(6)).join(), found.count);
+    setTimeout(check, 30);
+  });
+});
+observer.observe({ entryTypes: [\"mark\", \"measure\", \"function\"] });
+performance.mark(\"a\", { detail: { b: 1 } });
+performance.measure(\"c\", \"a\");
+perf.timerify(function add(a, b) { return a + b; })(1, 2);
+const delay = perf.monitorEventLoopDelay({ resolution: 1 });
+const turns = perf.monitorEventLoopDelay({ samplePerIteration: true });
+out.push([delay.enable(), turns.enable(), delay.enable(), performance.nodeTiming.loopStart].join());
+const check = () => {
+  const { idle, active, utilization } = performance.eventLoopUtilization();
+  out.push([delay.count > 0, turns.count > 0, turns.min > 0, delay.disable(), turns.disable(), turns.disable()].join());
+  out.push([idle >= 0, active > 0, utilization > 0 && utilization <= 1, performance.nodeTiming.loopStart > 0].join());
+};
+",
+    )
+  assert out_lines(run_to_end(rt))
+    == [
+      "204,7,1002438655,4904335.274509804,69865992.66170621,0,703,1399",
+      "14.177621,199.004926,62483629.074569,242029387.347710,0.999886,9.998861",
+      "10,140;90,1271;499122176,203;998244352,1",
+      "0.5,2,3,0",
+      "[0.00424348844,{\"tStatistic\":-0.0104753734,\"degreesOfFreedom\":402.800431,\"pValue\":0.9916472,\"confidenceInterval\":{\"lower\":-13808189.2,\"upper\":13661812.1}},{\"uStatistic\":20499.5,\"zScore\":-0.00212255769,\"pValue\":0.998306445},-0.00104113681]",
+      "488,204,true,true",
+      "5,4",
+      "RangeError ERR_OUT_OF_RANGE The value of \"val\" is out of range. It must be >= 0 && <= 9007199254740991. Received -1",
+      "RangeError ERR_OUT_OF_RANGE value is out of range",
+      "TypeError ERR_INVALID_ARG_VALUE Invalid histogram export data",
+      "RangeError ERR_OUT_OF_RANGE The value of \"options.figures\" is out of range. It must be >= 1 && <= 5. Received 9",
+      "true,true,false,-1",
+      "mark a {\"b\":1}; measure c null; function add [1,2]",
+      "true",
+      "7.00000,359.895,707.193,1054.74,1.00034e+9",
+      "204",
+      "true,true,true,true,true,false",
+      "true,true,true,true",
     ]
 }
 
@@ -2184,23 +2254,19 @@ pub fn a_throwing_listener_does_not_break_the_dispatch_test() {
   assert out_lines(rt) == ["second ran", "true"]
 }
 
-pub fn a_mark_detail_needs_structured_clone_test() {
-  let rt = run_commonjs(node_runtime(), describe <> "
-        const given = globalThis.structuredClone;
-        delete globalThis.structuredClone;
+pub fn a_mark_keeps_a_copy_of_its_detail_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
         out.push(performance.mark('plain').detail);
-        out.push(describe(() => performance.mark('with detail', { detail: { n: 1 } })));
-        globalThis.structuredClone = given;
+        delete globalThis.structuredClone;
         const detail = { n: 1 };
         const kept = performance.mark('with detail', { detail }).detail;
         out.push(JSON.stringify(kept) + ' ' + (kept !== detail));
-        ")
-  assert out_lines(rt)
-    == [
-      "",
-      "Error [ERR_METHOD_NOT_IMPLEMENTED]: The structuredClone method is not implemented code",
-      "{\"n\":1} true",
-    ]
+        ",
+    )
+  assert out_lines(rt) == ["", "{\"n\":1} true"]
 }
 
 const buffer_api_script =

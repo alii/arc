@@ -8,8 +8,6 @@ const internal = require("spark:internal");
 const { validateObject } = internal.load("internal/validators");
 const { codes } = internal.load("internal/errors");
 
-const startedAt = native.now();
-
 const load = internal.port(require, {
   "internal/event_target": function (module, exports, require, process, primordials, internalBinding) {
     'use strict';
@@ -1635,7 +1633,6 @@ const load = internal.port(require, {
   },
 }, {
   util: () => internal.load("internal/util/inspect"),
-  "internal/perf/utils": () => ({ now: () => native.now() - startedAt }),
   "internal/deps/undici/undici": () => ({ MessageEvent, createFastMessageEvent }),
 });
 

@@ -51,8 +51,8 @@ pub fn builtin() -> Builtin(host) {
       ]
     },
     dependencies: [
-      "spark:errors", "spark:dom_events", "spark:encoding", "spark:blob",
-      "node:buffer", "node:url", "node:stream", "node:stream/web",
+      "spark:internal", "spark:errors", "spark:dom_events", "spark:encoding",
+      "spark:blob", "node:buffer", "node:url", "node:stream", "node:stream/web",
     ],
     optional: [],
     exports: ["fetch", "Headers", "Request", "Response", "FormData"],

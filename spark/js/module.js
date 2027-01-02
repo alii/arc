@@ -7545,7 +7545,13 @@ function badOption() {
 // a collection runs once the program is between two calls, not at once
 function addGc() {
   const gc = (options) => {
+    const startedAt = internal.now();
     internal.internalBinding("v8").collect();
+    const isMinor = options === true || options?.type === "minor";
+    internal.observing?.notify("gc", "gc", startedAt, internal.now() - startedAt, {
+      kind: isMinor ? 1 : 4,
+      flags: 4,
+    });
     if (options?.execution === "async") return Promise.resolve();
   };
   Object.defineProperty(globalThis, "gc", { value: gc, writable: true, configurable: true });

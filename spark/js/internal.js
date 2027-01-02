@@ -129,6 +129,10 @@ function makePrimordials() {
   primordials.SafeArrayIterator = function SafeArrayIterator(array) {
     return array[Symbol.iterator]();
   };
+  primordials.SafeArrayPrototypePushApply = (array, items) => {
+    for (let at = 0; at < items.length; at += 0x10000) array.push(...items.slice(at, at + 0x10000));
+    return array.length;
+  };
   primordials.SafeStringIterator = function SafeStringIterator(string) {
     return string[Symbol.iterator]();
   };
@@ -887,6 +891,12 @@ const holders = new Map(
       "internal/modules/helpers", "internal/modules/package_json_reader",
       "internal/modules/package_map",
     ],
+    "node:perf_hooks": [
+      "internal/histogram", "internal/perf/event_loop_delay",
+      "internal/perf/event_loop_utilization", "internal/perf/nodetiming",
+      "internal/perf/performance", "internal/perf/performance_entry",
+      "internal/perf/resource_timing", "internal/perf/timerify", "internal/perf/usertiming",
+    ],
     "node:process": ["internal/process/per_thread", "internal/process/warning"],
     "node:stream": [
       "stream", "stream/consumers", "stream/promises",
@@ -936,6 +946,7 @@ const bindingHomes = {
   fs: "node:fs",
   js_stream: "spark:handles",
   messaging: "node:worker_threads",
+  performance: "node:perf_hooks",
   pipe_wrap: "spark:handles",
   process_wrap: "spark:handles",
   serdes: "spark:serdes",
@@ -991,6 +1002,12 @@ function processForFiles() {
 const transferable = {
   modes: new WeakMap(),
   pinned: new WeakSet(),
+  // objects that a clone has too, for they never change
+  shared: new WeakSet(),
+  // node's objects with a native side, which c++ clones. `is` knows one, `parts`
+  // gives what can be cloned in its place, and `from` makes one of those again
+  natives: [],
+  nativeOf: (value) => transferable.natives.find((one) => one.is(value)),
   kTransferable: 1,
   kCloneable: 2,
   kClone: Symbol("messaging_clone_symbol"),
@@ -1024,11 +1041,13 @@ const shims = {
     ...load("internal/util/inspect"),
     getSystemErrorName: (error) => load("internal/util").getSystemErrorName(error),
   }),
+  // there are no observers until node:perf_hooks has loaded
   "internal/perf/observe": () => ({
-    hasObserver: () => false,
-    startPerf() {},
-    stopPerf() {},
+    hasObserver: (type) => exported.observing?.hasObserver(type) ?? false,
+    startPerf: (...args) => exported.observing?.startPerf(...args),
+    stopPerf: (...args) => exported.observing?.stopPerf(...args),
   }),
+  "internal/perf/utils": () => ({ now: loop.times.now }),
   "internal/encoding": () => {
     const has = loop.modules.has("spark:encoding");
     const { TextEncoder, TextDecoder } = has ? loop.modules.load("spark:encoding") : {};
@@ -8902,8 +8921,21 @@ function addBinding(name, make) {
   bindings[name] = make;
 }
 
-module.exports = {
+// what was fetched before node:perf_hooks loaded, which keeps as many of them
+const fetches = [];
+
+const exported = {
   transferable,
+  // node's internal/perf/observe and `notify`, once node:perf_hooks has loaded
+  observing: undefined,
+  fetches,
+  // takes what node's markResourceTiming does
+  fetched(...args) {
+    if (exported.observing !== undefined) exported.observing.fetched(...args);
+    else if (fetches.length < 250) fetches.push(args);
+  },
+  times: loop.times,
+  now: loop.times.now,
   // the classes whose objects c++ would make in node
   hostKinds: [],
   load,
@@ -8917,3 +8949,4 @@ module.exports = {
   errnoOf,
   process: processForFiles,
 };
+module.exports = exported;
