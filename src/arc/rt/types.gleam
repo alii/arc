@@ -22,6 +22,7 @@ import arc/rt/temporal_data.{type TemporalData}
 import arc/rt/wire
 import arc/time_zone
 import gleam/dict.{type Dict}
+import gleam/list
 import gleam/option.{type Option, Some}
 import gleam/set.{type Set}
 import glintl/date_time
@@ -716,7 +717,7 @@ pub type ErrorNative {
   SuppressedErrorConstructor(proto: Handle)
   ErrorPrototypeToString
   ErrorCaptureStackTrace
-  ErrorStackGetter
+  ErrorStackGetter(realm: Int)
   ErrorStackSetter(realm: Int)
   ErrorIsError
 }
@@ -2010,6 +2011,9 @@ pub type JobQueue
 @external(erlang, "arc_rt_job_queue_ffi", "job_queue_new")
 pub fn job_queue_new() -> JobQueue
 
+@external(erlang, "arc_rt_job_queue_ffi", "job_queue_is_empty")
+pub fn job_queue_is_empty(queue: JobQueue) -> Bool
+
 @external(erlang, "arc_rt_job_queue_ffi", "job_queue_push")
 pub fn job_queue_push(queue: JobQueue, item: Job) -> JobQueue
 
@@ -2264,6 +2268,18 @@ pub type Store {
 /// a promise by its id, and the async context it was rejected in
 pub type Rejection {
   Rejection(promise: Int, context: JsVal)
+  /// one that had been rejected before something listened for it
+  ListenedLate(promise: Int)
+}
+
+/// the promises that were rejected since the list was last emptied. Something that
+/// listened for one of these wasn't late
+pub fn newly_rejected(rejections: List(Rejection)) -> Set(Int) {
+  use new, rejection <- list.fold(rejections, set.new())
+  case rejection {
+    Rejection(promise:, ..) -> set.insert(new, promise)
+    ListenedLate(..) -> new
+  }
 }
 
 /// formatters worth keeping, newest first and only a few of each
@@ -2359,6 +2375,10 @@ pub type StoreMeta {
     // stale for the current realm, read the agent's `realm` instead
     realms: Dict(Int, Realm),
     import_hook: Option(HostFnEntry),
+    // writes the `stack` of an error when it's first read. It gets the global
+    // object of the error's realm, the error, and a list that holds the name,
+    // the place and the line of each call, one after the other
+    stack_hook: Option(HostFnEntry),
     waiters: List(AsyncWaiter),
     // zones loaded through hooks.load_time_zone, by proper id
     tz_zones: Dict(String, time_zone.Zone),
@@ -2450,6 +2470,8 @@ pub type FrameInfo {
 pub type ErrorStack {
   /// the message is a string, and every frame a FrameInfo
   Stack(name: String, message: JsVal, frames: List(FrameInfo))
+  /// what the embedder's stack hook made of it
+  Written(value: JsVal)
   NoStack
 }
 

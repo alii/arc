@@ -369,6 +369,29 @@ pub fn committed_point_parse_errors_test() {
   }
 }
 
+pub fn misplaced_functions_test() {
+  let message = fn(source) {
+    let assert Error(error) = parser.parse(source, parser.Script)
+    parser.error_to_string(error)
+  }
+  let in_strict =
+    "In strict mode code, functions can only be declared at top level or inside a block."
+  let in_sloppy =
+    "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement."
+  let generator =
+    "Generators can only be declared at the top level or inside a block."
+  let async =
+    "Async functions can only be declared at the top level or inside a block."
+  assert message("'use strict'; if (1) function f() {}") == in_strict
+  assert message("'use strict'; x: function f() {}") == in_strict
+  assert message("while (1) function f() {}") == in_sloppy
+  assert message("while (1) x: function f() {}") == in_sloppy
+  assert message("if (1) function* f() {}") == generator
+  assert message("x: function* f() {}") == generator
+  assert message("if (1) async function f() {}") == async
+  assert message("x: async function f() {}") == async
+}
+
 pub fn regex_literal_resyncs_token_stream_test() {
   let results = [
     expect_parses("s.replace(/'/g, \"\\\\'\");", parser.Script),

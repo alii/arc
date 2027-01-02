@@ -1326,9 +1326,10 @@ const { processTimers, processImmediate } = timers.getTimerCallbacks(() => {
   throw paused;
 });
 
+const { apply } = Reflect;
 function run(callbacks, ...args) {
   try {
-    callbacks(...args);
+    apply(callbacks, undefined, args);
   } catch (thrown) {
     if (thrown !== paused) throw thrown;
   }

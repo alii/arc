@@ -8,17 +8,18 @@ import arc/module/summary
 import arc/parser/ast
 import arc/parser/class_scopes
 import arc/parser/error.{
-  ArgumentsInClassFieldInit, ArgumentsInStaticBlock, AwaitInAsyncFunction,
-  AwaitInFormalParameter, AwaitInModule, AwaitInStaticBlock,
-  BreakOutsideLoopOrSwitch, ClassConstructorAsync, ClassConstructorGenerator,
-  ClassConstructorNotGetter, ClassConstructorNotSetter,
-  ClassDuplicateConstructor, CoalesceMixedWithLogical, ContinueOutsideLoop,
-  ContinueToNonIterationLabel, DeletePrivateName, DeleteUnqualifiedStrictMode,
-  DestructuringMissingInitializer, DuplicateBindingLexical, DuplicateDefaultCase,
-  DuplicateExport, DuplicateImportAttribute, DuplicateImportBinding,
-  DuplicateLabel, DuplicateParamNameStrictMode, DuplicateParameterName,
-  DuplicatePrivateName, DuplicateProtoProperty, EnumReservedWord,
-  EscapedReservedWord, EvalArgsAssignStrictMode, ExpectedAfterOptionalChain,
+  ArgumentsInClassFieldInit, ArgumentsInStaticBlock,
+  AsyncFunctionDeclInStatement, AwaitInAsyncFunction, AwaitInFormalParameter,
+  AwaitInModule, AwaitInStaticBlock, BreakOutsideLoopOrSwitch,
+  ClassConstructorAsync, ClassConstructorGenerator, ClassConstructorNotGetter,
+  ClassConstructorNotSetter, ClassDuplicateConstructor, CoalesceMixedWithLogical,
+  ContinueOutsideLoop, ContinueToNonIterationLabel, DeletePrivateName,
+  DeleteUnqualifiedStrictMode, DestructuringMissingInitializer,
+  DuplicateBindingLexical, DuplicateDefaultCase, DuplicateExport,
+  DuplicateImportAttribute, DuplicateImportBinding, DuplicateLabel,
+  DuplicateParamNameStrictMode, DuplicateParameterName, DuplicatePrivateName,
+  DuplicateProtoProperty, EnumReservedWord, EscapedReservedWord,
+  EvalArgsAssignStrictMode, ExpectedAfterOptionalChain,
   ExpectedAsOrFromAfterExportStar, ExpectedBraceOrStarAfterComma,
   ExpectedCallOrDotAfterImport, ExpectedCaseDefaultOrBrace,
   ExpectedCloseAfterSetter, ExpectedCommaOrBraceInExport,
@@ -32,27 +33,26 @@ import arc/parser/error.{
   ExpectedImportSpecifier, ExpectedImportSpecifierName, ExpectedModuleSpecifier,
   ExpectedNewTarget, ExpectedPropertyName, ExpectedToken, ExportNotTopLevel,
   FieldNamedConstructor, ForInInitializer, ForOfInitializer,
-  FunctionDeclInLabelBody, FunctionDeclInSingleStatement, GeneratorDeclLabeled,
-  GetterNoParams, IdentifierAlreadyDeclared, ImportMetaOutsideModule,
-  ImportNotTopLevel, ImportStatementOutsideModule, InvalidAssignmentLhs,
-  InvalidDestructuringTarget, InvalidForInLhs, InvalidForOfLhs,
-  InvalidLhsPrefixOp, InvalidPostfixLhs, InvalidRestBinding,
-  InvalidTemplateEscape, LetBindingInLexicalDecl, LetIdentifierStrictMode,
-  LexicalDeclInLabel, LexicalDeclInSingleStatement, MalformedNumericLiteral,
-  MisplacedUseStrictDirective, MissingCatchOrFinally, MissingConstInitializer,
-  NewTargetOutsideFunction, OctalEscapeStrictMode, OctalLiteralStrictMode,
-  PrivateNameAsPropertyKey, PrivateNameConstructor, PrivateNameNotInBrandCheck,
-  ReservedWordImportBinding, ReservedWordStrictMode, RestDefaultInitializer,
-  RestMustBeLast, RestTrailingComma, ReturnOutsideFunction,
-  SetterExactlyOneParam, SetterNoRest, ShorthandDefaultOutsideDestructuring,
-  StaticPrototype, StaticReservedStrictMode, StrictModeAssignment,
-  StrictModeBindingName, StrictModeModification, StrictModeParamName,
-  SuperCallNotInDerivedConstructor, SuperPrivateName, SuperPropertyNotInMethod,
-  TemplateInOptionalChain, ThrowLineBreak, UnaryBeforeExponentiation,
-  UndeclaredExportBinding, UndeclaredPrivateName, UndefinedLabel,
-  UnexpectedAfterExport, UnexpectedCloseBrace, UnexpectedCloseParen,
-  UnexpectedExport, UnexpectedSuper, UnexpectedToken,
-  UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
+  FunctionDeclInStatement, GeneratorDeclInStatement, GetterNoParams,
+  IdentifierAlreadyDeclared, ImportMetaOutsideModule, ImportNotTopLevel,
+  ImportStatementOutsideModule, InvalidAssignmentLhs, InvalidDestructuringTarget,
+  InvalidForInLhs, InvalidForOfLhs, InvalidLhsPrefixOp, InvalidPostfixLhs,
+  InvalidRestBinding, InvalidTemplateEscape, LetBindingInLexicalDecl,
+  LetIdentifierStrictMode, LexicalDeclInLabel, LexicalDeclInSingleStatement,
+  MalformedNumericLiteral, MisplacedUseStrictDirective, MissingCatchOrFinally,
+  MissingConstInitializer, NewTargetOutsideFunction, OctalEscapeStrictMode,
+  OctalLiteralStrictMode, PrivateNameAsPropertyKey, PrivateNameConstructor,
+  PrivateNameNotInBrandCheck, ReservedWordImportBinding, ReservedWordStrictMode,
+  RestDefaultInitializer, RestMustBeLast, RestTrailingComma,
+  ReturnOutsideFunction, SetterExactlyOneParam, SetterNoRest,
+  ShorthandDefaultOutsideDestructuring, StaticPrototype,
+  StaticReservedStrictMode, StrictModeAssignment, StrictModeBindingName,
+  StrictModeModification, StrictModeParamName, SuperCallNotInDerivedConstructor,
+  SuperPrivateName, SuperPropertyNotInMethod, TemplateInOptionalChain,
+  ThrowLineBreak, UnaryBeforeExponentiation, UndeclaredExportBinding,
+  UndeclaredPrivateName, UndefinedLabel, UnexpectedAfterExport,
+  UnexpectedCloseBrace, UnexpectedCloseParen, UnexpectedExport, UnexpectedSuper,
+  UnexpectedToken, UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
   UsingAtScriptTopLevel, UsingInCaseClause, UsingInForIn,
   UsingMissingInitializer, UsingPatternBinding, WithNotAllowedStrictMode,
   YieldInFormalParameter, YieldInGenerator, YieldReservedStrictMode, lex_error,
@@ -1032,12 +1032,12 @@ fn parse_single_statement_in_position(
             stmt,
           )
         }
-        False -> Error(FunctionDeclInSingleStatement(pos_of(p)))
+        False -> Error(misplaced_function(p))
       }
     // annex b §B.3.3 covers plain functions only
     Async ->
       case async_function_start(p) {
-        True -> Error(FunctionDeclInSingleStatement(pos_of(p)))
+        True -> Error(misplaced_function(p))
         False -> parse_statement(p)
       }
     Class -> Error(LexicalDeclInSingleStatement(pos_of(p)))
@@ -3814,6 +3814,15 @@ fn exit_field_initializer_context(
   )
 }
 
+fn misplaced_function(p: Parser) -> ParseError {
+  let pos = pos_of(p)
+  case peek(p), peek_at(p, 1) {
+    Async, _ -> AsyncFunctionDeclInStatement(pos)
+    _, Star -> GeneratorDeclInStatement(pos)
+    _, _ -> FunctionDeclInStatement(pos, strict: p.ctx.strict)
+  }
+}
+
 fn async_function_start(p: Parser) -> Bool {
   peek_at(p, 1) == Function && token_line_at(p, 1) == token_line_at(p, 0)
 }
@@ -3884,13 +3893,10 @@ fn parse_labeled_statement_body(
       }
     }
     Function -> {
-      use <- bool.guard(
-        peek_at(p, 1) == Star,
-        Error(GeneratorDeclLabeled(pos_of(p))),
-      )
+      use <- bool.guard(peek_at(p, 1) == Star, Error(misplaced_function(p)))
       use <- bool.guard(
         p.ctx.strict || p.ctx.in_single_stmt_pos,
-        Error(FunctionDeclInLabelBody(pos_of(p))),
+        Error(misplaced_function(p)),
       )
       wrap_label(parse_statement(p))
     }
@@ -3898,7 +3904,7 @@ fn parse_labeled_statement_body(
     // only a plain function may be a labelled item
     Async ->
       case async_function_start(p) {
-        True -> Error(FunctionDeclInLabelBody(pos_of(p)))
+        True -> Error(misplaced_function(p))
         False -> wrap_label(parse_statement(p))
       }
     Identifier ->

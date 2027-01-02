@@ -656,6 +656,7 @@ fn native_realm(token: NativeToken) -> Option(Int) {
     | types.JsonN(types.JsonStringify(realm:))
     | types.JsonN(types.JsonRawJson(realm:))
     | types.JsonN(types.JsonIsRawJson(realm:))
+    | types.ErrorN(types.ErrorStackGetter(realm:))
     | types.ErrorN(types.ErrorStackSetter(realm:))
     | types.Test262N(types.Test262EvalScript(realm:))
     | types.Test262N(types.Test262CreateRealm(realm:))

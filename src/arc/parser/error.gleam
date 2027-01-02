@@ -89,7 +89,6 @@ pub type ParseError {
   ClassDuplicateConstructor(pos: Int)
   StaticPrototype(pos: Int)
   LexicalDeclInLabel(pos: Int)
-  GeneratorDeclLabeled(pos: Int)
   InvalidDestructuringTarget(pos: Int)
   InvalidAssignmentLhs(pos: Int)
   ExpectedNewTarget(pos: Int, got: Option(String))
@@ -111,14 +110,15 @@ pub type ParseError {
   ExpectedExportAlias(pos: Int)
   ExpectedCommaOrBraceInWithClause(pos: Int)
   ExpectedImportAttributeKey(pos: Int)
-  FunctionDeclInSingleStatement(pos: Int)
+  FunctionDeclInStatement(pos: Int, strict: Bool)
+  GeneratorDeclInStatement(pos: Int)
+  AsyncFunctionDeclInStatement(pos: Int)
   StrictModeBindingName(pos: Int, name: String)
   LetBindingInLexicalDecl(pos: Int)
   ForInInitializer(pos: Int)
   ForOfInitializer(pos: Int)
   StrictModeParamName(pos: Int, name: String)
   RestDefaultInitializer(pos: Int)
-  FunctionDeclInLabelBody(pos: Int)
   ShorthandDefaultOutsideDestructuring(pos: Int)
   StrictModeAssignment(pos: Int, name: String)
   EvalArgsAssignStrictMode(pos: Int)
@@ -266,7 +266,6 @@ pub fn to_string(error: ParseError) -> String {
       "Classes may not have a static property named 'prototype'"
     LexicalDeclInLabel(_) ->
       "Lexical declaration cannot appear in a labeled statement"
-    GeneratorDeclLabeled(_) -> "Generator declarations cannot be labeled"
     InvalidDestructuringTarget(_) -> "Invalid destructuring assignment target"
     InvalidAssignmentLhs(_) -> "Invalid left-hand side in assignment"
     ExpectedNewTarget(got: None, ..) -> "Expected 'target' after 'new.'"
@@ -298,8 +297,14 @@ pub fn to_string(error: ParseError) -> String {
     ExpectedCommaOrBraceInWithClause(_) ->
       "Expected ',' or '}' in import attributes"
     ExpectedImportAttributeKey(_) -> "Expected import attribute key"
-    FunctionDeclInSingleStatement(_) ->
-      "Function declarations are not allowed in single-statement context"
+    FunctionDeclInStatement(strict: True, ..) ->
+      "In strict mode code, functions can only be declared at top level or inside a block."
+    FunctionDeclInStatement(strict: False, ..) ->
+      "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement."
+    GeneratorDeclInStatement(_) ->
+      "Generators can only be declared at the top level or inside a block."
+    AsyncFunctionDeclInStatement(_) ->
+      "Async functions can only be declared at the top level or inside a block."
     StrictModeBindingName(name:, ..) ->
       "'" <> name <> "' cannot be used as a binding name in strict mode"
     LetBindingInLexicalDecl(_) ->
@@ -312,8 +317,6 @@ pub fn to_string(error: ParseError) -> String {
       "'" <> name <> "' is not allowed as a parameter name in strict mode"
     RestDefaultInitializer(_) ->
       "Rest parameter may not have a default initializer"
-    FunctionDeclInLabelBody(_) ->
-      "Function declarations are not allowed as the body of a labeled statement in strict mode"
     ShorthandDefaultOutsideDestructuring(_) ->
       "Shorthand property with default is not valid outside destructuring"
     StrictModeAssignment(name:, ..) ->

@@ -5,6 +5,7 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode.{FnFlags}
 import arc/rt/call as rt_call
 import arc/rt/class as rt_class
+import arc/rt/gc as rt_gc
 import arc/rt/obj as rt_obj
 import arc/rt/ops as rt_ops
 import arc/rt/store as rt_store
@@ -66,6 +67,52 @@ pub fn rejection_handled_later_in_same_drain_not_reported_test() {
     )
   let _ = rt_async.drain(st)
   let assert [] = reports()
+}
+
+pub fn a_listener_that_comes_late_is_told_about_test() {
+  let st = recording_agent()
+  let #(first, st) = promise_static(st, "reject", mk_string("first"))
+  let assert #([rt_async.Unhandled(promise:, ..)], st) =
+    rt_async.take_unhandled(st)
+  assert promise == first
+  // this one has its listener before anyone asks, though not before the next
+  let #(soon, st) = promise_static(st, "reject", mk_string("soon"))
+  let #(last, st) = promise_static(st, "reject", mk_string("last"))
+  let listen = fn(st, promise) {
+    let #(listener, st) = recorder(st, "heard")
+    let #(_, st) = rt_helpers.call_method(st, promise, "catch", [listener])
+    st
+  }
+  let st = listen(st, soon) |> listen(first)
+  // a collection forgets the one that needs no telling
+  let assert KHandle(held) = classify(last)
+  let st = rt_gc.collect(st, [held])
+  let assert #([late, unhandled], st) = rt_async.take_unhandled(st)
+  assert late == rt_async.HandledLate(promise: first)
+  let assert rt_async.Unhandled(promise:, ..) = unhandled
+  assert promise == last
+  let assert #([], _st) = rt_async.take_unhandled(st)
+}
+
+pub fn a_wait_that_goes_on_is_nothing_to_run_test() {
+  let st = recording_agent()
+  let construct = fn(st, name, arg) {
+    let #(constructor, st) = rt_helpers.global(st, name)
+    let #(made, st) = rt_call.construct(st, constructor, [arg], constructor)
+    #(mk_object(made), st)
+  }
+  let #(memory, st) = construct(st, "SharedArrayBuffer", mk_int(4))
+  let #(cell, st) = construct(st, "Int32Array", memory)
+  let #(atomics, st) = rt_helpers.global(st, "Atomics")
+  let args = [cell, mk_int(0), mk_int(0)]
+  let #(_, st) = rt_helpers.call_method(st, atomics, "waitAsync", args)
+  let drain = rt_async.drain_only(_, fn(st, _thrown) { st })
+  let #(ran, st) = drain(st)
+  assert !ran
+  let #(_, st) =
+    rt_helpers.call_method(st, atomics, "notify", [cell, mk_int(0)])
+  let #(ran, _st) = drain(st)
+  assert ran
 }
 
 pub fn unhandled_string_rejection_text_test() {

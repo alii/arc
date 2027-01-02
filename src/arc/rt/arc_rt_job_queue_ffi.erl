@@ -1,12 +1,15 @@
 %% jobs come off Front and go onto Back, newest first. Fresh is how many of Back
 %% came since the last collection, and FreshFront whether any of Front did
 -module(arc_rt_job_queue_ffi).
--export([job_queue_new/0, job_queue_push/2, job_queue_pop/1, job_queue_to_list/1,
-         job_queue_fresh/1, job_queue_aged/1]).
+-export([job_queue_new/0, job_queue_is_empty/1, job_queue_push/2, job_queue_pop/1,
+         job_queue_to_list/1, job_queue_fresh/1, job_queue_aged/1]).
 
 -define(QUEUE(Front, Back, Fresh, FreshFront), {Front, Back, Fresh, FreshFront}).
 
 job_queue_new() -> ?QUEUE([], [], 0, false).
+
+job_queue_is_empty(?QUEUE([], [], _, _)) -> true;
+job_queue_is_empty(?QUEUE(_, _, _, _)) -> false.
 
 job_queue_push(?QUEUE(Front, Back, Fresh, FreshFront), Job) ->
     ?QUEUE(Front, [Job | Back], Fresh + 1, FreshFront).

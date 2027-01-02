@@ -3,20 +3,21 @@ import arc/bytecode/names
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/iter_protocol
-import arc/rt/call as rt_call
+import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
 import arc/rt/error_stack
 import arc/rt/obj as rt_obj
 import arc/rt/prop_map.{type PropMap}
 import arc/rt/realm as rt_realm
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type BuiltinPair, type ErrorNative, type Handle, type JsVal,
-  type Property, type Realm, AggregateErrorConstructor, DataProperty,
-  ErrorCaptureStackTrace, ErrorConstructor, ErrorIsError, ErrorN, ErrorObj,
-  ErrorPrototypeToString, ErrorStackGetter, ErrorStackSetter, JFloat, KHandle,
-  KNull, KStr, KUndef, Ordinary, ParsedDesc, SObject, StringKey,
-  SuppressedErrorConstructor, classify, mk_bool, mk_built_string, mk_number,
-  mk_object, mk_string, mk_undefined,
+  type Agent, type BuiltinPair, type Cell, type ErrorNative, type ErrorStack,
+  type Handle, type JsVal, type Property, type Realm, AggregateErrorConstructor,
+  BytecodeFn, DataProperty, ErrorCaptureStackTrace, ErrorConstructor,
+  ErrorIsError, ErrorN, ErrorObj, ErrorPrototypeToString, ErrorStackGetter,
+  ErrorStackSetter, HostFnEntry, JFloat, KHandle, KNull, KStr, KUndef, Ordinary,
+  ParsedDesc, SObject, Stack, StringKey, SuppressedErrorConstructor, Written,
+  classify, mk_bool, mk_built_string, mk_number, mk_object, mk_string,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
@@ -72,7 +73,7 @@ pub fn init(
     common.alloc_get_set_accessor(
       st,
       fn_proto,
-      ErrorN(ErrorStackGetter),
+      ErrorN(ErrorStackGetter(realm:)),
       ErrorN(ErrorStackSetter(realm:)),
       "stack",
     )
@@ -142,7 +143,7 @@ pub fn dispatch(
       suppressed_error_ctor(st, proto, args, new_target)
     ErrorPrototypeToString -> error_to_string(st, this)
     ErrorCaptureStackTrace -> capture_stack_trace(st, args)
-    ErrorStackGetter -> stack_getter(st, this)
+    ErrorStackGetter(realm:) -> stack_getter(st, realm, this)
     ErrorStackSetter(realm:) -> stack_setter(st, realm, this, args)
     ErrorIsError -> is_error(st, args)
   }
@@ -158,7 +159,7 @@ fn call_error_ctor(
   let #(proto, st) = proto_from_new_target(st, new_target, fallback_proto)
   // tostring(message) runs before reading cause
   let #(message, st) = message_string(st, message)
-  let #(h, st) = alloc_error(st, proto, message, options)
+  let #(h, st) = alloc_error(st, proto, message, options, new_target)
   #(mk_object(h), st)
 }
 
@@ -182,7 +183,7 @@ fn aggregate_error_ctor(
   let #(errors, message, options) = helpers.three_args_or_undefined(args)
   let #(proto, st) = proto_from_new_target(st, new_target, fallback_proto)
   let #(message, st) = message_string(st, message)
-  let #(h, st) = alloc_error(st, proto, message, options)
+  let #(h, st) = alloc_error(st, proto, message, options, new_target)
   let #(rec, st) = iter_protocol.get_iterator_sync(st, errors)
   let #(collected, st) = iter_protocol.iterator_to_list(st, rec)
   let #(arr_h, st) = common.alloc_array(st, collected, st.realm.array.prototype)
@@ -200,7 +201,7 @@ fn suppressed_error_ctor(
   let #(err, suppressed, message) = helpers.three_args_or_undefined(args)
   let #(proto, st) = proto_from_new_target(st, new_target, fallback_proto)
   let #(message, st) = message_string(st, message)
-  alloc_suppressed(st, proto, message, err, suppressed)
+  alloc_suppressed(st, proto, message, err, suppressed, new_target)
 }
 
 fn alloc_suppressed(
@@ -209,6 +210,7 @@ fn alloc_suppressed(
   message: JsVal,
   err: JsVal,
   suppressed: JsVal,
+  new_target: JsVal,
 ) -> #(JsVal, Agent) {
   let #(message_props, st) = message_properties(st, message)
   let #(err_prop, st) = rt_store.builtin_property(st, err)
@@ -217,7 +219,7 @@ fn alloc_suppressed(
     message_props
     |> prop_map.insert(named("error"), err_prop)
     |> prop_map.insert(named("suppressed"), sup_prop)
-  let stack = error_stack.capture(st, "SuppressedError", message)
+  let stack = capture_from(st, "SuppressedError", message, new_target)
   let #(h, st) = common.alloc_error_object(st, proto, props, stack)
   #(mk_object(h), st)
 }
@@ -246,6 +248,7 @@ pub fn make_suppressed(
     mk_undefined(),
     err,
     suppressed,
+    mk_undefined(),
   )
 }
 
@@ -294,9 +297,11 @@ fn alloc_error(
   proto: Handle,
   message: JsVal,
   options: JsVal,
+  new_target: JsVal,
 ) -> #(Handle, Agent) {
   let #(props, st) = message_properties(st, message)
-  let stack = error_stack.capture(st, error_name(st, Some(proto), 100), message)
+  let name = error_name(st, Some(proto), 100)
+  let stack = capture_from(st, name, message, new_target)
   let #(h, st) = common.alloc_error_object(st, proto, props, stack)
   install_error_cause(st, h, options)
 }
@@ -349,8 +354,9 @@ fn error_name(st: Agent, proto: Option(Handle), fuel: Int) -> String {
 }
 
 fn capture_stack_trace(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
-  case classify(helpers.first_arg_or_undefined(args)) {
-    KHandle(h) -> #(mk_undefined(), attach_stack(st, h))
+  let #(target, above) = helpers.two_args_or_undefined(args)
+  case classify(target) {
+    KHandle(h) -> #(mk_undefined(), attach_stack(st, h, above))
     _ ->
       rt_val.throw_type_error(
         st,
@@ -359,7 +365,8 @@ fn capture_stack_trace(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   }
 }
 
-fn attach_stack(st: Agent, h: Handle) -> Agent {
+// leaves out the call of the function `above` and those it made
+fn attach_stack(st: Agent, h: Handle, above: JsVal) -> Agent {
   case rt_obj.as_sobject(rt_store.cell_get(st, h)) {
     SObject(kind:, props:, ..) as object -> {
       let name = case string_property(props, names.name) {
@@ -370,19 +377,58 @@ fn attach_stack(st: Agent, h: Handle) -> Agent {
         Some(#(_, message)) -> message
         None -> mk_undefined()
       }
-      let stack = error_stack.capture(st, name, message)
+      let stack = capture_from(st, name, message, above)
       case kind {
-        ErrorObj(..) ->
-          rt_store.cell_set(st, h, SObject(..object, kind: ErrorObj(stack:)))
+        ErrorObj(..) -> {
+          let props = prop_map.delete(props, names.stack)
+          let kind = ErrorObj(stack:)
+          rt_store.cell_set(st, h, SObject(..object, kind:, props:))
+        }
         _ -> {
-          let text = error_stack.text(st, stack) |> option.unwrap("")
-          let #(property, st) = rt_store.builtin_property(st, mk_string(text))
-          let props = prop_map.insert(props, names.stack, property)
-          rt_store.cell_set(st, h, SObject(..object, props:))
+          let #(value, st) = written(st, st.realm.id, h, stack)
+          let #(property, st) = rt_store.builtin_property(st, value)
+          rt_obj.as_sobject(rt_store.cell_get(st, h))
+          |> with_property(names.stack, property)
+          |> rt_store.cell_set(st, h, _)
         }
       }
     }
     _ -> st
+  }
+}
+
+fn with_property(cell: Cell, key: PropertyKey, property: Property) -> Cell {
+  case cell {
+    SObject(props:, ..) ->
+      SObject(..cell, props: prop_map.insert(props, key, property))
+    _ -> cell
+  }
+}
+
+// the calls below that of the function `above`. An error of a class is made in
+// the class's constructor, which its stack leaves out that way
+fn capture_from(
+  st: Agent,
+  name: String,
+  message: JsVal,
+  above: JsVal,
+) -> ErrorStack {
+  case bytecode_function(st, above) {
+    Some(function) -> error_stack.capture_below(st, name, message, function)
+    None -> error_stack.capture(st, name, message)
+  }
+}
+
+// how the calls of a function can be told
+fn bytecode_function(st: Agent, function: JsVal) -> Option(#(String, Int)) {
+  case classify(function) {
+    KHandle(h) ->
+      case rt_store.cell_get(st, h) {
+        SObject(kind: BytecodeFn(template:, unit_id:, ..), ..) ->
+          Some(#(option.unwrap(template.name, ""), unit_id))
+        _ -> None
+      }
+    _ -> None
   }
 }
 
@@ -413,21 +459,67 @@ fn is_error(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   #(mk_bool(result), st)
 }
 
-fn stack_getter(st: Agent, this: JsVal) -> #(JsVal, Agent) {
+fn stack_getter(st: Agent, realm: Int, this: JsVal) -> #(JsVal, Agent) {
   case classify(this) {
     KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: ErrorObj(stack:), ..) -> #(
-          mk_built_string(error_stack.text(st, stack) |> option.unwrap("")),
-          st,
-        )
-        _ -> #(mk_undefined(), st)
+      case rt_store.cell_get(st, h), st.store.meta.stack_hook {
+        SObject(kind: ErrorObj(stack: Written(value:)), ..), _ -> #(value, st)
+        SObject(kind: ErrorObj(stack: Stack(..) as stack), ..), Some(_) -> {
+          // the hook may read it too
+          let st = set_stack(st, h, Written(plain_text(st, stack)))
+          let #(result, st) = rt_call.try_run(st, written(_, realm, h, stack))
+          case result {
+            NormalCompletion(value) -> #(
+              value,
+              set_stack(st, h, Written(value)),
+            )
+            ThrowCompletion(thrown) ->
+              rt_store.throw(set_stack(st, h, stack), thrown)
+          }
+        }
+        SObject(kind: ErrorObj(stack:), ..), _ -> #(plain_text(st, stack), st)
+        _, _ -> #(mk_undefined(), st)
       }
     _ ->
       rt_val.throw_type_error(
         st,
         "get Error.prototype.stack called on non-object",
       )
+  }
+}
+
+fn plain_text(st: Agent, stack: ErrorStack) -> JsVal {
+  mk_built_string(error_stack.text(st, stack) |> option.unwrap(""))
+}
+
+fn set_stack(st: Agent, h: Handle, stack: ErrorStack) -> Agent {
+  case rt_store.cell_get(st, h) {
+    SObject(kind: ErrorObj(..), ..) as cell ->
+      rt_store.cell_set(st, h, SObject(..cell, kind: ErrorObj(stack:)))
+    _ -> st
+  }
+}
+
+// what the embedder's hook makes of a stack, or plain text if there's no hook
+fn written(
+  st: Agent,
+  realm: Int,
+  h: Handle,
+  stack: ErrorStack,
+) -> #(JsVal, Agent) {
+  case stack, st.store.meta.stack_hook {
+    Stack(frames:, ..), Some(HostFnEntry(call:)) -> {
+      let #(places, st) =
+        error_stack.places(st, frames)
+        |> common.alloc_array(st, _, st.realm.array.prototype)
+      let global = mk_object(rt_call.realm_by_id(st, realm).global_object)
+      let args = [global, mk_object(h), mk_object(places)]
+      case call(st, args, mk_undefined(), mk_undefined()) {
+        #(Ok(value), st) -> #(value, st)
+        #(Error(thrown), st) -> rt_store.throw(st, thrown)
+      }
+    }
+    _, _ -> #(plain_text(st, stack), st)
   }
 }
 
@@ -439,20 +531,26 @@ fn stack_setter(
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
   let proto = rt_call.realm_by_id(st, realm).error.prototype
-  case classify(this), classify(helpers.first_arg_or_undefined(args)) {
+  let stack = helpers.first_arg_or_undefined(args)
+  case classify(this), classify(stack) {
     KNull, _ | KUndef, _ ->
       throw_type_error_in(
         st,
         realm,
         "set Error.prototype.stack called on non-object",
       )
-    KHandle(h), KStr(s) -> set_stack_ignoring_prototype(st, realm, proto, h, s)
-    KHandle(_), _ ->
-      throw_type_error_in(
-        st,
-        realm,
-        "Error.prototype.stack value must be a string",
-      )
+    KHandle(h), value ->
+      case value, st.store.meta.stack_hook {
+        // v8 takes any value
+        KStr(_), _ | _, Some(_) ->
+          set_stack_ignoring_prototype(st, realm, proto, h, stack)
+        _, None ->
+          throw_type_error_in(
+            st,
+            realm,
+            "Error.prototype.stack value must be a string",
+          )
+      }
     _, _ ->
       throw_type_error_in(
         st,
@@ -472,7 +570,7 @@ fn set_stack_ignoring_prototype(
   realm: Int,
   proto: Handle,
   h: Handle,
-  s: String,
+  stack: JsVal,
 ) -> #(JsVal, Agent) {
   case h == proto {
     True ->
@@ -484,24 +582,19 @@ fn set_stack_ignoring_prototype(
     False -> {
       let #(own, st) = rt_obj.get_own_property(st, h, StringKey(names.stack))
       let #(ok, st) = case option.is_some(own) {
-        True ->
-          rt_obj.set_prop(
-            st,
-            mk_object(h),
-            StringKey(names.stack),
-            mk_string(s),
-          )
+        True -> rt_obj.set_prop(st, mk_object(h), StringKey(names.stack), stack)
         False ->
           rt_obj.define_own_prop(
             st,
             h,
             StringKey(names.stack),
             ParsedDesc(
-              value: Some(mk_string(s)),
+              value: Some(stack),
               get: None,
               set: None,
               writable: Some(True),
-              enumerable: Some(True),
+              // v8's own stack property isn't enumerable
+              enumerable: Some(option.is_none(st.store.meta.stack_hook)),
               configurable: Some(True),
             ),
           )

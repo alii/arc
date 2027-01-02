@@ -9,6 +9,7 @@ import arc/rt/builtins/common
 import arc/rt/builtins/helpers
 import arc/rt/builtins/realm_ops
 import arc/rt/call.{NormalCompletion, ThrowCompletion} as rt_call
+import arc/rt/error_stack
 import arc/rt/gc as rt_gc
 import arc/rt/integrity.{type Integrity}
 import arc/rt/obj as rt_obj
@@ -365,6 +366,32 @@ fn is_promise(st: Agent, h: Handle) -> Bool {
 /// a then or await made now runs its continuation with this value current
 pub fn async_context(ctx: Context(host)) -> JsVal {
   rt_async.async_context(ctx.agent)
+}
+
+/// has the embedder make the `stack` of an error when it's first read, or when
+/// Error.captureStackTrace puts one on another object. The writer gets the global
+/// object of the error's realm, the error, and a list with the name, the place and
+/// the line of each call
+pub fn write_stacks_with(
+  ctx: Context(host),
+  writer: HostFn(host),
+) -> Context(host) {
+  // the hook mustn't hold `ctx`, and the heap of now with it
+  let brand = ctx.brand
+  let hook =
+    types.HostFnEntry(call: fn(agent, args, this, _new_target) {
+      let #(result, ctx) = writer(from_agent(agent, brand), args, this)
+      #(result, ctx.agent)
+    })
+  let agent = ctx.agent
+  let meta = types.StoreMeta(..agent.store.meta, stack_hook: Some(hook))
+  Context(..ctx, agent: rt_store.with_meta(agent, meta))
+}
+
+/// the name, the place and the line of each of the innermost calls running now,
+/// one after the other
+pub fn running_calls(ctx: Context(host), count: Int) -> List(JsVal) {
+  error_stack.running(ctx.agent, count)
 }
 
 /// returns the value it replaced, to put back when the scope ends
