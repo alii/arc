@@ -1,7 +1,7 @@
 %% array kernels. an export may return miss
 -module(arc_rt_array_ffi).
 -export([index_range_plain/5, scan_forward/5, scan_backward/4, push/3, pop/2, join/3, join_long/4,
-         scan_whole_array/4]).
+         join_nothing/3, scan_whole_array/4]).
 
 -include("../arc_rt_layout.hrl").
 -compile({inline, [elem_at/2]}).
@@ -222,6 +222,17 @@ join([First | Rest], Sep, MaxBytes) ->
             end
     catch
         throw:join_miss -> join_miss
+    end.
+
+%% The same for an array that has a length but no elements, as in new Array(4).join("ab")
+join_nothing(Len, _, _) when Len < 2 -> {joined, <<>>};
+join_nothing(Len, Sep, MaxBytes) ->
+    Text = arc_rt_js_string_ffi:text(Sep),
+    case byte_size(Text) * (Len - 1) > MaxBytes of
+        true -> too_long;
+        false ->
+            Joined = arc_rt_utf8_ffi:repeat(Text, Len - 1),
+            {joined, arc_rt_js_string_ffi:from_text_of(Joined, Sep, Sep)}
     end.
 
 %% The same for all Len elements of an array. It goes by a piece at a time, as a list of

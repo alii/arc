@@ -36,10 +36,10 @@ import arc/rt/types.{
   ArrayPrototypeToSorted, ArrayPrototypeToSpliced, ArrayPrototypeToString,
   ArrayPrototypeUnshift, ArrayPrototypeValues, ArrayPrototypeWith, DataProperty,
   JFloat, JInt, JNan, JNegInf, JPosInf, KHandle, KNull, KNum, KStr, KUndef,
-  ObjectPrototypeToString, Ordinary, ParsedDesc, ProxyObj, SObject, StringKey,
-  StringObj, SymbolKey, classify, mk_bool, mk_int, mk_object, mk_string,
-  mk_undefined, plain_object, symbol_is_concat_spreadable, symbol_iterator,
-  symbol_species, symbol_unscopables,
+  NoElements, ObjectPrototypeToString, Ordinary, ParsedDesc, ProxyObj, SObject,
+  StringKey, StringObj, SymbolKey, classify, mk_bool, mk_int, mk_object,
+  mk_string, mk_undefined, plain_object, symbol_is_concat_spreadable,
+  symbol_iterator, symbol_species, symbol_unscopables,
 }
 import arc/rt/utf8
 import arc/rt/val as rt_val
@@ -722,11 +722,16 @@ fn join_plain(
   separator: JsVal,
 ) -> PlainJoin {
   let joined = {
-    use #(elements, _proto) <- option.then(dense_snapshot(st, this))
-    case length > long_join {
-      True ->
+    use #(elements, proto) <- option.then(dense_snapshot(st, this))
+    case elements {
+      NoElements ->
+        case index_range_plain(st, prop_map.new(), proto, 0, length) {
+          True -> Some(join_nothing(length, separator, limits.max_string_bytes))
+          False -> None
+        }
+      _ if length > long_join ->
         Some(join_long(elements, length, separator, limits.max_string_bytes))
-      False ->
+      _ ->
         elements.dense_list(elements, length)
         |> option.map(join_values(_, separator, limits.max_string_bytes))
     }
@@ -742,6 +747,9 @@ fn join_values(
   separator: JsVal,
   max_bytes: Int,
 ) -> PlainJoin
+
+@external(erlang, "arc_rt_array_ffi", "join_nothing")
+fn join_nothing(length: Int, separator: JsVal, max_bytes: Int) -> PlainJoin
 
 @external(erlang, "arc_rt_array_ffi", "join_long")
 fn join_long(
