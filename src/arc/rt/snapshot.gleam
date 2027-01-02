@@ -2,6 +2,7 @@ import arc/host_hooks.{type HostHooks}
 import arc/rt/arena.{type Arena}
 import arc/rt/builtins as rt_builtins
 import arc/rt/bytecode
+import arc/rt/gc as rt_gc
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Cell, type Handle, type Job, type LegacyStatics, type Realm,
@@ -14,7 +15,7 @@ import arc/rt/types.{
 }
 import gleam/dict.{type Dict}
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set.{type Set}
 
@@ -47,7 +48,13 @@ type Image {
     regexp_statics: LegacyStatics,
     realm: Realm,
     unit_origins: Dict(Int, UnitOrigin),
+    kept: Option(KeptWhole),
   )
+}
+
+// types.Kept of an agent that has nothing else, which is then all its cells
+type KeptWhole {
+  KeptWhole(weak_ids: List(Int), count: Int, pins: Int, shapes: Int)
 }
 
 // cells, next_id, shapes, what each realm shares and the image. The cells of a saved
@@ -170,7 +177,7 @@ fn image(st: Agent) -> Image {
       unit_syntax:,
       units_kept: _,
       unit_origins:,
-      kept: _,
+      kept:,
       host_fns: _,
       realms: _,
       import_hook: _,
@@ -188,6 +195,7 @@ fn image(st: Agent) -> Image {
       shapes_rested: _,
     ),
   ) = store
+  let types.Kept(weak_ids:, count:, pins:, shapes:, ..) = kept
   Image(
     pinned_roots:,
     gc_at:,
@@ -204,6 +212,10 @@ fn image(st: Agent) -> Image {
     unit_origins:,
     regexp_statics:,
     realm:,
+    kept: case rt_gc.is_kept_whole(st) {
+      True -> Some(KeptWhole(weak_ids:, count:, pins:, shapes:))
+      False -> None
+    },
   )
 }
 
@@ -231,7 +243,8 @@ fn onto(
   restore(start, restored)
 }
 
-// as far as the collector knows, all that was saved was just made
+// as far as the collector knows, all that was saved was just made, unless it had
+// been kept for good
 fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
   let #(cells, next_id, shapes, realms, image) = restored
   let Image(
@@ -250,7 +263,23 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
     regexp_statics:,
     realm:,
     unit_origins:,
+    kept:,
   ) = image
+  // writing them one by one left old versions of some
+  let cells = arena.settled(next_id, cells)
+  let meta =
+    types.StoreMeta(
+      ..start.store.meta,
+      gc_threshold:,
+      next_private_id:,
+      next_symbol_id:,
+      next_unit_id:,
+      next_template_id:,
+      unhandled_rejections:,
+      unit_syntax:,
+      unit_origins:,
+      realms: dict.keys(realms),
+    )
   let store =
     Store(
       ..start.store,
@@ -263,22 +292,33 @@ fn restore(start: Agent, restored: Parts(Arena(Cell))) -> Agent {
       ),
       roots: types.Roots(
         pinned: pinned_roots,
-        fresh: pinned_roots,
+        fresh: case kept {
+          None -> pinned_roots
+          Some(_) -> set.new()
+        },
         host: start.store.roots.host,
         seen: None,
       ),
-      meta: types.StoreMeta(
-        ..start.store.meta,
-        gc_threshold:,
-        next_private_id:,
-        next_symbol_id:,
-        next_unit_id:,
-        next_template_id:,
-        unhandled_rejections:,
-        unit_syntax:,
-        unit_origins:,
-        realms: dict.keys(realms),
-      ),
+      meta: case kept {
+        None -> meta
+        Some(KeptWhole(weak_ids:, count:, pins:, shapes:)) ->
+          types.StoreMeta(
+            ..meta,
+            kept: types.Kept(
+              below: next_id,
+              cells:,
+              weak_ids:,
+              count:,
+              pins:,
+              shapes:,
+            ),
+            live_count: count,
+            major_live: count,
+            old_gen: cells,
+            young_start: next_id,
+            shapes_rested: next_shape,
+          )
+      },
     )
   Agent(
     ..start,

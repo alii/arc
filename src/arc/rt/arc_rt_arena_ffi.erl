@@ -7,7 +7,7 @@
 %% get/2 crashes on ids never minted, probe/2 is total
 -module(arc_rt_arena_ffi).
 -export([new/0, get/2, get_option/2, probe/2, set/3, add/3, free/2, fold/3,
-         count/1, keep_marked/5, diff_below/3, changes/3]).
+         count/1, keep_marked/5, settled/2, diff_below/3, changes/3]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -268,6 +268,10 @@ shallow(Shift, Root) when Shift > ?MIN_SHIFT ->
 shallow(Shift, Root) -> {Shift, Root}.
 
 %% an arena with nothing stale in it, ready for writes near Top
+settled(Top, A) ->
+    {Low, Shift, Root} = settle(A),
+    settled(Top, Low, Shift, Root).
+
 settled(Top, Low, Shift, Root) ->
     Leaf = leaf(Top, Low, Shift, Root),
     ?ARENA(Top, ?IN_LEAF(Top, Leaf), ?LEAF_NO(Top), Leaf, ?NO_LEAF, ?FREE, Low, Shift, Root).

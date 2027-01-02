@@ -99,7 +99,8 @@ pub fn new_with_hooks(hooks: host_hooks.HostHooks) -> Engine(host) {
 /// leave it alone and walk only what was made since. Call it once the code
 /// every user of this engine shares has been loaded, before handing the engine
 /// on.
-/// Nothing kept is ever freed, and a snapshot does not carry the mark.
+/// Nothing kept is ever freed. A snapshot of an engine that has changed nothing
+/// since carries the mark, so that whoever loads it needn't do this again.
 pub fn keep_forever(engine: Engine(host)) -> Engine(host) {
   Engine(..engine, agent: rt_gc.keep_all(engine.agent))
 }

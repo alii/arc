@@ -757,6 +757,7 @@ pub fn collect(st: Agent, extra_roots: List(Handle)) -> Agent {
 /// Everything alive now is kept for good. Later full gcs leave it alone and
 /// walk only what was made since.
 pub fn keep_all(st: Agent) -> Agent {
+  use <- bool.lazy_guard(is_kept_whole(st), fn() { st })
   let st = collect_all(st, [])
   let meta = st.store.meta
   let push_weak = fn(id, cell, acc) {
@@ -775,6 +776,12 @@ pub fn keep_all(st: Agent) -> Agent {
       shapes: st.store.next_shape,
     )
   rt_store.with_meta(st, types.StoreMeta(..meta, kept:))
+}
+
+/// Whether all there is was kept for good, and is as it was then
+pub fn is_kept_whole(st: Agent) -> Bool {
+  let Kept(below:, cells:, ..) = st.store.meta.kept
+  below == st.next_id && cells == st.cells
 }
 
 fn collect_all(st: Agent, extra_roots: List(Handle)) -> Agent {
