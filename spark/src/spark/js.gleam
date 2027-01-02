@@ -354,7 +354,9 @@ pub fn bootstrap() -> String {
     started = true;
     times.origin = clock();
     times.startedAt = Date.now();
-    times.nodeStart = times.v8Start = times.environment = clock();
+    times.nodeStart = clock();
+    times.v8Start = clock();
+    times.environment = clock();
     for (const run of starts.splice(0)) run();
   }
 
