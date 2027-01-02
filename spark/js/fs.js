@@ -12597,7 +12597,7 @@ const load = internal.port(require, {
 }, {
   "fs/promises": () => load("internal/fs/promises").exports,
   "util/types": () => internal.load("internal/util/types"),
-  "internal/process/permission": () => ({ isEnabled: () => false, has: () => true }),
+  "internal/process/permission": internal.processPermission,
   "internal/event_target": internal.within(require, "spark:dom_events"),
   "internal/webstreams/readablestream": internal.within(require, "node:stream/web"),
   "internal/streams/utils": internal.within(require, "node:stream"),

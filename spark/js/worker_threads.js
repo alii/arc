@@ -807,6 +807,8 @@ const EventEmitter = require("node:events");
 class Worker extends EventEmitter {
   constructor(filename, options = {}) {
     super();
+    const refused = internal.permission?.denied("worker");
+    if (refused !== undefined) throw refused;
     throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("Worker");
   }
 }

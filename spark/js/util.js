@@ -27,12 +27,15 @@ const shims = {
   primordials: internal.primordials,
   internalBinding: internal.internalBinding,
   fallback: internal.find,
-  // nothing is a stream until the stream module is here
-  "internal/streams/utils": () => ({
-    isReadableStream: () => false,
-    isWritableStream: () => false,
-    isNodeStream: () => false,
-  }),
+  // the streams come after this module
+  "internal/streams/utils": () => {
+    const streams = () => internal.find("internal/streams/utils");
+    return {
+      isReadableStream: (value) => streams().isReadableStream(value),
+      isWritableStream: (value) => streams().isWritableStream(value),
+      isNodeStream: (value) => streams().isNodeStream(value),
+    };
+  },
   "internal/abort_controller": () => ({
     transferableAbortSignal: missing("transferableAbortSignal"),
     transferableAbortController: missing("transferableAbortController"),
@@ -3299,21 +3302,21 @@ const files = {
   },
 };
 
-const loaded = new Map();
+const loaded = { __proto__: null };
 
 // returns a module this file holds, looked up by its node name
 function own(name) {
-  if (loaded.has(name)) return loaded.get(name).exports;
+  if (name in loaded) return loaded[name].exports;
   if (Object.hasOwn(shims, name)) {
     const made = { exports: shims[name]() };
-    loaded.set(name, made);
+    loaded[name] = made;
     return made.exports;
   }
   if (!Object.hasOwn(files, name)) {
     throw new Error("no module " + name + " in this port");
   }
   const made = { exports: {} };
-  loaded.set(name, made);
+  loaded[name] = made;
   files[name](
     made,
     made.exports,
@@ -3336,7 +3339,7 @@ function shared(name) {
 // then the fallback
 function load(name) {
   if (
-    loaded.has(name) ||
+    name in loaded ||
     Object.hasOwn(shims, name) ||
     Object.hasOwn(files, name) ||
     shims.fallback === undefined

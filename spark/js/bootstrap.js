@@ -2,7 +2,8 @@
   "use strict";
 
   const compile = Function;
-  const registry = new Map();
+  // not a Map, whose methods a program can change
+  const registry = { __proto__: null };
   const sources = [];
 
   const ticks = [];
@@ -47,13 +48,13 @@
     resources: () => sources.flatMap((source) => source.resources?.() ?? []),
     // the modules scripts can require, for node:module and process
     modules: {
-      names: () => [...registry.keys()].filter((name) => !registry.get(name).hidden),
+      names: () => Object.keys(registry).filter((name) => !registry[name].hidden),
       find(specifier) {
         const name = lookup(specifier);
-        return name === undefined || registry.get(name).hidden ? undefined : name;
+        return name === undefined || registry[name].hidden ? undefined : name;
       },
       load: (name) => load(name),
-      has: (name) => registry.has(name),
+      has: (name) => name in registry,
     },
   };
 
@@ -73,25 +74,25 @@
     return true;
   }
 
-  registry.set("spark:loop", { hidden: true, module: { exports: loop } });
+  registry["spark:loop"] = { hidden: true, module: { exports: loop } };
 
   // factory is the compiled source, if the embedder compiled it ahead of time.
   // Then there is no source
   function register(specifier, source, native, dependencies, hidden, factory) {
-    registry.set(specifier, {
+    registry[specifier] = {
       source,
       factory,
       native,
       dependencies,
       hidden,
       module: undefined,
-    });
+    };
   }
 
   function lookup(specifier) {
-    if (registry.has(specifier)) return specifier;
+    if (specifier in registry) return specifier;
     const prefixed = "node:" + specifier;
-    if (registry.has(prefixed)) return prefixed;
+    if (prefixed in registry) return prefixed;
     return undefined;
   }
 
@@ -102,7 +103,7 @@
   }
 
   function load(name) {
-    const entry = registry.get(name);
+    const entry = registry[name];
     if (entry.module !== undefined) return entry.module.exports;
     const module = { exports: {} };
     entry.module = module;
@@ -126,7 +127,7 @@
   // the require that scripts get
   function require(specifier) {
     const name = lookup(String(specifier));
-    if (name === undefined || registry.get(name).hidden) {
+    if (name === undefined || registry[name].hidden) {
       throw notFound(specifier);
     }
     return load(name);
@@ -149,7 +150,7 @@
   }
 
   function runCommonJs(filename, dirname, source) {
-    if (registry.has("node:module")) {
+    if ("node:module" in registry) {
       load("node:module");
       return loop.runSource(filename, source);
     }
@@ -276,7 +277,7 @@
   // reports whatever `error` says these left untaken, then calls `die`
   function withProcess(ask) {
     return function (...args) {
-      if (registry.has("node:process")) load("node:process");
+      if ("node:process" in registry) load("node:process");
       return ask(...args);
     };
   }

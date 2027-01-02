@@ -17,8 +17,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/snapshot
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, classify,
-  mk_bool, mk_string, mk_undefined,
+  type Agent, type JsVal, JFloat, JInt, KBool, KNum, KUndef, classify, mk_bool,
+  mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import arc/time_zone
@@ -41,6 +41,7 @@ import spark/io.{
 }
 import spark/js
 import spark/natives
+import spark/node_options
 import spark/split
 
 /// an engine plus a registry of builtin modules
@@ -100,7 +101,9 @@ pub type Next {
 
 const runtime_specifier = "spark:runtime"
 
-const core_specifiers = ["spark:loop", "spark:errors", "spark:internal"]
+const core_specifiers = [
+  "spark:loop", "spark:errors", "spark:internal", "spark:options",
+]
 
 /// builtins that are set up and wait for a program
 ///
@@ -369,6 +372,7 @@ fn set_up(
   }
   use rt <- result.try(register(rt, errors_builtin(), True))
   use rt <- result.try(register(rt, internal_builtin(), True))
+  use rt <- result.try(register(rt, node_options.builtin(), True))
   use rt <- result.try(
     list.try_fold(builtins, rt, fn(rt, builtin) { register(rt, builtin, False) }),
   )
@@ -387,7 +391,7 @@ fn specifiers(builtins: List(Builtin(host))) -> List(String) {
 
 // in the order that they are registered in
 fn with_own(builtins: List(Builtin(host))) -> List(Builtin(host)) {
-  [errors_builtin(), internal_builtin(), ..builtins]
+  [errors_builtin(), internal_builtin(), node_options.builtin(), ..builtins]
 }
 
 // node-style errors for the bundled js. Only builtins can require it
@@ -416,7 +420,7 @@ fn internal_builtin() -> Builtin(host) {
         natives.kind_of(io),
       ])
     },
-    dependencies: ["spark:loop"],
+    dependencies: ["spark:loop", "spark:options"],
     optional: [
       "node:process", "node:buffer", "node:path", "node:url", "node:os",
       "node:vm", "spark:dom_events", "spark:domexception", "spark:minimatch",
@@ -485,9 +489,7 @@ fn boot(
         Some(handle) -> rt_store.pin_root(ctx.agent, handle)
         None -> ctx.agent
       }
-      let get = fn(st, name) {
-        rt_obj.get_prop(st, core, key.canonical(name))
-      }
+      let get = fn(st, name) { rt_obj.get_prop(st, core, key.canonical(name)) }
       let #(register, st) = get(st, "register")
       let #(load, st) = get(st, "load")
       let #(start, st) = get(st, "start")

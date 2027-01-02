@@ -171,6 +171,9 @@ const cpu = (values) => {
 };
 
 const processMethods = {
+  execve() {
+    throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("process.execve");
+  },
   hrtimeBuffer: new Uint32Array(3),
   hrtime() {
     const time = nanoseconds();
@@ -208,8 +211,27 @@ const processMethods = {
     native.write(2, text + "\n");
   },
   setEmitWarningSync() {},
+  chdir(path) {
+    const before = directory;
+    const resolved = require("node:path").resolve(directory, path);
+    try {
+      if (!require("node:fs").statSync(resolved).isDirectory()) throw { code: "ENOTDIR" };
+      directory = require("node:fs").realpathSync(resolved);
+    } catch (error) {
+      const failed = new ErrnoException(
+        internal.errnoOf(error.code),
+        "chdir",
+        undefined,
+      );
+      failed.message += ` ${before} -> '${path}'`;
+      failed.path = before;
+      failed.dest = path;
+      throw failed;
+    }
+  },
 };
 internal.addBinding("process_methods", () => processMethods);
+const guardedMethods = () => internal.internalBinding("process_methods");
 
 const load = internal.port(require, {
   "internal/process/per_thread": function (module, exports, require, process, primordials, internalBinding) {
@@ -982,7 +1004,7 @@ let perThread;
 let wrapped;
 const lazyPerThread = () => (perThread ??= load("internal/process/per_thread"));
 const lazyWrapped = () =>
-  (wrapped ??= lazyPerThread().wrapProcessMethods(processMethods));
+  (wrapped ??= lazyPerThread().wrapProcessMethods(guardedMethods()));
 
 // a method that loads node's file for it on the first call
 function later(name, make) {
@@ -1078,8 +1100,15 @@ Object.defineProperty(process, "config", {
     })),
 });
 
-process.dlopen = function dlopen() {
-  throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("process.dlopen");
+// there's no native code here to load an addon into
+process.dlopen = function dlopen(_module, file) {
+  const { getOptionValue, permission } = internal;
+  const isOff = getOptionValue("--no-addons");
+  const [code, message] = isOff
+    ? ["ERR_DLOPEN_DISABLED", "Cannot load native addon because loading addons is disabled."]
+    : ["ERR_DLOPEN_FAILED", `${file}: native addons aren't supported`];
+  if (!isOff) permission?.check("addon", file);
+  throw Object.assign(new Error(message), { code });
 };
 // seconds since the program started
 process.uptime = function uptime() {
@@ -1173,7 +1202,7 @@ process.getgroups = function getgroups() {
 
 let allowedFlags;
 Object.defineProperty(process, "allowedNodeEnvironmentFlags", {
-  get: () => (allowedFlags ??= new Set()),
+  get: () => (allowedFlags ??= load("internal/process/per_thread").buildAllowedFlags()),
   set(value) {
     allowedFlags = value;
   },
@@ -1626,22 +1655,7 @@ process.umask = function (mask) {
 };
 process.chdir = function (path) {
   validators().validateString(path, "directory");
-  const before = directory;
-  const resolved = require("node:path").resolve(directory, path);
-  try {
-    if (!require("node:fs").statSync(resolved).isDirectory()) throw { code: "ENOTDIR" };
-    directory = require("node:fs").realpathSync(resolved);
-  } catch (error) {
-    const failed = new ErrnoException(
-      internal.errnoOf(error.code),
-      "chdir",
-      undefined,
-    );
-    failed.message += ` ${before} -> '${path}'`;
-    failed.path = before;
-    failed.dest = path;
-    throw failed;
-  }
+  guardedMethods().chdir(path);
 };
 process.cwd = function () {
   return directory;
@@ -1704,10 +1718,27 @@ process.binding = function binding(name) {
 process._linkedBinding = process.binding;
 
 loop.atStart(() => {
-  if (
-    process.env.NODE_NO_WARNINGS !== "1" &&
-    internal.find("internal/options").getOptionValue("--warnings")
-  ) {
+  const { getOptionValue } = internal;
+  process.title = getOptionValue("--title") || "node";
+  const stackTraceLimit = getOptionValue("--stack-trace-limit");
+  if (stackTraceLimit !== Error.stackTraceLimit) Error.stackTraceLimit = stackTraceLimit;
+  for (const [name, option] of [
+    ["_eval", "--eval"],
+    ["_print_eval", "--print"],
+    ["_syntax_check_only", "--check"],
+    ["_forceRepl", "--interactive"],
+    ["_preload_modules", "--require"],
+    ["noDeprecation", "--no-deprecation"],
+    ["noProcessWarnings", "--no-warnings"],
+    ["traceProcessWarnings", "--trace-warnings"],
+    ["throwDeprecation", "--throw-deprecation"],
+    ["traceDeprecation", "--trace-deprecation"],
+  ]) {
+    const value = getOptionValue(option);
+    if (value) Object.defineProperty(process, name, { configurable: true, enumerable: true, value });
+  }
+
+  if (process.env.NODE_NO_WARNINGS !== "1" && getOptionValue("--warnings")) {
     process.on("warning", (warning) => load("internal/process/warning").onWarning(warning));
   }
 });

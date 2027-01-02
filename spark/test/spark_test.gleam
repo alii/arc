@@ -37,6 +37,7 @@ import spark/dns_promises
 import spark/dom_events
 import spark/domain
 import spark/domexception
+import spark/dotenv
 import spark/encoding
 import spark/events
 import spark/facts.{
@@ -67,12 +68,16 @@ import spark/io.{
   WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
+import spark/modes
 import spark/module
 import spark/module_wrap
 import spark/net
+import spark/options
+import spark/options_table
 import spark/os
 import spark/path
 import spark/perf_hooks
+import spark/permission
 import spark/platform.{type Platform, Darwin, Linux}
 import spark/process
 import spark/punycode
@@ -166,6 +171,8 @@ fn builtins() -> List(Builtin(Nil)) {
     zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    permission.builtin(),
+    modes.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     webassembly.builtin(),
@@ -6841,6 +6848,125 @@ pub fn the_serializer_writes_what_node_does_test() {
       "010203",
       "√",
       "Error Symbol(x) could not be cloned.",
+    ]
+}
+
+fn given_by(arguments: List(String)) -> options.Reading {
+  options.read(
+    arguments,
+    from: options.CommandLine,
+    for: options_table.WholeProgram,
+    after: dict.new(),
+  )
+}
+
+/// what `node` itself makes of the same arguments
+pub fn options_are_read_as_node_does_test() {
+  let read = given_by(["-pe", "1 + 1", "--no_warnings", "--stack-size=90"])
+  assert options.value(read.given, "--eval")
+    == option.Some(options_table.Words("1 + 1"))
+  assert options.value(read.given, "--print")
+    == option.Some(options_table.Switch(True))
+  assert options.value(read.given, "--warnings")
+    == option.Some(options_table.Switch(False))
+  assert read.for_engine == ["--stack-size=90"]
+  assert given_by(["--no-experimental-require-module"]).given
+    |> options.value("--require-module")
+    == option.Some(options_table.Switch(False))
+
+  assert options.split(["--require", "./a.js", "main.js", "--require", "b"])
+    == #(["--require", "./a.js"], ["main.js", "--require", "b"])
+  assert options.split(["--run", "build", "x", "--", "--fast"])
+    == #(["--run", "build"], ["--fast"])
+
+  assert given_by(["--max-http-header-size"]).errors
+    == ["--max-http-header-size requires an argument"]
+  assert given_by(["--no-eval"]).errors
+    == ["--no-eval is an invalid negation because it is not a boolean option"]
+  assert given_by(["--check", "-e", "1"]).errors
+    == ["either --check or --eval can be used, not both"]
+  assert given_by(["--process-timeout=5"]).errors
+    == [
+      "invalid value for --process-timeout: '5'. Expected a positive integer followed by a unit (ms, s, m or h), e.g. 30s",
+    ]
+  assert options.read(
+      ["--eval", "1"],
+      from: options.Variable,
+      for: options_table.WholeProgram,
+      after: dict.new(),
+    ).errors
+    == ["--eval is not allowed in NODE_OPTIONS"]
+
+  assert options.words_of("--title=\"two words\"  -r \"a\\\"b\"")
+    == Ok(["--title=two words", "-r", "a\"b"])
+  assert options.words_of("--title=\"two")
+    == Error("invalid value for NODE_OPTIONS (unterminated string)\n")
+}
+
+pub fn env_files_are_read_as_node_does_test() {
+  assert dotenv.parse(
+      "A=1\nB = spaced  # note\nC='single # kept'\nD=\"two\\nlines\"\n"
+      <> "export E=`tick`\nF=\"real\nnewline\"\n# comment\nG=\nH=a=b\nNOEQ\n"
+      <> "I=\"unclosed",
+    )
+    |> dict.from_list
+    == dict.from_list([
+      #("A", "1"),
+      #("B", "spaced"),
+      #("C", "single # kept"),
+      #("D", "two\nlines"),
+      #("E", "tick"),
+      #("F", "real\nnewline"),
+      #("G", ""),
+      #("H", "a=b"),
+      #("I", "\"unclosed"),
+    ])
+}
+
+pub fn permissions_match_node_test() {
+  let program =
+    "
+      const fs = require('fs');
+      globalThis.out = [];
+      const attempt = (name, run) => {
+        try {
+          out.push(name + ' ' + run());
+        } catch (e) {
+          out.push([name, e.code, e.permission, e.resource].join(' '));
+        }
+      };
+      attempt('fs.read', () => process.permission.has('fs.read'));
+      attempt('/allowed', () => process.permission.has('fs.read', '/allowed/x'));
+      attempt('/other', () => process.permission.has('fs.read', '/other/x'));
+      attempt('fs.write', () => process.permission.has('fs.write', '/allowed/x'));
+      attempt('net', () => process.permission.has('net'));
+      attempt('read', () => fs.readFileSync('/other/x', 'utf8'));
+      attempt('write', () => fs.writeFileSync('/allowed/x', 'hi'));
+      attempt('spawn', () => require('child_process').spawnSync('ls').pid);
+      attempt('worker', () => new (require('worker_threads').Worker)('1', { eval: true }));
+      fs.readFile('/other/y', (e) => out.push(e.code + ' ' + e.resource));
+    "
+  let rt =
+    runtime_given([
+      "--permission",
+      "--allow-fs-read=/allowed/*",
+      "--eval",
+      program,
+    ])
+    |> spark.run_main
+    |> run_to_end
+  assert out_lines(rt)
+    == [
+      "fs.read false",
+      "/allowed true",
+      "/other false",
+      "fs.write false",
+      "net false",
+      "read ERR_ACCESS_DENIED FileSystemRead /other/x",
+      "write ERR_ACCESS_DENIED FileSystemWrite /allowed/x",
+      "spawn ERR_ACCESS_DENIED ChildProcess ls",
+      "worker ERR_ACCESS_DENIED WorkerThreads ",
+      "ERR_ACCESS_DENIED /other/y",
     ]
 }
 

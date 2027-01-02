@@ -105,6 +105,7 @@ pub fn builtin() -> Builtin(host) {
       "_kill",
       "_linkedBinding",
       "_maxListeners",
+      "_preload_modules",
       "_rawDebug",
       "_startProfilerIdleNotifier",
       "_stopProfilerIdleNotifier",

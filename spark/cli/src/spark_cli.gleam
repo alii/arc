@@ -3,9 +3,9 @@ import gleam/bit_array
 import gleam/result
 import spark
 import spark/io.{type Answer, type Failure, type Stream, Stderr}
+import spark/options
 import spark_cli/handles
 import spark_cli/machine
-import spark_cli/options
 import spark_cli/program.{Program}
 import spark_cli/terminal
 

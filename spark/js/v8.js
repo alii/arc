@@ -12,6 +12,7 @@ const { codes } = internal.find("internal/errors");
 const unavailable = (feature) => () => {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(feature);
 };
+const mayWrite = (path) => internal.permission?.check("fs.write", path);
 
 let flags = "";
 const heapSpaces = [
@@ -40,8 +41,8 @@ internal.addBinding("v8", () => ({
   stopCpuProfile() {},
   startHeapProfile: unavailable("v8.startHeapProfile()"),
   stopHeapProfile() {},
-  setHeapSnapshotNearHeapLimit() {},
-  setHeapProfileNearHeapLimit() {},
+  setHeapSnapshotNearHeapLimit: () => mayWrite(process.cwd()),
+  setHeapProfileNearHeapLimit: () => mayWrite(process.cwd()),
   getCppHeapStatistics: unavailable("v8.getCppHeapStatistics()"),
   detailLevel: { DETAILED: 0, BRIEF: 1 },
   heapStatisticsBuffer: heap,
@@ -93,7 +94,10 @@ internal.addBinding("async_wrap", () => ({
 }));
 internal.addBinding("heap_utils", () => ({
   createHeapSnapshotStream: unavailable("v8.getHeapSnapshot()"),
-  triggerHeapSnapshot: unavailable("v8.writeHeapSnapshot()"),
+  triggerHeapSnapshot(path = process.cwd()) {
+    mayWrite(path);
+    unavailable("v8.writeHeapSnapshot()")();
+  },
 }));
 internal.addBinding("internal_only_v8", () => ({
   queryObjects: unavailable("v8.queryObjects()"),

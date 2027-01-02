@@ -37,12 +37,14 @@ import spark/http
 import spark/http_binding
 import spark/https
 import spark/minimatch
+import spark/modes
 import spark/module
 import spark/module_wrap
 import spark/net
 import spark/os
 import spark/path
 import spark/perf_hooks
+import spark/permission
 import spark/platform.{type Platform}
 import spark/process
 import spark/punycode
@@ -103,6 +105,8 @@ pub fn builtins() -> List(Builtin(Nil)) {
     zlib_iter.builtin(),
     structured_clone.builtin(),
     zlib.builtin(),
+    permission.builtin(),
+    modes.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
     webassembly.builtin(),
