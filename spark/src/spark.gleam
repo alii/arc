@@ -384,8 +384,15 @@ fn duplicate(specifiers: List(String)) -> Option(String) {
 
 fn boot(compiled: Compiled(host), io: Io) -> Result(Runtime(host), StartError) {
   let eng = ask_host(compiled.engine, io)
+  let #(enqueue_microtask, eng) =
+    engine.with_context(eng, fn(ctx) {
+      use ctx, args, _this <- host.function(ctx, "enqueueMicrotask", 1)
+      #(Ok(mk_undefined()), host.queue_microtask(ctx, host.first_arg(args)))
+    })
   use #(core, eng) <- result.try(
-    case engine.call(eng, compiled.bootstrap, mk_undefined(), []) {
+    case
+      engine.call(eng, compiled.bootstrap, mk_undefined(), [enqueue_microtask])
+    {
       #(Returned(core), eng) -> Ok(#(core, eng))
       #(Threw(thrown), eng) ->
         Error(BootstrapFailed(engine.format_error(eng, thrown)))

@@ -1,4 +1,4 @@
-(function () {
+(function (enqueueMicrotask) {
   "use strict";
 
   const compile = Function;
@@ -19,6 +19,8 @@
     nextTick(tick) {
       ticks.push(tick);
     },
+    // runs among the promise jobs. What it throws is an uncaught error
+    enqueueMicrotask,
     // for a source that isn't done, but has to let ticks and promise jobs run
     // first. Nothing else in the loop runs before it
     goOn(run) {
