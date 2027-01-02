@@ -330,37 +330,45 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
         Error(failure) -> Error(failure)
       }
     }
-    Readdir(path:) -> {
+    Readdir(path:, kinds:) -> {
       use real <- result.try(made_real(parts(path), "", True, 0))
       case made_at(real) {
-        Ok(MadeDir) ->
-          Ok(
-            Entries(
-              list.filter_map(made_tree(), fn(item) {
-                case string.split_once(item.0, real <> "/") {
-                  Ok(#("", name)) ->
-                    case string.contains(name, "/") {
-                      True -> Error(Nil)
-                      False ->
-                        Ok(Entry(name:, kind: made_info(item.0, item.1).kind))
-                    }
-                  _ -> Error(Nil)
-                }
-              }),
-            ),
-          )
+        Ok(MadeDir) -> {
+          let entries =
+            list.filter_map(made_tree(), fn(item) {
+              case string.split_once(item.0, real <> "/") {
+                Ok(#("", name)) ->
+                  case string.contains(name, "/") {
+                    True -> Error(Nil)
+                    False ->
+                      Ok(Entry(name:, kind: made_info(item.0, item.1).kind))
+                  }
+                _ -> Error(Nil)
+              }
+            })
+          case kinds {
+            True -> Ok(Entries(entries))
+            False -> Ok(Names(list.map(entries, fn(entry) { entry.name })))
+          }
+        }
         Ok(_) -> Error(Failure("ENOTDIR"))
         Error(failure) -> Error(failure)
       }
     }
-    ReadFile(path: "/app/greeting.mjs") -> {
+    ReadFile(path: "/app/greeting.mjs", ..) -> {
       note("read /app/greeting.mjs")
       Ok(Bytes(<<"export const greeting = 'hello';":utf8>>))
     }
-    ReadFile(path:) -> {
+    ReadFile(path:, at_most:) -> {
       use real <- result.try(made_real(parts(path), "", True, 0))
       case made_at(real) {
-        Ok(MadeFile(bytes)) -> Ok(Bytes(bytes))
+        Ok(MadeFile(bytes)) -> {
+          let size = bit_array.byte_size(bytes)
+          case at_most {
+            option.Some(most) if size > most -> Ok(Number(size))
+            _ -> Ok(Bytes(bytes))
+          }
+        }
         Ok(_) -> Error(Failure("EISDIR"))
         Error(failure) -> Error(failure)
       }
@@ -4893,6 +4901,88 @@ pub fn fs_watch_tells_what_the_embedder_saw_test() {
   assert notes() == ["hangup"]
 }
 
+// what the script asks about files, in order
+fn files_asked(source: String) -> #(String, List(String)) {
+  let rt = {
+    use want <- runtime_answering(builtins())
+    case want {
+      Open(..)
+      | Close(..)
+      | Read(..)
+      | ReadFile(..)
+      | Readdir(..)
+      | Readlink(..)
+      | Stat(..)
+      | StatOpen(..) -> note(string.inspect(want))
+      _ -> Nil
+    }
+    case want {
+      Open(path: "/tree/a.txt", ..) -> Ok(Number(7))
+      Read(fd: 7, ..) -> Ok(Bytes(<<>>))
+      Close(fd: 7) -> Ok(Done)
+      StatOpen(fd: 7) -> fake_answer(Stat("/tree/a.txt", follow: True))
+      _ -> fake_answer(want)
+    }
+  }
+  let _ = notes()
+  let rt = run_commonjs(rt, source)
+  #(out(rt), notes())
+}
+
+// each of these takes the embedder as long as a whole file does
+pub fn a_file_is_read_with_one_want_test() {
+  assert files_asked(
+      "const fs = require('fs');
+      out.push(fs.readFileSync('/tree/a.txt').toString('hex'), fs.readFileSync('/tree/a.txt', 'latin1'));
+      out.push(fs.readdirSync('/tree/sub'), fs.readdirSync('/tree/sub', { withFileTypes: true })[0].isDirectory());",
+    )
+    == #("'68656c6c6f0a,hello\\n,deep,inner.bin,true'", [
+      "ReadFile(\"/tree/a.txt\", Some(2147483647))",
+      "ReadFile(\"/tree/a.txt\", Some(2147483647))",
+      "Readdir(\"/tree/sub\", False)",
+      "Readdir(\"/tree/sub\", True)",
+    ])
+}
+
+pub fn read_file_sync_uses_the_functions_a_program_put_into_fs_test() {
+  let #(said, asked) =
+    files_asked(
+      "const fs = require('fs');
+      const { openSync } = fs;
+      fs.openSync = (...args) => { out.push('opened ' + args[0]); return openSync(...args); };
+      out.push(fs.readFileSync('/tree/a.txt').length);",
+    )
+  assert said == "'opened /tree/a.txt,0'"
+  assert list.length(asked) == 4
+}
+
+pub fn the_module_loader_asks_for_little_twice_test() {
+  let #(said, asked) =
+    files_asked(
+      "const load = require('module').createRequire('/es/main.js');
+      out.push(Object.keys(load('./old.cjs')));
+      delete load.cache['/es/old.cjs'];
+      out.push(load.resolve('pkg'), load('./old.cjs').one);",
+    )
+  assert said == "'one,two,three,/es/node_modules/pkg/old.js,1'"
+  assert asked
+    == [
+      "ReadFile(\"/es/package.json\", None)",
+      "Stat(\"/es\", False)",
+      "Stat(\"/es/old.cjs\", False)",
+      // for the real path
+      "Stat(\"/es\", False)",
+      "ReadFile(\"/es/old.cjs\", None)",
+      "Stat(\"/es/node_modules\", False)",
+      "ReadFile(\"/es/node_modules/pkg/package.json\", None)",
+      "Stat(\"/es/node_modules/pkg/old.js\", False)",
+      "Stat(\"/es/node_modules\", False)",
+      "Stat(\"/es/node_modules/pkg\", False)",
+      // after it was taken out of the cache
+      "ReadFile(\"/es/old.cjs\", None)",
+    ]
+}
+
 pub fn a_file_read_is_a_want_the_embedder_answers_test() {
   let rt =
     run_commonjs(
@@ -4905,7 +4995,10 @@ pub fn a_file_read_is_a_want_the_embedder_answers_test() {
   assert out_lines(rt) == ["now: hello"]
   let assert [#(first, _), #(second, _)] as asked = kept()
   assert [first, second]
-    == [Open("/tree/a.txt", flags: 0, mode: 0o644), Readdir("/tree/sub")]
+    == [
+      ReadFile("/tree/a.txt", at_most: option.Some(524_288)),
+      Readdir("/tree/sub", kinds: False),
+    ]
   let rt =
     list.fold(asked, rt, fn(rt, one) {
       spark.answer(rt, one.1, fake_answer(one.0)).1

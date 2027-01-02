@@ -195,12 +195,16 @@ function* statistics(step, bigint, optionalEntry) {
 }
 
 function* listing(path, encoding, withTypes) {
+  if (!withTypes) {
+    const names = yield ["readNames", located(path)];
+    return names.sort().map((name) => inEncoding(name, encoding));
+  }
   const flat = yield ["readdir", located(path)];
   const entries = [];
   for (let i = 0; i < flat.length; i += 2) entries.push([flat[i], flat[i + 1]]);
   entries.sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const names = entries.map((entry) => inEncoding(entry[0], encoding));
-  return withTypes ? [names, entries.map((entry) => entry[1])] : names;
+  return [names, entries.map((entry) => entry[1])];
 }
 
 const isDirectoryMode = (stats) => (stats[1] & S_IFMT) === S_IFDIR;
@@ -566,7 +570,19 @@ class ReadFileJob extends Job {
   }
   // a file larger than `limit` comes back open, with its size
   *steps() {
-    const fd = yield ["open", located(this.path), this.flags, unmasked(0o666)];
+    const path = located(this.path);
+    if (this.flags === O_RDONLY) {
+      try {
+        const read = yield ["readFile", path, this.limit];
+        if (typeof read !== "number") {
+          return [Buffer.from(read), -1, read.byteLength, undefined];
+        }
+      } catch (code) {
+        if (code === "ENOENT") throw code;
+        // the steps below find out which of them fails
+      }
+    }
+    const fd = yield ["open", path, this.flags, unmasked(0o666)];
     this.syscall = "read";
     let left = false;
     try {
@@ -777,6 +793,10 @@ function validMode(mode) {
 const simple = (name) => (path, request) =>
   perform(quiet(name, located(path)), request, name, path);
 
+// what the module loader looked at last, unless that was a symlink. It asks for
+// the real path of that next
+let notLink;
+
 const binding = {
   FSReqCallback,
   ReadFileJob,
@@ -861,6 +881,17 @@ const binding = {
       return perform(everything(fd), undefined, "read").utf8Slice();
     } finally {
       native.close(fd);
+    }
+  },
+  // nothing for a file of more than `most` bytes, or for one that can't be read
+  // in one go
+  readFileAtOnce(path, most) {
+    try {
+      const read = native.readFile(located(path), most);
+      return typeof read === "number" ? undefined : Buffer.from(read);
+    } catch (code) {
+      if (code === "ENOENT") throw failure(code, "open", path);
+      return undefined;
     }
   },
   writeFileUtf8(path, text, flags, mode) {
@@ -980,8 +1011,12 @@ const binding = {
   },
   // 0 for a file, 1 for a directory, and below that for nothing
   internalModuleStat(path) {
+    notLink = undefined;
     try {
-      return isDirectoryMode(native.stat(located(path))) ? 1 : 0;
+      let stats = native.lstat(located(path));
+      if ((stats[1] & S_IFMT) === S_IFLNK) stats = native.stat(located(path));
+      else notLink = path;
+      return isDirectoryMode(stats) ? 1 : 0;
     } catch {
       return -2;
     }
@@ -1042,7 +1077,7 @@ class DirectoryHandle {
 
 function* openDirectory(path) {
   // libuv opens the directory here, so a bad path fails now
-  yield ["readdir", located(path)];
+  yield ["readNames", located(path)];
   return new DirectoryHandle(path);
 }
 
@@ -1075,6 +1110,7 @@ const load = internal.port(require, {
       SafeSet,
       StringPrototypeCharCodeAt,
       StringPrototypeIndexOf,
+      StringPrototypeLastIndexOf,
       StringPrototypeSlice,
       SymbolDispose,
       uncurryThis,
@@ -1580,6 +1616,14 @@ const load = internal.port(require, {
       }
 
       const isUserFd = isFd(path);
+      // a program may have put its own functions in place of those used below
+      if (!isUserFd && !hasUserBuffer && options.flag === 'r' && h === null &&
+          fs.openSync === openSync && fs.readSync === readSync &&
+          fs.closeSync === closeSync) {
+        const whole = binding.readFileAtOnce(getValidatedPath(path), kIoMaxLength);
+        if (whole !== undefined)
+          return options.encoding ? whole.toString(options.encoding) : whole;
+      }
       const fd = isUserFd ? path : fs.openSync(path, options.flag, 0o666);
 
       const stats = tryStatSync(fd, isUserFd);
@@ -3642,6 +3686,14 @@ const load = internal.port(require, {
           return;
         }
         knownHard.add(base);
+      } else if (cache !== undefined) {
+        // there is no link above a folder that is its own real path
+        const end = StringPrototypeLastIndexOf(p, '/');
+        const folder = StringPrototypeSlice(p, 0, end);
+        if (cache.get(folder) === folder) {
+          current = `${folder}/`;
+          pos = end + 1;
+        }
       }
 
       while (pos < p.length) {
@@ -3659,6 +3711,7 @@ const load = internal.port(require, {
           pos = result + 1;
         }
 
+        if (base === notLink) cache?.set(base, base);
         if (knownHard.has(base) || cache?.get(base) === base) {
           if (reachedPipeOrSocket) {
             break;

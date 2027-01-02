@@ -25,11 +25,13 @@ pub type Want {
   /// is Text, for node:fs readlink
   Readlink(path: String)
   /// what the directory at `path` holds, in any order and without "." and
-  /// "..". The answer is Entries, for node:fs readdir
-  Readdir(path: String)
+  /// "..", for node:fs readdir. The answer is Entries, or Names when spark
+  /// doesn't want to know the kinds
+  Readdir(path: String, kinds: Bool)
   /// every byte of the file at `path`. The answer is Bytes, for node:fs
-  /// readFile
-  ReadFile(path: String)
+  /// readFile. A file of more than `at_most` bytes isn't read, and the answer
+  /// is then Number, how many it has
+  ReadFile(path: String, at_most: Option(Int))
   /// make this http request and answer once the status and headers are in,
   /// however long the body is. `url` is an absolute http: or https: url,
   /// `headers` are sent as given and `body` is the bytes to send (none when

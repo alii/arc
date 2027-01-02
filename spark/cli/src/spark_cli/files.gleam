@@ -58,10 +58,10 @@ pub fn stat(path: String, follow: Bool) -> Answered
 pub fn readlink(path: String) -> Answered
 
 @external(erlang, "spark_cli_files_ffi", "readdir")
-pub fn readdir(path: String) -> Answered
+pub fn readdir(path: String, kinds: Bool) -> Answered
 
 @external(erlang, "spark_cli_files_ffi", "read_file")
-pub fn read_file(path: String) -> Answered
+pub fn read_file(path: String, at_most: Option(Int)) -> Answered
 
 @external(erlang, "spark_cli_files_ffi", "realpath")
 pub fn realpath(path: String) -> Answered

@@ -1,6 +1,6 @@
 -module(spark_cli_files_ffi).
 -export([start/0, open/4, close/2, path/2, read/4, write/4, stat_open/2, truncate/3, sync/2]).
--export([access/2, realpath/1, stat/2, readlink/1, readdir/1, read_file/1]).
+-export([access/2, realpath/1, stat/2, readlink/1, readdir/2, read_file/2]).
 -export([mkdir/2, rmdir/1, unlink/1, rename/2, link/2, symlink/2]).
 -export([set_mode/3, set_owner/4, set_times/4, stat_fs/1]).
 
@@ -14,6 +14,16 @@
 -define(O_SYNC, 8#10000).
 -define(O_DIRECTORY, 8#200000).
 -define(O_NOFOLLOW, 8#400000).
+%% for a file opened without any of these, opening it is all there is to do
+-define(NOT_JUST_READ, (?O_ACCMODE bor ?O_CREAT bor ?O_TRUNC bor ?O_DIRECTORY
+                        bor ?O_NOFOLLOW)).
+
+%% erlang would turn the times into dates
+-define(RAW, [raw, {time, posix}]).
+
+%% Each call that reaches a file goes to another of erlang's threads and back,
+%% which costs far more than what most of them do there. So we make as few as we
+%% can, and ask prim_file where `file` would ask a process of erlang's to do it
 
 %% only the process that opened a raw file can use it, and a program's reads
 %% and writes come from many. So each open file has a process of its own, all
@@ -22,37 +32,18 @@ start() ->
     Program = self(),
     Started = make_ref(),
     Files = spawn(fun() ->
-        monitor(process, Program),
-        Table = ets:new(files, [protected]),
+        Ended = monitor(process, Program),
+        Table = ets:new(files, [public]),
         Program ! {Started, Table},
-        serve(Table)
+        receive {'DOWN', Ended, _, _, _} -> exit(kill) end
     end),
     receive {Started, Table} -> {files, Files, Table} end.
 
-serve(Table) ->
-    receive
-        {'DOWN', _, process, _, _} -> exit(kill);
-        {add, From, Ref, File} ->
-            Fd = lowest(Table, 3),
-            link(File),
-            ets:insert(Table, {Fd, File}),
-            From ! {Ref, Fd},
-            serve(Table);
-        {stdin, From, Ref, File} ->
-            link(File),
-            ets:insert(Table, {0, File}),
-            From ! {Ref, ok},
-            serve(Table);
-        {remove, From, Ref, Fd} ->
-            Found = ets:take(Table, Fd),
-            From ! {Ref, Found},
-            serve(Table)
-    end.
-
-lowest(Table, Fd) ->
-    case ets:member(Table, Fd) of
-        true -> lowest(Table, Fd + 1);
-        false -> Fd
+%% the lowest number from `Fd` on that no open file has
+take_number(Table, Fd, File) ->
+    case ets:insert_new(Table, {Fd, File}) of
+        true -> Fd;
+        false -> take_number(Table, Fd + 1, File)
     end.
 
 ask(Pid, Request) ->
@@ -63,16 +54,17 @@ ask(Pid, Request) ->
         {'DOWN', Ref, _, _, _} -> gone
     end.
 
-open({files, Files, _}, Path, Flags, Mode) ->
-    case start_file(Path, Flags, Mode) of
-        {ok, File} -> {ok, {number, ask(Files, {add, File})}};
+open({files, _, Table} = Files, Path, Flags, Mode) ->
+    case start_file(Files, Path, Flags, Mode) of
+        {ok, File} -> {ok, {number, take_number(Table, 3, File)}};
         {error, Reason} -> failure(Reason)
     end.
 
-start_file(Path, Flags, Mode) ->
+start_file({files, Files, _}, Path, Flags, Mode) ->
     From = self(),
     Ref = make_ref(),
     File = spawn(fun() ->
+        link(Files),
         case open_file(Path, Flags, Mode) of
             {ok, Raw, Real} -> From ! {Ref, ok}, hold(Raw, Real);
             {error, Reason} -> From ! {Ref, {error, Reason}}
@@ -83,10 +75,12 @@ start_file(Path, Flags, Mode) ->
         {Ref, Error} -> Error
     end.
 
+open_file(Path, Flags, _) when Flags band ?NOT_JUST_READ =:= 0 ->
+    opened(Path, modes(Flags));
 open_file(Path, Flags, Mode) ->
     Info = case Flags band ?O_NOFOLLOW of
-        0 -> file:read_file_info(Path, [raw]);
-        _ -> file:read_link_info(Path, [raw])
+        0 -> file:read_file_info(Path, ?RAW);
+        _ -> file:read_link_info(Path, ?RAW)
     end,
     case Info of
         {ok, #file_info{type = symlink}} -> {error, eloop};
@@ -116,9 +110,12 @@ open_file(Path, Flags, Mode) ->
 
 opened(Path, Modes) ->
     case prim_file:open(Path, Modes) of
-        {ok, Raw} -> {ok, Raw, filename:absname(Path)};
+        {ok, Raw} -> {ok, Raw, absolute(Path)};
         Error -> Error
     end.
+
+absolute(<<"/", _/binary>> = Path) -> Path;
+absolute(Path) -> filename:absname(Path).
 
 %% erlang empties a file opened with `write` alone, so that takes `read` too
 modes(Flags) ->
@@ -173,8 +170,8 @@ use({files, _, Table}, Fd, Request) ->
         [] -> {error, ebadf}
     end.
 
-close({files, Files, _}, Fd) ->
-    case ask(Files, {remove, Fd}) of
+close({files, _, Table}, Fd) ->
+    case ets:take(Table, Fd) of
         [{_, File}] -> done(ask(File, {close}));
         [] when Fd >= 0, Fd < 3 -> {ok, done};
         [] -> failure(ebadf)
@@ -191,24 +188,25 @@ place({some, At}) -> At.
 
 %% standard input is opened on its first read, since erlang has no raw file for
 %% it
-read({files, Files, Table} = All, 0, Length, At) ->
+read({files, _, Table} = Files, 0, Length, At) ->
     case ets:member(Table, 0) of
-        true -> read_open(All, 0, Length, At);
+        true -> read_open(Files, 0, Length, At);
         false ->
-            case start_input() of
+            case start_input(Files) of
                 {ok, File} ->
-                    ok = ask(Files, {stdin, File}),
-                    read_open(All, 0, Length, none);
+                    %% another read may have come first
+                    ets:insert_new(Table, {0, File}) orelse exit(File, kill),
+                    read_open(Files, 0, Length, none);
                 {error, Reason} -> failure(Reason)
             end
     end;
 read(Files, Fd, Length, At) -> read_open(Files, Fd, Length, At).
 
-start_input() ->
+start_input({files, All, _} = Files) ->
     case spark_cli_terminal_ffi:kind(0) of
-        <<"FILE">> -> start_file("/dev/stdin", 0, 0);
+        <<"FILE">> -> start_file(Files, <<"/dev/stdin">>, 0, 0);
         <<"UNKNOWN">> -> {error, ebadf};
-        _ -> {ok, spawn(fun() -> take_input(<<>>) end)}
+        _ -> {ok, spawn(fun() -> link(All), take_input(<<>>) end)}
     end.
 
 %% a file would wait for a pipe or a terminal to fill all of `Length`, so a port
@@ -282,7 +280,7 @@ failure(_) ->
 
 %% node's access modes: 4 read, 2 write, 1 execute, 0 exists
 access(Path, Mode) ->
-    case file:read_file_info(Path, [raw]) of
+    case file:read_file_info(Path, ?RAW) of
         {ok, Info} ->
             case allowed(Info, Mode) of
                 true -> {ok, done};
@@ -303,7 +301,7 @@ stat(Path, Follow) ->
         true -> fun file:read_file_info/2;
         false -> fun file:read_link_info/2
     end,
-    case Read(Path, [raw, {time, posix}]) of
+    case Read(Path, ?RAW) of
         {ok, Info} -> {ok, {info, info(Info)}};
         {error, Reason} -> failure(Reason)
     end.
@@ -331,29 +329,37 @@ kind(Mode) ->
     end.
 
 readlink(Path) ->
-    case file:read_link_all(Path) of
+    case prim_file:read_link_all(Path) of
         {ok, Target} -> {ok, {text, spark_cli_ffi:text(Target)}};
         {error, Reason} -> failure(Reason)
     end.
 
-readdir(Path) ->
-    case file:list_dir_all(Path) of
-        {ok, Names} ->
+readdir(Path, Kinds) ->
+    case prim_file:list_dir_all(Path) of
+        {ok, Names} when Kinds ->
             {ok, {entries, [entry(Path, Name) || Name <- Names]}};
+        {ok, Names} ->
+            {ok, {names, [spark_cli_ffi:text(Name) || Name <- Names]}};
         {error, Reason} -> failure(Reason)
     end.
 
 entry(Dir, Name) ->
     Text = spark_cli_ffi:text(Name),
-    Kind = case file:read_link_info(filename:join(Dir, Text), [raw]) of
+    Kind = case file:read_link_info(filename:join(Dir, Text), ?RAW) of
         {ok, #file_info{mode = Mode}} -> kind(Mode);
         {error, _} -> file
     end,
     {entry, Text, Kind}.
 
-read_file(Path) ->
+read_file(Path, none) ->
     case file:read_file(Path, [raw]) of
         {ok, Bytes} -> {ok, {bytes, Bytes}};
+        {error, Reason} -> failure(Reason)
+    end;
+read_file(Path, {some, Most}) ->
+    case file:read_file_info(Path, ?RAW) of
+        {ok, #file_info{size = Size}} when Size > Most -> {ok, {number, Size}};
+        {ok, _} -> read_file(Path, none);
         {error, Reason} -> failure(Reason)
     end.
 
@@ -473,7 +479,7 @@ collect(Port, Out, Then) ->
 realpath(<<>>) ->
     failure(enoent);
 realpath(Path) ->
-    follow(filename:split(filename:absname(Path)), [], 0).
+    follow(filename:split(absolute(Path)), [], 0).
 
 follow(_Parts, _Done, Hops) when Hops > 40 ->
     failure(eloop);
@@ -483,21 +489,19 @@ follow([<<".">> | Rest], Done, Hops) ->
     follow(Rest, Done, Hops);
 follow([<<"..">> | Rest], Done, Hops) ->
     follow(Rest, parent(Done), Hops);
+follow([Root | Rest], [], Hops) ->
+    follow(Rest, [Root], Hops);
 follow([Part | Rest], Done, Hops) ->
-    Here = filename:join(Done ++ [Part]),
-    case file:read_link_info(Here, [raw]) of
-        {ok, #file_info{type = symlink}} ->
-            case file:read_link_all(Here) of
-                {ok, Target} ->
-                    Text = spark_cli_ffi:text(Target),
-                    case filename:pathtype(Text) of
-                        absolute -> follow(filename:split(Text) ++ Rest, [], Hops + 1);
-                        _ -> follow(filename:split(Text) ++ Rest, Done, Hops + 1)
-                    end;
-                {error, Reason} -> failure(Reason)
+    Here = Done ++ [Part],
+    case prim_file:read_link_all(filename:join(Here)) of
+        {ok, Target} ->
+            Text = spark_cli_ffi:text(Target),
+            case filename:pathtype(Text) of
+                absolute -> follow(filename:split(Text) ++ Rest, [], Hops + 1);
+                _ -> follow(filename:split(Text) ++ Rest, Done, Hops + 1)
             end;
-        {ok, _Info} ->
-            follow(Rest, Done ++ [Part], Hops);
+        %% it's there and isn't a link
+        {error, einval} -> follow(Rest, Here, Hops);
         {error, Reason} -> failure(Reason)
     end.
 

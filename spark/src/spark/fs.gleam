@@ -30,8 +30,12 @@ pub fn builtin() -> Builtin(host) {
         }),
         both(io, "realpath", on_path(Realpath)),
         both(io, "readlink", on_path(Readlink)),
-        both(io, "readdir", on_path(Readdir)),
-        both(io, "readFile", on_path(ReadFile)),
+        both(io, "readNames", on_path(Readdir(_, kinds: False))),
+        both(io, "readdir", on_path(Readdir(_, kinds: True))),
+        both(io, "readFile", fn(ctx, args, next) {
+          use path, ctx <- path(ctx, args, 0)
+          next(ReadFile(path:, at_most: place(args, 1)), ctx)
+        }),
         both(io, "stat", on_path(Stat(_, follow: True))),
         both(io, "lstat", on_path(Stat(_, follow: False))),
         both(io, "fstat", on_file(StatOpen)),

@@ -197,9 +197,14 @@ internal.addLoader(
   },
 );
 
+// each package.json that was there. Like node, we never read one again
+const readPackages = new Map();
+
 // the parts of a package.json the loader reads, in the order node's native
 // side gives them
 function readPackage(file, specifier, base) {
+  const known = readPackages.get(file);
+  if (known !== undefined) return known;
   let text;
   try {
     text = fs.readFileSync(file, "utf8");
@@ -224,7 +229,7 @@ function readPackage(file, specifier, base) {
   const text_ = (value) => (typeof value === "string" ? value : undefined);
   const either = (value) =>
     typeof value === "object" && value !== null ? JSON.stringify(value) : null;
-  return [
+  const found = [
     text_(parsed.name),
     text_(parsed.main),
     parsed.type === "module" || parsed.type === "commonjs" ? parsed.type : "none",
@@ -232,6 +237,8 @@ function readPackage(file, specifier, base) {
     typeof parsed.exports === "string" ? parsed.exports : either(parsed.exports),
     file,
   ];
+  readPackages.set(file, found);
+  return found;
 }
 
 function nearestPackage(file) {
@@ -924,6 +931,17 @@ const load = internal.port(require, {
       }
     }
 
+    const foundDirectories = new SafeSet();
+
+    // one that was there before isn't looked for again. Should it be gone, then so
+    // is everything that we go on to look for inside it
+    function isNoDirectory(directory) {
+      if (_stat === stat && foundDirectories.has(directory)) return false;
+      if (_stat(directory) < 1) return true;
+      foundDirectories.add(directory);
+      return false;
+    }
+
     Module._findPath = function(request, paths, isMain, conditions = getCjsConditions()) {
       const absoluteRequest = path.isAbsolute(request);
       if (absoluteRequest) {
@@ -966,7 +984,7 @@ const load = internal.port(require, {
         if (typeof curPath !== 'string') {
           throw new ERR_INVALID_ARG_TYPE('paths', 'array of strings', paths);
         }
-        if (insidePath && curPath && _stat(curPath) < 1) {
+        if (insidePath && curPath && isNoDirectory(curPath)) {
           continue;
         }
 
