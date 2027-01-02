@@ -293,6 +293,8 @@ pub fn kind_tags_test() {
     == tag("PROMISEOBJ_TAG")
   assert tag_of(types.ArrayBufferObj(unsafe.coerce(Nil)))
     == tag("ARRAYBUFFEROBJ_TAG")
+  assert tag_of(types.DataViewObj(unsafe.coerce(Nil), 0, None))
+    == tag("DATAVIEWOBJ_TAG")
   let appended = ordered_entries.insert(ordered_entries.new(), "k", 1)
   assert tag_of(appended) == tag("APPENDED_TAG")
   assert at(appended, "ORDERED_ENTRIES") == dyn(dict.from_list([#("k", 1)]))
@@ -316,6 +318,7 @@ pub fn realm_test() {
   assert at(realm, "REALM_ARRAY") == dyn(realm.array)
   assert at(realm, "REALM_STRING") == dyn(realm.string)
   assert at(realm, "REALM_NUMBER") == dyn(realm.number)
+  assert at(realm, "REALM_ARRAY_BUFFER") == dyn(realm.array_buffer)
   assert at(realm, "REALM_TYPED_ARRAYS") == dyn(realm.typed_arrays)
   assert at(realm, "REALM_ITERATOR_PROTO") == dyn(realm.iterator_proto)
   assert at(realm, "REALM_ARRAY_ITER_PROTO") == dyn(realm.array_iter_proto)
@@ -373,6 +376,7 @@ pub fn jsval_predicates_test() {
 
 pub fn constants_test() {
   assert idx("MAX_ARRAY_INDEX") == max_array_index
+  assert idx("MAX_STRING_BYTES") == limits.max_string_bytes
   assert idx("MAX_SAFE_INT") == limits.max_safe_integer
   assert idx("MAX_DENSE_INDEX") == limits.max_dense_index
 }
@@ -494,6 +498,9 @@ pub fn keys_and_elements_test() {
       #("CALLEE_KEY", "callee"),
       #("PROTO_KEY", "__proto__"),
       #("TO_JSON_KEY", "toJSON"),
+      #("TO_STRING_KEY", "toString"),
+      #("VALUE_OF_KEY", "valueOf"),
+      #("MESSAGE_KEY", "message"),
       #("DONE_KEY", "done"),
       #("VALUE_KEY", "value"),
       #("ITERATOR_KEY", "iterator"),
@@ -520,6 +527,8 @@ pub fn keys_and_elements_test() {
   assert tag_of(SymbolKey(types.symbol_iterator)) == tag("SYMBOLKEY_TAG")
   assert dyn(types.symbol_iterator) == tag("SYMBOL_ITERATOR")
   assert dyn(types.symbol_species) == tag("SYMBOL_SPECIES")
+  assert dyn(types.symbol_to_primitive) == tag("SYMBOL_TO_PRIMITIVE")
+  assert dyn(types.symbol_to_string_tag) == tag("SYMBOL_TO_STRING_TAG")
   assert dyn(NoElements) == tag("ELEMS_NONE")
   assert dyn(integrity.Frozen) == tag("FROZEN")
   assert dyn(integrity.True) == dyn(True)
@@ -1133,6 +1142,20 @@ pub fn iterator_kinds_test() {
   assert dyn(types.IteratorN(types.SetIteratorNext))
     == tag("TOKEN_SET_ITER_NEXT")
   assert dyn(types.ReturnThis) == tag("TOKEN_RETURN_THIS")
+  assert dyn(types.ObjectN(types.ObjectPrototypeValueOf))
+    == tag("TOKEN_OBJECT_VALUE_OF")
+  assert dyn(types.ObjectN(types.ObjectPrototypeToString))
+    == tag("TOKEN_OBJECT_TO_STRING")
+  assert dyn(types.DateN(types.DatePrototypeValueOf))
+    == tag("TOKEN_DATE_VALUE_OF")
+  assert dyn(types.DateN(types.DatePrototypeGetTime))
+    == tag("TOKEN_DATE_GET_TIME")
+  assert dyn(types.DateN(types.DatePrototypeToString))
+    == tag("TOKEN_DATE_TO_STRING")
+  assert dyn(types.DateN(types.DatePrototypeSymbolToPrimitive))
+    == tag("TOKEN_DATE_TO_PRIMITIVE")
+  assert dyn(types.ErrorN(types.ErrorPrototypeToString))
+    == tag("TOKEN_ERROR_TO_STRING")
   let v = types.mk_object(h)
   assert tag_of(IteratorRecord(iterator: v, next_method: v))
     == tag("ITERATORRECORD_TAG")

@@ -18,6 +18,7 @@ import arc/compiler/scope.{
 }
 import arc/module/summary
 import arc/parser/ast
+import arc/parser/regex
 import arc/rt/limits
 import arc/rt/types.{
   type JsVal, mk_bigint, mk_bool, mk_null, mk_string, mk_tdz, mk_undefined,
@@ -1616,6 +1617,25 @@ fn acquire_ref_slot(e: Emitter) -> #(Int, Emitter) {
 
 fn push_const(e: Emitter, val: JsVal) -> Emitter {
   emit_op(e, opcode.PushConst(val))
+}
+
+// [a, b] -> [a op b]
+fn emit_binary(e: Emitter, op: ast.BinaryOp) -> Emitter {
+  case folded(e.code, op) {
+    Some(code) -> Emitter(..e, code:)
+    None -> emit_ir(e, IrBinOp(const_fold.translate_binop(op)))
+  }
+}
+
+// with the two constants it ends in made into one
+fn folded(code: List(IrOp), op: ast.BinaryOp) -> Option(List(IrOp)) {
+  case code {
+    [IrFinal(opcode.PushConst(b)), IrFinal(opcode.PushConst(a)), ..code] -> {
+      use val <- option.map(const_fold.fold_binary(op, a, b))
+      [IrFinal(opcode.PushConst(val)), ..code]
+    }
+    _ -> None
+  }
 }
 
 fn push_text(e: Emitter, text: String) -> Emitter {
@@ -3391,7 +3411,7 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.BinaryExpression(_, op, left, right) -> {
       use e <- result.try(emit_expr(e, left))
       use e <- result.map(emit_expr(e, right))
-      emit_ir(e, IrBinOp(const_fold.translate_binop(op)))
+      emit_binary(e, op)
     }
 
     ast.LogicalExpression(_, op, left, right) -> {
@@ -3555,9 +3575,9 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.ParenthesizedExpression(_, inner) -> emit_expr(e, inner)
 
     ast.RegExpLiteral(_, pattern, flags) -> {
-      let e = push_text(e, pattern)
-      let e = push_const(e, mk_string(flags))
-      Ok(emit_op(e, opcode.NewRegExp))
+      let pattern = unshared(pattern)
+      let flags = regex.ordered_flags(flags)
+      Ok(emit_op(e, opcode.NewRegExp(pattern:, flags:)))
     }
 
     ast.ImportExpression(_, source, options, phase) -> {

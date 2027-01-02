@@ -1623,14 +1623,8 @@ fn proto_index_of(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  proto_search(
-    st,
-    this,
-    args,
-    rt_val.strict_eq,
-    missing_undefined: False,
-    done: mk_int,
-  )
+  let #(found, st) = proto_search(st, this, args, missing_undefined: False)
+  #(mk_int(found), st)
 }
 
 fn proto_includes(
@@ -1638,64 +1632,42 @@ fn proto_includes(
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
-  use found <- proto_search(
-    st,
-    this,
-    args,
-    rt_val.same_value_zero,
-    missing_undefined: True,
-  )
-  mk_bool(found >= 0)
+  let #(found, st) = proto_search(st, this, args, missing_undefined: True)
+  #(mk_bool(found >= 0), st)
 }
 
+// includes finds nan, and undefined for an index that is no longer valid
 fn proto_search(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-  eq: fn(JsVal, JsVal) -> Bool,
   missing_undefined missing_undefined: Bool,
-  done done: fn(Int) -> JsVal,
-) -> #(JsVal, Agent) {
+) -> #(Int, Agent) {
   let view = validate_typed_array(st, this)
   let len = view.length
-  use <- bool.guard(len == 0, #(done(-1), st))
+  use <- bool.guard(len == 0, #(-1, st))
   let search = helpers.first_arg_or_undefined(args)
   let #(n, st) = to_int_or_inf(st, helpers.arg_at(args, 1))
-  let k = case n {
-    NegativeInfinity -> 0
-    PositiveInfinity -> len
-    FiniteInteger(i) ->
-      case i >= 0 {
-        True -> i
-        False -> int.max(len + i, 0)
-      }
+  let from = relative_index(n, len)
+  // the conversion may have shrunk the buffer
+  let live = int.min(len, live_length(st, this))
+  let found = case buffer.storage(st, view.buffer) {
+    Some(storage) if from < live ->
+      typed_elements.find(
+        view.kind,
+        storage,
+        view.byte_offset,
+        from,
+        live,
+        search,
+        missing_undefined,
+      )
+    _ -> -1
   }
-  let found = proto_search_loop(st, view, k, search, eq, missing_undefined)
-  #(done(found), st)
-}
-
-// includes treats an invalid index as undefined, indexof skips it
-fn proto_search_loop(
-  st: Agent,
-  view: TypedArrayWitness,
-  i: Int,
-  search: JsVal,
-  eq: fn(JsVal, JsVal) -> Bool,
-  missing_undefined missing_undefined: Bool,
-) -> Int {
-  case i >= view.length {
-    True -> -1
-    False -> {
-      let matched = case read_element(st, view.ta, i) {
-        Some(el) -> eq(el, search)
-        None -> missing_undefined && eq(mk_undefined(), search)
-      }
-      case matched {
-        True -> i
-        False ->
-          proto_search_loop(st, view, i + 1, search, eq, missing_undefined)
-      }
-    }
+  let missing = missing_undefined && found < 0 && from < len && live < len
+  case missing && rt_val.is_undef(search) {
+    True -> #(int.max(from, live), st)
+    False -> #(found, st)
   }
 }
 
@@ -2188,33 +2160,30 @@ fn proto_last_index_of(
   case n {
     NegativeInfinity -> #(mk_int(-1), st)
     _ -> {
-      let k = case n {
-        PositiveInfinity -> len - 1
+      let count = case n {
+        PositiveInfinity -> len
         FiniteInteger(i) ->
           case i >= 0 {
-            True -> int.min(i, len - 1)
-            False -> len + i
+            True -> int.min(i + 1, len)
+            False -> len + i + 1
           }
-        NegativeInfinity -> -1
+        NegativeInfinity -> 0
       }
-      #(mk_int(search_down(st, view.ta, k, search)), st)
+      // the conversion may have shrunk the buffer
+      let live = int.min(count, live_length(st, this))
+      let found = case buffer.storage(st, view.buffer) {
+        Some(storage) if live > 0 ->
+          typed_elements.find_last(
+            view.kind,
+            storage,
+            view.byte_offset,
+            live,
+            search,
+          )
+        _ -> -1
+      }
+      #(mk_int(found), st)
     }
-  }
-}
-
-// invalid indices skipped per hasproperty
-fn search_down(st: Agent, typed_array_h: Handle, k: Int, search: JsVal) -> Int {
-  case k < 0 {
-    True -> -1
-    False ->
-      case read_element(st, typed_array_h, k) {
-        Some(el) ->
-          case rt_val.strict_eq(el, search) {
-            True -> k
-            False -> search_down(st, typed_array_h, k - 1, search)
-          }
-        None -> search_down(st, typed_array_h, k - 1, search)
-      }
   }
 }
 

@@ -30,6 +30,23 @@ const {
   isUtf8: bytesAreUtf8,
   isLatin1: stringIsLatin1,
   utf16Units,
+  newEncoded,
+} = native;
+
+// what programs ask for most, in one call each. These answer undefined when an
+// argument isn't a plain one, and then node's own code below takes over
+const {
+  newZeroed,
+  newFrom,
+  newPart,
+  newJoined,
+  copyPart,
+  textOf,
+  writeText,
+  fillPart,
+  order,
+  same,
+  find,
 } = native;
 
 const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -222,6 +239,9 @@ function writeBytes(buf, string, encoding, offset, length) {
     throw typeError("ERR_INVALID_ARG_TYPE", "argument must be a string");
   }
   if (length <= 0) return 0;
+  const written = writeText(buf, string, offset, length, encoding);
+  if (written !== undefined) return written;
+
   const bytes = new Uint8Array(encode(string, encoding, length));
   typedArraySet.call(buf, bytes, offset);
   return bytes.length;
@@ -420,6 +440,7 @@ function indexOfString(buf, val, byteOffset, encoding, dir, end) {
 }
 
 class FastBuffer extends Uint8Array {}
+const FastBufferPrototype = FastBuffer.prototype;
 
 function createUnsafeBuffer(size) {
   return new FastBuffer(size);
@@ -456,6 +477,9 @@ function toInteger(n, defaultVal) {
 }
 
 function copyImpl(source, target, targetStart, sourceStart, sourceEnd) {
+  const copied = copyPart(source, target, targetStart, sourceStart, sourceEnd);
+  if (copied !== undefined) return copied;
+
   if (!ArrayBuffer.isView(source)) {
     throw invalidArgType("source", ["Buffer", "Uint8Array"], source);
   }
@@ -542,6 +566,9 @@ Buffer.poolSize = 64 * 1024;
 Buffer.from = function from(value, encodingOrOffset, length) {
   if (typeof value === "string") return fromString(value, encodingOrOffset);
 
+  const copied = newFrom(FastBufferPrototype, value);
+  if (copied !== undefined) return copied;
+
   if (typeof value === "object" && value !== null) {
     if (isAnyArrayBuffer(value)) {
       return fromArrayBuffer(value, encodingOrOffset, length);
@@ -619,6 +646,10 @@ Buffer.of = of;
 Object.setPrototypeOf(Buffer, Uint8Array);
 
 Buffer.alloc = function alloc(size, fill, encoding) {
+  if (fill === undefined || fill === 0) {
+    const zeroed = newZeroed(FastBufferPrototype, size);
+    if (zeroed !== undefined) return zeroed;
+  }
   validateNumber(size, "size", 0, kMaxLength);
   if (fill !== undefined && fill !== 0 && size > 0) {
     const buf = createUnsafeBuffer(size);
@@ -628,12 +659,20 @@ Buffer.alloc = function alloc(size, fill, encoding) {
 };
 
 Buffer.allocUnsafe = function allocUnsafe(size, alignment) {
+  if (alignment === undefined) {
+    const zeroed = newZeroed(FastBufferPrototype, size);
+    if (zeroed !== undefined) return zeroed;
+  }
   validateNumber(size, "size", 0, kMaxLength);
   if (alignment !== undefined) validateAlignment(size, alignment);
   return allocate(size);
 };
 
 Buffer.allocUnsafeSlow = function allocUnsafeSlow(size, alignment) {
+  if (alignment === undefined) {
+    const zeroed = newZeroed(FastBufferPrototype, size);
+    if (zeroed !== undefined) return zeroed;
+  }
   validateNumber(size, "size", 0, kMaxLength);
   if (alignment !== undefined) validateAlignment(size, alignment);
   return createUnsafeBuffer(size);
@@ -664,9 +703,7 @@ function fromString(string, encoding) {
     if (ops === undefined) throw unknownEncoding(encoding);
   }
 
-  return string.length === 0
-    ? new FastBuffer()
-    : new FastBuffer(encode(string, ops.encodingVal));
+  return newEncoded(FastBufferPrototype, string, ops.encodingVal);
 }
 
 function fromArrayBuffer(obj, byteOffset, length) {
@@ -716,10 +753,14 @@ function fromObject(obj) {
 }
 
 Buffer.isBuffer = function isBuffer(b) {
-  return b instanceof Buffer;
+  // both have the same prototype, and this one is found sooner
+  return b instanceof FastBuffer;
 };
 
 Buffer.compare = function compare(buf1, buf2) {
+  const answer = order(buf1, buf2);
+  if (answer !== undefined) return answer;
+
   if (!isUint8Array(buf1)) {
     throw invalidArgType("buf1", ["Buffer", "Uint8Array"], buf1);
   }
@@ -743,6 +784,9 @@ Buffer.isEncoding = function isEncoding(encoding) {
 Buffer[kIsEncodingSymbol] = Buffer.isEncoding;
 
 Buffer.concat = function concat(list, length) {
+  const joined = newJoined(FastBufferPrototype, list, length);
+  if (joined !== undefined) return joined;
+
   validateArray(list, "list");
 
   if (list.length === 0) return new FastBuffer();
@@ -997,9 +1041,8 @@ Buffer.prototype.copy = function copy(
 };
 
 Buffer.prototype.toString = function toString(encoding, start, end) {
-  if (arguments.length === 0) {
-    return utf8Slice(this, 0, this.length);
-  }
+  const text = textOf(this, encoding, start, end);
+  if (text !== undefined) return text;
 
   const bufferLength = typedArrayLength.call(this);
 
@@ -1021,6 +1064,9 @@ Buffer.prototype.toString = function toString(encoding, start, end) {
 };
 
 Buffer.prototype.equals = function equals(otherBuffer) {
+  const answer = same(this, otherBuffer);
+  if (answer !== undefined) return answer;
+
   if (!isUint8Array(otherBuffer)) {
     throw invalidArgType(
       "otherBuffer",
@@ -1084,10 +1130,18 @@ Buffer.prototype.compare = function compare(
   sourceStart,
   sourceEnd,
 ) {
+  if (
+    targetStart === undefined &&
+    targetEnd === undefined &&
+    sourceStart === undefined &&
+    sourceEnd === undefined
+  ) {
+    const answer = order(this, target);
+    if (answer !== undefined) return answer;
+  }
   if (!isUint8Array(target)) {
     throw invalidArgType("target", ["Buffer", "Uint8Array"], target);
   }
-  if (arguments.length === 1) return _compare(this, target);
 
   if (targetStart === undefined) targetStart = 0;
   else validateOffset(targetStart, "targetStart");
@@ -1160,6 +1214,10 @@ function bidirectionalIndexOf(buffer, val, byteOffset, end, encoding, dir) {
 }
 
 Buffer.prototype.indexOf = function indexOf(val, offset, end, encoding) {
+  if (end === undefined && encoding === undefined) {
+    const at = find(this, val, offset, true);
+    if (at !== undefined) return at;
+  }
   if (typeof end === "string") {
     encoding = end;
     end = this.length;
@@ -1175,6 +1233,10 @@ Buffer.prototype.lastIndexOf = function lastIndexOf(
   end,
   encoding,
 ) {
+  if (end === undefined && encoding === undefined) {
+    const at = find(this, val, offset, false);
+    if (at !== undefined) return at;
+  }
   if (typeof end === "string") {
     encoding = end;
     end = this.length;
@@ -1185,6 +1247,10 @@ Buffer.prototype.lastIndexOf = function lastIndexOf(
 };
 
 Buffer.prototype.includes = function includes(val, offset, end, encoding) {
+  if (end === undefined && encoding === undefined) {
+    const at = find(this, val, offset, true);
+    if (at !== undefined) return at !== -1;
+  }
   if (typeof end === "string") {
     encoding = end;
     end = this.length;
@@ -1199,6 +1265,8 @@ Buffer.prototype.fill = function fill(value, offset, end, encoding) {
 };
 
 function _fill(buf, value, offset, end, encoding) {
+  if (fillPart(buf, value, offset, end, encoding) !== undefined) return buf;
+
   if (typeof value === "string") {
     if (offset === undefined || typeof offset === "string") {
       encoding = offset;
@@ -1265,6 +1333,9 @@ function _fill(buf, value, offset, end, encoding) {
 }
 
 Buffer.prototype.write = function write(string, offset, length, encoding) {
+  const written = writeText(this, string, offset, length, encoding);
+  if (written !== undefined) return written;
+
   const bufferLength = typedArrayLength.call(this);
   // Buffer#write(string);
   if (offset === undefined) {
@@ -1327,6 +1398,9 @@ function adjustOffset(offset, length) {
 }
 
 Buffer.prototype.subarray = function subarray(start, end) {
+  const part = newPart(FastBufferPrototype, this, start, end);
+  if (part !== undefined) return part;
+
   const srcLength = typedArrayLength.call(this);
   start = adjustOffset(start, srcLength);
   end = end !== undefined ? adjustOffset(end, srcLength) : srcLength;

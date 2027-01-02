@@ -245,9 +245,8 @@ rest(St, Id, {?SOBJECT_TAG, {Tag, {?HANDLE_TAG, Of}, From, Kind}, Proto, _, _, _
     end.
 
 pairs(Entries, St) ->
-    {Arrays, St1} = lists:mapfoldl(
-        fun({K, V}, S) -> 'arc@rt@obj':new_array(S, [arc_rt_val_ffi:map_key_value(K), V]) end,
-        St, Entries),
+    {Arrays, St1} =
+        arc_rt_obj_ffi:pair_arrays(St, Entries, fun arc_rt_val_ffi:map_key_value/1),
     {plain, Arrays, St1}.
 
 live(Table, From) -> arc_ordered_entries_ffi:to_list(Table, From).

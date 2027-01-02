@@ -6,10 +6,10 @@ import gleam/option.{type Option, None, Some}
 import spark/async_hooks
 import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
-  type Io, type Target, type Want, Access, AtPath, Close, Link, MakeSymlink,
-  Mkdir, Open, OpenFile, Read, ReadFile, Readdir, Readlink, Realpath, Rename,
-  Rmdir, SetMode, SetOwner, SetTimes, Stat, StatFs, StatOpen, Sync, Truncate,
-  Unlink, WriteAt,
+  type Io, type Target, type Want, Access, AtPath, Close, Hangup, Link,
+  MakeSymlink, Mkdir, NextChanges, Open, OpenFile, Read, ReadFile, Readdir,
+  Readlink, Realpath, Rename, Rmdir, SetMode, SetOwner, SetTimes, Stat, StatFs,
+  StatOpen, Sync, Truncate, Unlink, Watch, WriteAt,
 }
 import spark/js
 import spark/natives.{type Next, both, bytes, number, whole}
@@ -43,6 +43,9 @@ pub fn builtin() -> Builtin(host) {
           next(Open(path:, flags:, mode:), ctx)
         }),
         both(io, "close", on_file(Close)),
+        both(io, "watch", on_path(Watch)),
+        both(io, "nextChanges", on_file(NextChanges)),
+        both(io, "unwatch", on_file(Hangup)),
         both(io, "read", fn(ctx, args, next) {
           use fd, ctx <- whole(ctx, args, 0)
           use length, ctx <- whole(ctx, args, 1)

@@ -3,6 +3,7 @@
 
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/internal/ordered_entries
+import arc/rt/async as rt_async
 import arc/rt/bytecode.{type FnFlags}
 import arc/rt/prop_map
 import arc/rt/store as rt_store
@@ -34,6 +35,13 @@ pub fn natives() -> List(HostMethod(host)) {
     // the engine's name for what a value is, "" for a primitive
     HostMethod("kind", 1, fn(ctx, args, _this) {
       #(Ok(mk_string(kind(ctx, host.first_arg(args)))), ctx)
+    }),
+    HostMethod("markPromiseAsHandled", 1, fn(ctx, args, _this) {
+      let agent = case rt_async.as_promise(ctx.agent, host.first_arg(args)) {
+        Some(promise) -> rt_async.promise_mark_handled(ctx.agent, promise)
+        None -> ctx.agent
+      }
+      #(Ok(mk_undefined()), host.Context(..ctx, agent:))
     }),
     // [0 pending | 1 fulfilled | 2 rejected, result], undefined if no promise
     HostMethod("promiseDetails", 1, fn(ctx, args, _this) {
