@@ -1,5 +1,6 @@
 // TODO(Deviation): indexes by codepoint, js wants utf-16 code units
 
+import arc/internal/tree_array.{type TreeArray}
 import arc/rt/types.{type JsVal}
 import gleam/option.{type Option}
 
@@ -47,7 +48,7 @@ pub fn from_ascii_codes(codes: List(JsVal)) -> Option(JsVal)
 /// the pieces between occurrences of a text, up to the limit. Between the
 /// characters if it is empty
 @external(erlang, "arc_rt_js_string_ffi", "split")
-pub fn split(s: JsVal, separator: String, limit: Int) -> List(JsVal)
+pub fn split(s: JsVal, separator: String, limit: Int) -> TreeArray(JsVal)
 
 /// `form` is one of NFC, NFD, NFKC and NFKD
 @external(erlang, "arc_rt_js_string_ffi", "normalize")

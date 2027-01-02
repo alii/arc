@@ -24,6 +24,8 @@
 -define(MARK_BYTES, 4).
 %% bytes of ascii at the start that are worth a wider index
 -define(LONG_ASCII, 64).
+%% the most bytes that are split with a list of all the pieces
+-define(AT_ONCE, 65536).
 %% a slice up to this long gets an index of its own, a longer one shares
 -define(OWN_INDEX, 256).
 -define(ASCII_HI_MASK, 16#80808080808080).
@@ -248,16 +250,54 @@ from_ascii_codes(Codes) ->
         false -> ?NONE
     end.
 
-%% the first Lim pieces between occurrences of the text Sep
+%% the first Lim pieces between occurrences of the text Sep, as a tree array
 split(S, <<>>, Lim) ->
     B = text(S),
-    chars(case byte_size(B) > Lim of
+    Chars = case byte_size(B) > Lim of
         true -> arc_rt_utf8_ffi:slice(B, 0, Lim);
         false -> B
-    end);
-split(S, Sep, Lim) when is_binary(S) -> arc_rt_utf8_ffi:split(S, Sep, Lim);
+    end,
+    case byte_size(Chars) > ?AT_ONCE of
+        true -> arc_tree_array_ffi:from_parts(fun some_chars/1, Chars);
+        false -> arc_tree_array_ffi:from_list(chars(Chars))
+    end;
+split(S, Sep, Lim) when is_binary(S), byte_size(S) =< ?AT_ONCE ->
+    arc_tree_array_ffi:from_list(arc_rt_utf8_ffi:split(S, Sep, Lim));
+split(S, Sep, Lim) when is_binary(S) -> split_long(S, fun(Parts) -> Parts end, Sep, Lim);
 split({?STR_TAG, B, _, _}, Sep, Lim) ->
-    [from_text(Part) || Part <- arc_rt_utf8_ffi:split(B, Sep, Lim)].
+    Strings = fun(Parts) -> [from_text(Part) || Part <- Parts] end,
+    case byte_size(B) =< ?AT_ONCE of
+        true -> arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)));
+        false -> split_long(B, Strings, Sep, Lim)
+    end.
+
+%% never has all the pieces in a list, which takes about as much memory as they do
+split_long(B, Strings, Sep, Lim) ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            arc_tree_array_ffi:from_parts(
+                fun(done) -> done;
+                   (State) ->
+                       {Parts, State1} = arc_rt_utf8_ffi:next_parts(State),
+                       {Strings(Parts), State1}
+                end, {B, Sep, 0, 0, Lim});
+        %% atomvm has no binary:matches
+        _ -> arc_tree_array_ffi:from_list(Strings(arc_rt_utf8_ffi:split(B, Sep, Lim)))
+    end.
+
+some_chars(<<>>) -> done;
+some_chars(B) when byte_size(B) =< ?AT_ONCE -> {chars(B), <<>>};
+some_chars(B) ->
+    At = char_start(B, ?AT_ONCE),
+    <<Some:At/binary, Rest/binary>> = B,
+    {chars(Some), Rest}.
+
+%% the last place up to At where a character begins
+char_start(B, At) ->
+    case B of
+        <<_:At/binary, C, _/binary>> when C band 16#C0 =:= 16#80 -> char_start(B, At - 1);
+        _ -> At
+    end.
 
 %% no form changes ascii
 normalize(S, _) when is_binary(S) -> S;

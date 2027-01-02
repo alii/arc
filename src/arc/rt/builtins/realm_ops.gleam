@@ -3,6 +3,7 @@ import arc/bytecode/error_kind.{
   UriError,
 }
 import arc/bytecode/names
+import arc/internal/tree_array.{type TreeArray}
 import arc/rt/builtins/common
 import arc/rt/error_stack
 import arc/rt/prop_map
@@ -84,5 +85,10 @@ pub fn alloc_array(st: Agent, values: List(JsVal)) -> #(Handle, Agent) {
 
 pub fn new_array(st: Agent, values: List(JsVal)) -> #(JsVal, Agent) {
   let #(h, st) = alloc_array(st, values)
+  #(mk_object(h), st)
+}
+
+pub fn new_array_of(st: Agent, values: TreeArray(JsVal)) -> #(JsVal, Agent) {
+  let #(h, st) = common.alloc_array_of(st, values, st.realm.array.prototype)
   #(mk_object(h), st)
 }

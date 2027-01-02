@@ -1,7 +1,7 @@
 // helpers to allocate and install builtin objects
 
 import arc/bytecode/key.{named}
-import arc/internal/tree_array
+import arc/internal/tree_array.{type TreeArray}
 import arc/rt/call as rt_call
 import arc/rt/integrity
 import arc/rt/prop_map.{type PropMap}
@@ -421,10 +421,19 @@ pub fn alloc_array(
   values: List(JsVal),
   array_proto: Handle,
 ) -> #(Handle, Agent) {
-  let len = list.length(values)
-  let elements = case values {
-    [] -> NoElements
-    _ -> Dense(tree_array.from_list(values))
+  alloc_array_of(st, tree_array.from_list(values), array_proto)
+}
+
+/// an array of values that have no holes among them
+pub fn alloc_array_of(
+  st: Agent,
+  values: TreeArray(JsVal),
+  array_proto: Handle,
+) -> #(Handle, Agent) {
+  let len = tree_array.size(values)
+  let elements = case len {
+    0 -> NoElements
+    _ -> Dense(values)
   }
   rt_store.cell_new(
     st,

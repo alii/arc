@@ -4,7 +4,7 @@
 -module(arc_tree_array_ffi).
 -compile({no_auto_import, [size/1]}).
 -compile({inline, [in_map/2]}).
--export([new/0, from_list/1, from_map/2, from_lists/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
+-export([new/0, from_list/1, from_parts/2, from_map/2, from_lists/2, trie_from_list/1, repeated/2, get_or_hole/2, get/2, run_at/2, set/3, overwrite/3, size/1, resize/2,
          reset/2, holds/2, sparse_fold/3, to_list/1, dense_list/2, append_list/2,
          range_list/3, drop_first/3, moved/2, prepend/3, splice/5]).
 
@@ -29,6 +29,24 @@ from_list(L) ->
         N when N =< ?FLAT_MAX -> list_to_tuple(L);
         N -> build(L, N)
     end.
+
+%% from values that come a few at a time, so that they are never all in a list.
+%% Next gives {Values, State1} for a state, until it gives done
+from_parts(Next, State) -> from_parts(Next(State), Next, [], 0, []).
+
+from_parts({Values, State}, Next, Rest, N, Leaves) ->
+    {Rest1, N1, Leaves1} = full_leaves(Rest ++ Values, N, Leaves),
+    from_parts(Next(State), Next, Rest1, N1, Leaves1);
+from_parts(done, _, Rest, N, Leaves) when N + length(Rest) =< ?FLAT_MAX ->
+    list_to_tuple(lists:append([tuple_to_list(Leaf) || Leaf <- lists:reverse(Leaves)]) ++ Rest);
+from_parts(done, _, Rest, N, Leaves) ->
+    build_leaves(chunks(Rest, Leaves), N + length(Rest)).
+
+full_leaves([V1, V2, V3, V4, V5, V6, V7, V8,
+             V9, V10, V11, V12, V13, V14, V15, V16 | Rest], N, Leaves) ->
+    full_leaves(Rest, N + ?FANOUT, [{V1, V2, V3, V4, V5, V6, V7, V8,
+                                     V9, V10, V11, V12, V13, V14, V15, V16} | Leaves]);
+full_leaves(Rest, N, Leaves) -> {Rest, N, Leaves}.
 
 %% for a map of indices with Size - 1 as the highest
 from_map(M, Size) when Size =< ?FLAT_MAX ->

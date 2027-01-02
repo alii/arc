@@ -238,6 +238,38 @@ pub fn replace_function_that_throws_test() {
     == "'2 1'"
 }
 
+pub fn a_long_text_is_split_like_a_short_one_test() {
+  // a text this long is split a window of 64 KB at a time
+  assert eval_string(
+      "const walk = (s, sep, lim) => {
+         const out = [];
+         for (let from = 0; out.length < lim;) {
+           const at = s.indexOf(sep, from);
+           if (at < 0) { out.push(s.slice(from)); break }
+           out.push(s.slice(from, at));
+           from = at + sep.length;
+         }
+         return out;
+       };
+       const same = (a, b) => a.length === b.length && b.every((piece, i) => piece === a[i]);
+       const x = 'x'.repeat(65500), few = ',,aaaa-aaaaa,bab,', bad = [];
+       for (const end of ['', 'é'])
+         for (let shift = 0; shift < 40; shift += 3) {
+           const s = '-'.repeat(shift) + x + few + few + x + few + few + end;
+           for (const sep of [',', 'aa', 'aaa', ',,', 'bab', 'z', 'é', x + ',', x])
+             for (const lim of [17, 2 ** 32 - 1])
+               if (!same(s.split(sep, lim), walk(s, sep, lim))) bad.push([end, shift, sep.slice(-5), lim]);
+         }
+       for (const text of ['abc,', 'é한,b']) {
+         const s = text.repeat(25e3), chars = s.split('');
+         if (!same(chars, [...s]) || !same(s.split('', 7e4), chars.slice(0, 7e4))) bad.push(text);
+         if (!same(s.split(','), Array(25e3).fill(text.slice(0, 3)).concat('')) && text[0] === 'a') bad.push(text, ',');
+       }
+       JSON.stringify(bad)",
+    )
+    == "'[]'"
+}
+
 pub fn split_with_a_limit_test() {
   assert eval_string(
       "var s = 'é,b,'.repeat(30);
