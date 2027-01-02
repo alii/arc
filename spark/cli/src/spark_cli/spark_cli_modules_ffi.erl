@@ -5,8 +5,7 @@
 
 -include_lib("kernel/include/file.hrl").
 
-%% what some programs do without: these modules, and all of the library that
-%% formats dates. The rest is loaded before the program starts, as loading many at
+%% what some programs do without. The rest is loaded before the program starts, as loading many at
 %% once takes less work
 -define(NOT_ALWAYS_USED, [
     'arc@bytecode@error_kind', 'arc@bytecode@lazy', 'arc@bytecode@line_table',
@@ -90,24 +89,44 @@ unload(Module) -> code:delete(Module) andalso code:soft_purge(Module).
 preload_first() ->
     lists:foreach(fun unload/1, ?NEVER_USED),
     load_apart(),
-    load(?USED_FIRST ++ [Name || Name <- often_used(), lists:prefix("spark", atom_to_list(Name))]),
+    ok = code:add_pathsa([Folder || {_, Folder} <- folders()]),
+    load([Module || {Name, _} = Module <- modules(),
+                    lists:member(Name, ?USED_FIRST)
+                        orelse lists:prefix("spark", atom_to_list(Name))]),
     erlang:garbage_collect(),
     nil.
 
-preload() -> load(often_used()).
+preload() -> load(modules()).
 
-often_used() ->
-    Names = [filename:basename(Beam, ".beam") || Beam <- beams()],
-    [list_to_atom(Name) || Name <- Names, not lists:prefix("glintl", Name)] -- ?NOT_ALWAYS_USED.
+%% those that most programs use and that aren't loaded yet, with their files
+modules() ->
+    [{Name, Beam}
+     || Beam <- beams(), Name <- [list_to_atom(filename:basename(Beam, ".beam"))],
+        not lists:member(Name, ?NOT_ALWAYS_USED), not erlang:module_loaded(Name)].
 
 %% What the vm allocates to load a module is freed once all those loaded with it
 %% are in place, but seldom goes back to the system, and a program that needs much
-%% memory soon after gets new memory all the same. So only a few go together
+%% memory soon after gets new memory all the same. So only a few go together, and in
+%% a process of their own, which keeps none of the files.
+%%
+%% The files are read here. Erlang would look for each module in every package, with
+%% several processes taking turns
 load([]) -> nil;
 load(Modules) ->
     {Now, Later} = lists:split(min(8, length(Modules)), Modules),
-    _ = code:ensure_modules_loaded(Now),
-    load(Later).
+    {Pid, Monitor} = spawn_monitor(fun() -> load_files(Now) end),
+    receive {'DOWN', Monitor, process, Pid, _} -> load(Later) end.
+
+%% what is wrong with a module that can't be loaded comes out when a program calls it
+load_files(Modules) ->
+    case code:prepare_loading([{Name, Beam, read(Beam)} || {Name, Beam} <- Modules]) of
+        {ok, Prepared} -> code:finish_loading(Prepared);
+        {error, _} = Error -> Error
+    end.
+
+read(Beam) ->
+    {ok, Code} = file:read_file(Beam, [raw]),
+    Code.
 
 %% A process that calls a module which isn't loaded yet loads it and then goes
 %% through all of its own memory, which is slow once a big script is in there.
@@ -146,6 +165,16 @@ build() ->
             <<Size:64, Changed:64>>
         end || Beam <- beams()]].
 
+%% without the library that formats dates, which has more files than all the rest.
+%% Programs find those when they need them, and setting spark up doesn't
 beams() ->
+    [filename:join(Folder, File)
+     || {Name, Folder} <- folders(), Name =/= "glintl",
+        {ok, Files} <- [file:list_dir(Folder)],
+        File <- lists:sort(Files), lists:suffix(".beam", File)].
+
+%% where the modules of each package are
+folders() ->
     Packages = filename:dirname(filename:dirname(filename:dirname(code:which(?MODULE)))),
-    filelib:wildcard(filename:join(Packages, "*/ebin/*.beam")).
+    {ok, Names} = file:list_dir(Packages),
+    [{Name, filename:join([Packages, Name, "ebin"])} || Name <- lists:sort(Names)].

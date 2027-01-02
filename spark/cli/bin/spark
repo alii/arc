@@ -8,7 +8,8 @@ export SPARK_EXEC_PATH="$(readlink -f "$0")"
 # a call that waits. Each scheduler has pools of memory of its own, and no program
 # keeps more than a few busy, as its javascript runs in one process. +L leaves out
 # the line numbers of erlang code, which only the trace of a crash in spark itself
-# would show
+# would show. Spark adds the folders of its other packages once it runs, as erlang
+# looks for each module of its own in every folder given here
 build="${SPARK_EXEC_PATH%/bin/spark}/build/dev/erlang"
 files="$(ulimit -n)"
 processes=262144
@@ -19,4 +20,4 @@ schedulers=
 # does it need erlang's own shell and terminal, and -noinput takes -nouser back when
 # it comes after
 exec erl +fnu +Bd +MMmcs 1 +P "$processes" +Q 16384 $schedulers +L -boot no_dot_erlang \
-    -noinput -nouser -pa "$build"/*/ebin -s spark_cli main -extra "$@"
+    -noinput -nouser -pa "$build"/spark_cli/ebin -s spark_cli main -extra "$@"
