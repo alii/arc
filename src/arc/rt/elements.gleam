@@ -1,8 +1,8 @@
 import arc/internal/tree_array
 import arc/rt/limits
 import arc/rt/types.{
-  type Agent, type Handle, type JsElements, type JsVal, Dense, NoElements,
-  Shifted, Sparse,
+  type Agent, type Handle, type JsElements, type JsVal, type TypedArrayKind,
+  Dense, NoElements, Shifted, Sparse,
 }
 import gleam/dict
 import gleam/int
@@ -70,6 +70,18 @@ pub fn map(
   onto acc: List(JsVal),
 ) -> #(Int, List(JsVal), Agent)
 
+/// The same with every result converted to what a typed array of `kind` takes
+@external(erlang, "arc_rt_elements_ffi", "map_to")
+pub fn map_to(
+  st: Agent,
+  this: JsVal,
+  from idx: Int,
+  to end: Int,
+  of kind: TypedArrayKind,
+  with call: Callback,
+  onto acc: List(JsVal),
+) -> #(Int, List(JsVal), Agent)
+
 /// It got to `index` with `count` values in `acc`, the last one first. `left` is what the
 /// callback gave for the element there, when that is for the caller to take apart
 pub type FlatMapped {
@@ -92,22 +104,6 @@ pub fn flat_map(
   count count: Int,
   onto acc: List(JsVal),
 ) -> FlatMapped
-
-/// `acc` is what the callback gave for the elements before `index`, the last one first,
-/// and `left` what it gave for that one, when that is no number
-pub type Numbers {
-  Numbers(index: Int, left: Option(JsVal), acc: List(JsVal), st: Agent)
-}
-
-/// map for a typed array
-@external(erlang, "arc_rt_elements_ffi", "numbers")
-pub fn numbers(
-  st: Agent,
-  this: JsVal,
-  from idx: Int,
-  to end: Int,
-  with call: Callback,
-) -> Numbers
 
 @external(erlang, "arc_rt_elements_ffi", "filter")
 pub fn filter(

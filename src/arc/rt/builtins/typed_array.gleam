@@ -51,7 +51,7 @@ import gleam/bit_array
 import gleam/bool
 import gleam/dict
 import gleam/int
-import gleam/list
+import gleam/list.{type ContinueOrStop, Continue, Stop}
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
@@ -261,16 +261,17 @@ pub fn dispatch(
     TypedArrayPrototypeForEach -> proto_for_each(st, this, args)
     TypedArrayPrototypeMap -> proto_map(st, this, args)
     TypedArrayPrototypeFilter -> proto_filter(st, this, args)
-    TypedArrayPrototypeFind -> proto_find(st, this, args, Ascending, FindValue)
+    TypedArrayPrototypeFind ->
+      found_value(proto_find(st, this, args, ascending))
     TypedArrayPrototypeFindIndex ->
-      proto_find(st, this, args, Ascending, FindIndex)
+      found_index(proto_find(st, this, args, ascending))
     TypedArrayPrototypeFindLast ->
-      proto_find(st, this, args, Descending, FindValue)
+      found_value(proto_find(st, this, args, descending))
     TypedArrayPrototypeFindLastIndex ->
-      proto_find(st, this, args, Descending, FindIndex)
+      found_index(proto_find(st, this, args, descending))
     TypedArrayPrototypeLastIndexOf -> proto_last_index_of(st, this, args)
-    TypedArrayPrototypeReduce -> proto_reduce(st, this, args, Ascending)
-    TypedArrayPrototypeReduceRight -> proto_reduce(st, this, args, Descending)
+    TypedArrayPrototypeReduce -> proto_reduce(st, this, args, ascending)
+    TypedArrayPrototypeReduceRight -> proto_reduce(st, this, args, descending)
     TypedArrayPrototypeReverse -> proto_reverse(st, this)
     TypedArrayPrototypeToReversed -> proto_to_reversed(st, this)
     TypedArrayPrototypeSort -> proto_sort(st, this, args)
@@ -397,22 +398,61 @@ fn from_mapped(
   source: JsVal,
   call: elements.Callback,
 ) -> #(JsVal, Agent) {
-  let call = fn(st, args) {
-    let #(mapped, st) = call(st, args)
-    converted_value(st, kind, mapped)
+  case values_of(st, source) {
+    #(Some(values), st) -> from_values(st, kind, values, call)
+    #(None, st) -> from_indices(st, kind, source, call)
   }
-  let #(iter_fn, st) = iterator_method(st, source)
-  let #(bytes, st) = case iter_fn {
-    Some(iter_fn) -> {
+}
+
+/// all that iterating `source` gives, if it can be iterated. Called by name from
+/// arc_interp_typed_each_ffi, as are the next ones
+pub fn values_of(st: Agent, source: JsVal) -> #(Option(List(JsVal)), Agent) {
+  case iterator_method(st, source) {
+    #(Some(iter_fn), st) -> {
       let #(values, st) = iterated(st, source, iter_fn)
-      mapped_values(st, kind, values, call, 0, [], <<>>, rt_gc.watch(st))
+      #(Some(values), st)
     }
-    None -> {
-      let #(len, st) = rt_abstract_ops.length_of_array_like(st, source)
-      use <- within_buffer_limit(st, len * typed_array_bytes.elem_size(kind))
-      mapped_indices(st, kind, source, len, call, 0, <<>>, rt_gc.watch(st))
-    }
+    #(None, st) -> #(None, st)
   }
+}
+
+pub fn from_values(
+  st: Agent,
+  kind: TypedArrayKind,
+  values: List(JsVal),
+  call: elements.Callback,
+) -> #(JsVal, Agent) {
+  let call = converting(call, kind)
+  let watch = rt_gc.watch(st)
+  let #(bytes, st) = mapped_values(st, kind, values, call, 0, [], <<>>, watch)
+  same_type_holding(st, kind, bytes)
+}
+
+pub fn from_indices(
+  st: Agent,
+  kind: TypedArrayKind,
+  source: JsVal,
+  call: elements.Callback,
+) -> #(JsVal, Agent) {
+  let #(len, st) = rt_abstract_ops.length_of_array_like(st, source)
+  use <- within_buffer_limit(st, len * typed_array_bytes.elem_size(kind))
+  from_indices_on(st, kind, source, len, call, 0, <<>>)
+}
+
+/// with the numbers in `bytes` made already
+pub fn from_indices_on(
+  st: Agent,
+  kind: TypedArrayKind,
+  source: JsVal,
+  len: Int,
+  call: elements.Callback,
+  idx: Int,
+  bytes: BitArray,
+) -> #(JsVal, Agent) {
+  let call = converting(call, kind)
+  let watch = rt_gc.watch(st)
+  let #(bytes, st) =
+    mapped_indices(st, kind, source, len, call, idx, bytes, watch)
   same_type_holding(st, kind, bytes)
 }
 
@@ -469,8 +509,9 @@ fn mapped_indices(
   mapped_indices(st, kind, source, len, call, idx, bytes, watch)
 }
 
-/// what an array of `kind` makes of a value, before it is cut to size
-fn converted_value(
+/// what an array of `kind` makes of a value, before it is cut to size. Called by name
+/// from arc_rt_typed_elements_ffi and arc_interp_each_ffi
+pub fn converted_value(
   st: Agent,
   kind: TypedArrayKind,
   v: JsVal,
@@ -550,7 +591,7 @@ fn from_each(
 }
 
 /// the kind that a constructor of this realm makes
-fn intrinsic_kind(st: Agent, ctor: JsVal) -> Option(TypedArrayKind) {
+pub fn intrinsic_kind(st: Agent, ctor: JsVal) -> Option(TypedArrayKind) {
   use h <- option.then(as_handle(ctor))
   case rt_store.cell_get(st, h) {
     SObject(
@@ -1167,20 +1208,19 @@ fn require_typed_array(st: Agent, this: JsVal) -> TypedArrayWitness {
 
 // §23.2.4.4 validatetypedarray
 fn validate_typed_array(st: Agent, this: JsVal) -> TypedArrayWitness {
-  let view = require_typed_array(st, this)
-  let TypedArrayWitness(buffer: buf, kind:, byte_offset: off, length: len, ..) =
-    view
-  case buffer.is_detached(st, buf) {
-    True -> witness_type_error(st, buffer.BufferDetached)
-    False -> {
-      let size = typed_array_bytes.elem_size(kind)
-      case off + len * size > buffer.live_byte_size(st, buf) {
-        True -> witness_type_error(st, buffer.OutOfBoundsView)
-        False -> view
-      }
+  case view_of_value(st, this) {
+    Some(TypedArrayView(ta:, buffer: buf, kind:, byte_offset:, length:)) -> {
+      let length =
+        buffer.typed_array_length_or_throw(st, buf, kind, byte_offset, length)
+      TypedArrayWitness(ta:, buffer: buf, kind:, byte_offset:, length:)
     }
+    None -> throw_incompatible(st)
   }
 }
+
+/// whether making another array like `this` runs none of the program's code
+@external(erlang, "arc_rt_typed_calls_ffi", "is_usual")
+fn is_usual(st: Agent, this: JsVal, kind: TypedArrayKind) -> Bool
 
 // immutable buffer write check runs before argument coercion (observable)
 fn require_mutable(st: Agent, buf: Handle) -> Nil {
@@ -1920,254 +1960,154 @@ fn live_length(st: Agent, this: JsVal) -> Int {
   }
 }
 
-type Direction {
-  Ascending
-  Descending
-}
-
-fn direction_step(dir: Direction) -> Int {
-  case dir {
-    Ascending -> 1
-    Descending -> -1
-  }
-}
-
-fn direction_start(dir: Direction, len: Int) -> Int {
-  case dir {
-    Ascending -> 0
-    Descending -> len - 1
-  }
-}
-
-fn direction_end(dir: Direction, len: Int) -> Int {
-  case dir {
-    Ascending -> len
-    Descending -> -1
-  }
-}
-
 // how many numbers of a new array are kept as a list until they become bytes
 const batch = 4096
 
-// The methods below first go as far as the loops in elements do, which is to the end if
-// the array holds numbers and nobody resizes it. This goes on from there
-fn iterate_calls(
+/// The indices to call a function for: `from` and every `by` from there, up to `to`
+pub type Way {
+  Way(from: Int, to: Int, by: Int)
+}
+
+fn ascending(length: Int) -> Way {
+  Way(from: 0, to: length, by: 1)
+}
+
+fn descending(length: Int) -> Way {
+  Way(from: length - 1, to: -1, by: -1)
+}
+
+// The loops in elements go to the end if the array holds numbers and nobody resizes it.
+// This goes on from where they stopped. `acc` is what `visit` has made so far, and `held`
+// what of that only it knows of
+fn visit_rest(
   st: Agent,
-  view: TypedArrayWitness,
-  k: Int,
-  dir: Direction,
-  call: elements.Callback,
+  ta: Handle,
+  way: Way,
+  acc: a,
+  held: fn(a) -> List(JsVal),
+  visit: fn(Agent, a, JsVal, Int) -> #(ContinueOrStop(a), Agent),
+) -> #(a, Agent) {
+  visit_each(st, ta, way, acc, held, visit, 1, rt_gc.watch(st))
+}
+
+fn visit_each(
+  st: Agent,
+  ta: Handle,
+  way: Way,
+  acc: a,
+  held: fn(a) -> List(JsVal),
+  visit: fn(Agent, a, JsVal, Int) -> #(ContinueOrStop(a), Agent),
+  calls: Int,
   watch: rt_gc.Watch,
-  decide: fn(JsVal, JsVal, Int) -> Option(JsVal),
-) -> #(Option(JsVal), Agent) {
-  use <- bool.guard(k < 0 || k >= view.length, #(None, st))
-  let el = get_element(st, view.ta, k)
-  let #(res, st) = call(st, [el, mk_int(k), mk_object(view.ta)])
-  case decide(res, el, k) {
-    Some(v) -> #(Some(v), st)
-    None -> {
-      let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-      iterate_calls(st, view, k + direction_step(dir), dir, call, watch, decide)
+) -> #(a, Agent) {
+  use <- bool.guard(way.from == way.to, #(acc, st))
+  let el = get_element(st, ta, way.from)
+  case visit(st, acc, el, way.from) {
+    #(Stop(acc), st) -> #(acc, st)
+    #(Continue(acc), st) -> {
+      let #(watch, st) =
+        rt_gc.between_calls(st, watch, held: held(acc), count: calls)
+      let way = Way(..way, from: way.from + way.by)
+      visit_each(st, ta, way, acc, held, visit, calls + 1, watch)
     }
   }
 }
 
-fn proto_every_some(
+fn nothing_held(_acc: a) -> List(JsVal) {
+  []
+}
+
+/// the first element for which the truth of what `call` answers is `wanted`. Called by
+/// name from arc_interp_typed_each_ffi, as are the next ones
+pub fn until(
   st: Agent,
-  this: JsVal,
-  args: List(JsVal),
-  is_every is_every: Bool,
-) -> #(JsVal, Agent) {
-  let view = validate_typed_array(st, this)
-  let call = require_cb(st, args)
-  let #(k, found, st) =
-    elements.until(
-      st,
-      this,
-      from: 0,
-      to: view.length,
-      by: 1,
-      with: call,
-      is: !is_every,
-    )
-  use <- bool.guard(found != NotFound, #(mk_bool(!is_every), st))
-  let decide = fn(res, _el, _k) {
-    case rt_val.to_boolean(res) == is_every {
-      True -> None
-      False -> Some(mk_bool(!is_every))
-    }
-  }
-  let #(early, st) =
-    iterate_calls(st, view, k, Ascending, call, rt_gc.watch(st), decide)
-  #(early |> option.unwrap(mk_bool(is_every)), st)
-}
-
-fn proto_for_each(
-  st: Agent,
-  this: JsVal,
-  args: List(JsVal),
-) -> #(JsVal, Agent) {
-  let view = validate_typed_array(st, this)
-  let call = require_cb(st, args)
-  let #(k, st) = elements.each(st, this, from: 0, to: view.length, with: call)
-  let #(_early, st) = {
-    use _res, _el, _k <- iterate_calls(
-      st,
-      view,
-      k,
-      Ascending,
-      call,
-      rt_gc.watch(st),
-    )
-    None
-  }
-  #(mk_undefined(), st)
-}
-
-type FindMode {
-  FindValue
-  FindIndex
-}
-
-fn proto_find(
-  st: Agent,
-  this: JsVal,
-  args: List(JsVal),
-  dir: Direction,
-  mode: FindMode,
-) -> #(JsVal, Agent) {
-  let view = validate_typed_array(st, this)
-  let call = require_cb(st, args)
-  let #(k, found, st) =
-    elements.until(
-      st,
-      this,
-      from: direction_start(dir, view.length),
-      to: direction_end(dir, view.length),
-      by: direction_step(dir),
-      with: call,
-      is: True,
-    )
-  let answer = fn(el, k) {
-    case mode {
-      FindValue -> el
-      FindIndex -> mk_int(k)
-    }
-  }
-  case found {
-    Found(element:, index:) -> #(answer(element, index), st)
-    NotFound -> {
-      let decide = fn(res, el, k) {
-        case rt_val.to_boolean(res) {
-          True -> Some(answer(el, k))
-          False -> None
-        }
-      }
-      let #(early, st) =
-        iterate_calls(st, view, k, dir, call, rt_gc.watch(st), decide)
-      #(option.lazy_unwrap(early, fn() { answer(mk_undefined(), -1) }), st)
-    }
-  }
-}
-
-fn proto_map(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
-  let view = validate_typed_array(st, this)
-  let call = require_cb(st, args)
-  let #(species, st) = species_ctor_for(st, this, view.kind)
-  case species {
-    None -> map_to_same_type(st, view, call, 0, <<>>)
-    Some(species) -> {
-      let #(#(target, target_h), st) =
-        species_create_with(st, species, view.kind, view.length)
-      let watch = rt_gc.watch(st)
-      #(target, proto_map_loop(st, view, 0, call, target, target_h, watch))
-    }
-  }
-}
-
-// Nobody sees the new array before it is done. So for as long as the callback gives
-// numbers, which takes no code to convert, `bytes` can stand for it up to `from`
-fn map_to_same_type(
-  st: Agent,
-  view: TypedArrayWitness,
+  ta: Handle,
+  way: Way,
   call: elements.Callback,
-  from: Int,
-  bytes: BitArray,
-) -> #(JsVal, Agent) {
-  let end = int.min(from + batch, view.length)
-  let elements.Numbers(index:, left:, acc:, st:) =
-    elements.numbers(st, mk_object(view.ta), from:, to: end, with: call)
-  let bytes = typed_elements.append_all(view.kind, bytes, list.reverse(acc))
-  case index == view.length, index == end {
-    True, _ -> same_type_holding(st, view.kind, bytes)
-    False, True -> map_to_same_type(st, view, call, index, bytes)
-    False, False -> {
-      let #(fresh, st) = same_type_create(st, view.kind, view.length)
-      let st = store_converted(st, fresh.ta, view.kind, bytes)
-      let #(k, st) = case left {
-        Some(mapped) -> #(
-          index + 1,
-          set_index(st, fresh.ta, fresh.value, index, mapped),
-        )
-        None -> #(index, st)
-      }
-      let watch = rt_gc.watch(st)
-      #(
-        fresh.value,
-        proto_map_loop(st, view, k, call, fresh.value, fresh.ta, watch),
-      )
-    }
+  wanted: Bool,
+) -> #(elements.FoundAt, Agent) {
+  let this = mk_object(ta)
+  let Way(from:, to:, by:) = way
+  let #(index, found, st) =
+    elements.until(st, this, from:, to:, by:, with: call, is: wanted)
+  use <- bool.guard(found != NotFound, #(found, st))
+  let way = Way(..way, from: index)
+  use st, _, element, k <- visit_rest(st, ta, way, NotFound, nothing_held)
+  let #(res, st) = call(st, [element, mk_int(k), this])
+  case rt_val.to_boolean(res) == wanted {
+    True -> #(Stop(Found(element:, index: k)), st)
+    False -> #(Continue(NotFound), st)
   }
 }
 
-fn proto_map_loop(
+pub fn for_each(
   st: Agent,
-  view: TypedArrayWitness,
-  k: Int,
+  ta: Handle,
+  way: Way,
   call: elements.Callback,
-  target: JsVal,
-  target_h: Handle,
-  watch: rt_gc.Watch,
 ) -> Agent {
-  use <- bool.guard(k >= view.length, st)
-  let el = get_element(st, view.ta, k)
-  let #(mapped, st) = call(st, [el, mk_int(k), mk_object(view.ta)])
-  let st = set_index(st, target_h, target, k, mapped)
-  let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-  proto_map_loop(st, view, k + 1, call, target, target_h, watch)
-}
-
-fn proto_filter(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
-  let view = validate_typed_array(st, this)
-  let call = require_cb(st, args)
-  let #(k, bytes, st) = filter_numbers(st, view, call, 0, <<>>)
-  let #(Kept(bytes, rest_rev), st) =
-    filter_collect(st, view, k, call, Kept(bytes, []), rt_gc.watch(st))
-  let count =
-    bit_array.byte_size(bytes) / typed_array_bytes.elem_size(view.kind)
-  let #(#(target, target_h), st) =
-    species_create(st, this, view.kind, count + list.length(rest_rev))
-  let st = store_converted(st, target_h, view.kind, bytes)
-  #(target, write_values(st, target, target_h, list.reverse(rest_rev), count))
-}
-
-fn filter_numbers(
-  st: Agent,
-  view: TypedArrayWitness,
-  call: elements.Callback,
-  from: Int,
-  bytes: BitArray,
-) -> #(Int, BitArray, Agent) {
-  let end = int.min(from + batch, view.length)
-  let this = mk_object(view.ta)
-  let #(k, kept, st) =
-    elements.filter(st, this, from:, to: end, with: call, onto: [])
-  let bytes = typed_elements.append_all(view.kind, bytes, list.reverse(kept))
-  case k == end && k < view.length {
-    True -> filter_numbers(st, view, call, k, bytes)
-    False -> #(k, bytes, st)
+  let this = mk_object(ta)
+  let #(index, st) =
+    elements.each(st, this, from: way.from, to: way.to, with: call)
+  let way = Way(..way, from: index)
+  let #(Nil, st) = {
+    use st, _, element, k <- visit_rest(st, ta, way, Nil, nothing_held)
+    let #(_, st) = call(st, [element, mk_int(k), this])
+    #(Continue(Nil), st)
   }
+  st
 }
+
+pub fn reduce(
+  st: Agent,
+  ta: Handle,
+  way: Way,
+  call: elements.Callback,
+  acc: JsVal,
+) -> #(JsVal, Agent) {
+  let this = mk_object(ta)
+  let Way(from:, to:, by:) = way
+  let #(index, acc, st) =
+    elements.reduce(st, this, from:, to:, by:, with: call, onto: acc)
+  let way = Way(..way, from: index)
+  use st, acc, element, k <- visit_rest(st, ta, way, acc, list.wrap)
+  let #(acc, st) = call(st, [acc, element, mk_int(k), this])
+  #(Continue(acc), st)
+}
+
+/// The bytes of a new array of `kind` with what `call` gives for each element, after the
+/// ones in `bytes`. Nobody sees that array before it is done
+pub fn mapped(
+  st: Agent,
+  ta: Handle,
+  kind: TypedArrayKind,
+  from: Int,
+  length: Int,
+  call: elements.Callback,
+  bytes: BitArray,
+) -> #(BitArray, Agent) {
+  let this = mk_object(ta)
+  let to = int.min(from + batch, length)
+  let #(index, acc, st) =
+    elements.map_to(st, this, from:, to:, of: kind, with: call, onto: [])
+  let bytes = typed_elements.append_all(kind, bytes, list.reverse(acc))
+  use <- bool.guard(index == length, #(bytes, st))
+  use <- bool.lazy_guard(index == to, fn() {
+    mapped(st, ta, kind, index, length, call, bytes)
+  })
+  let way = Way(from: index, to: length, by: 1)
+  use st, bytes, element, k <- visit_rest(st, ta, way, bytes, nothing_held)
+  let #(value, st) = call(st, [element, mk_int(k), this])
+  let #(value, st) = converted_value(st, kind, value)
+  #(Continue(typed_elements.append(kind, bytes, value)), st)
+}
+
+/// `call`, and the conversion of what it gives
+@external(erlang, "arc_rt_typed_elements_ffi", "converting")
+fn converting(
+  call: elements.Callback,
+  kind: TypedArrayKind,
+) -> elements.Callback
 
 // what a filter lets through: elements, and then whatever comes from the first
 // one on that was gone when its turn came, last one first
@@ -2175,28 +2115,64 @@ type Kept {
   Kept(bytes: BitArray, rest_rev: List(JsVal))
 }
 
-fn filter_collect(
+/// a new array of the species of `ta`, with the elements in `bytes` and the ones from
+/// `from` on for which `call` answers with something truthy
+pub fn filtered(
   st: Agent,
-  view: TypedArrayWitness,
-  k: Int,
+  ta: Handle,
+  kind: TypedArrayKind,
+  from: Int,
+  length: Int,
   call: elements.Callback,
-  acc: Kept,
-  watch: rt_gc.Watch,
-) -> #(Kept, Agent) {
-  use <- bool.guard(k >= view.length, #(acc, st))
-  let el = get_element(st, view.ta, k)
-  let #(res, st) = call(st, [el, mk_int(k), mk_object(view.ta)])
-  // which are numbers, so there's nothing of them to keep
-  let acc = case rt_val.to_boolean(res) {
-    False -> acc
-    True ->
-      case acc.rest_rev == [] && !rt_val.is_undef(el) {
-        True -> Kept(typed_elements.append(view.kind, acc.bytes, el), [])
-        False -> Kept(acc.bytes, [el, ..acc.rest_rev])
-      }
+  bytes: BitArray,
+) -> #(JsVal, Agent) {
+  let this = mk_object(ta)
+  let to = int.min(from + batch, length)
+  let #(index, acc, st) =
+    elements.filter(st, this, from:, to:, with: call, onto: [])
+  let bytes = typed_elements.append_all(kind, bytes, list.reverse(acc))
+  use <- bool.lazy_guard(index == length, fn() {
+    kept(st, this, kind, bytes, [])
+  })
+  use <- bool.lazy_guard(index == to, fn() {
+    filtered(st, ta, kind, index, length, call, bytes)
+  })
+  let way = Way(from: index, to: length, by: 1)
+  let #(Kept(bytes:, rest_rev:), st) = {
+    let acc = Kept(bytes, [])
+    // numbers, so there's nothing of them to keep
+    use st, acc, element, k <- visit_rest(st, ta, way, acc, nothing_held)
+    let #(res, st) = call(st, [element, mk_int(k), this])
+    let acc = case rt_val.to_boolean(res) {
+      False -> acc
+      True ->
+        case acc.rest_rev == [] && !rt_val.is_undef(element) {
+          True -> Kept(typed_elements.append(kind, acc.bytes, element), [])
+          False -> Kept(acc.bytes, [element, ..acc.rest_rev])
+        }
+    }
+    #(Continue(acc), st)
   }
-  let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
-  filter_collect(st, view, k + 1, call, acc, watch)
+  kept(st, this, kind, bytes, list.reverse(rest_rev))
+}
+
+/// the last step of a filter. Called by name from arc_interp_typed_each_ffi
+pub fn kept(
+  st: Agent,
+  this: JsVal,
+  kind: TypedArrayKind,
+  bytes: BitArray,
+  rest: List(JsVal),
+) -> #(JsVal, Agent) {
+  let #(species, st) = species_ctor_for(st, this, kind)
+  use <- bool.lazy_guard(species == None && rest == [], fn() {
+    same_type_holding(st, kind, bytes)
+  })
+  let count = bit_array.byte_size(bytes) / typed_array_bytes.elem_size(kind)
+  let #(#(target, target_h), st) =
+    create_of_species(st, species, kind, count + list.length(rest))
+  let st = store_converted(st, target_h, kind, bytes)
+  #(target, write_values(st, target, target_h, rest, count))
 }
 
 fn write_values(
@@ -2215,64 +2191,102 @@ fn write_values(
   }
 }
 
+fn proto_every_some(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+  is_every is_every: Bool,
+) -> #(JsVal, Agent) {
+  let view = validate_typed_array(st, this)
+  let call = require_cb(st, args)
+  let #(found, st) = until(st, view.ta, ascending(view.length), call, !is_every)
+  #(mk_bool({ found == NotFound } == is_every), st)
+}
+
+fn proto_for_each(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+) -> #(JsVal, Agent) {
+  let view = validate_typed_array(st, this)
+  let call = require_cb(st, args)
+  #(mk_undefined(), for_each(st, view.ta, ascending(view.length), call))
+}
+
+fn proto_find(
+  st: Agent,
+  this: JsVal,
+  args: List(JsVal),
+  way: fn(Int) -> Way,
+) -> #(elements.FoundAt, Agent) {
+  let view = validate_typed_array(st, this)
+  let call = require_cb(st, args)
+  until(st, view.ta, way(view.length), call, True)
+}
+
+fn found_value(found: #(elements.FoundAt, Agent)) -> #(JsVal, Agent) {
+  case found {
+    #(Found(element:, ..), st) -> #(element, st)
+    #(NotFound, st) -> #(mk_undefined(), st)
+  }
+}
+
+fn found_index(found: #(elements.FoundAt, Agent)) -> #(JsVal, Agent) {
+  case found {
+    #(Found(index:, ..), st) -> #(mk_int(index), st)
+    #(NotFound, st) -> #(mk_int(-1), st)
+  }
+}
+
+fn proto_map(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  let TypedArrayWitness(ta:, kind:, length:, ..) =
+    validate_typed_array(st, this)
+  let call = require_cb(st, args)
+  let #(species, st) = species_ctor_for(st, this, kind)
+  case species {
+    None -> {
+      let #(bytes, st) = mapped(st, ta, kind, 0, length, call, <<>>)
+      same_type_holding(st, kind, bytes)
+    }
+    Some(species) -> {
+      let #(#(target, target_h), st) =
+        species_create_with(st, species, kind, length)
+      let way = ascending(length)
+      let #(Nil, st) = {
+        use st, _, element, k <- visit_rest(st, ta, way, Nil, nothing_held)
+        let #(value, st) = call(st, [element, mk_int(k), this])
+        let st = set_index(st, target_h, target, k, value)
+        #(Continue(Nil), st)
+      }
+      #(target, st)
+    }
+  }
+}
+
+fn proto_filter(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
+  let TypedArrayWitness(ta:, kind:, length:, ..) =
+    validate_typed_array(st, this)
+  filtered(st, ta, kind, 0, length, require_cb(st, args), <<>>)
+}
+
 fn proto_reduce(
   st: Agent,
   this: JsVal,
   args: List(JsVal),
-  dir: Direction,
+  way: fn(Int) -> Way,
 ) -> #(JsVal, Agent) {
-  let view = validate_typed_array(st, this)
-  let len = view.length
+  let TypedArrayWitness(ta:, length:, ..) = validate_typed_array(st, this)
   let call = require_cb(st, list.take(args, 1))
-  let start = direction_start(dir, len)
-  let reduce_from = fn(k, acc) {
-    let #(k, acc, st) =
-      elements.reduce(
-        st,
-        this,
-        from: k,
-        to: direction_end(dir, len),
-        by: direction_step(dir),
-        with: call,
-        onto: acc,
-      )
-    proto_reduce_loop(st, view, k, dir, call, acc, rt_gc.watch(st))
-  }
+  let way = way(length)
   case helpers.list_at(args, 1) {
-    Some(init) -> reduce_from(start, init)
-    None ->
-      case len == 0 {
-        True ->
-          rt_val.throw_type_error(
-            st,
-            "Reduce of empty array with no initial value",
-          )
-        False -> {
-          let acc = get_element(st, view.ta, start)
-          reduce_from(start + direction_step(dir), acc)
-        }
-      }
+    Some(init) -> reduce(st, ta, way, call, init)
+    None if length == 0 ->
+      rt_val.throw_type_error(st, "Reduce of empty array with no initial value")
+    None -> {
+      let first = get_element(st, ta, way.from)
+      reduce(st, ta, Way(..way, from: way.from + way.by), call, first)
+    }
   }
-}
-
-fn proto_reduce_loop(
-  st: Agent,
-  view: TypedArrayWitness,
-  k: Int,
-  dir: Direction,
-  call: elements.Callback,
-  acc: JsVal,
-  watch: rt_gc.Watch,
-) -> #(JsVal, Agent) {
-  use <- bool.guard(k < 0 || k >= view.length, #(acc, st))
-  let el = get_element(st, view.ta, k)
-  let #(acc, st) = call(st, [acc, el, mk_int(k), mk_object(view.ta)])
-  let calls = case dir {
-    Ascending -> k + 1
-    Descending -> view.length - k
-  }
-  let #(watch, st) = rt_gc.between_calls(st, watch, held: [acc], count: calls)
-  proto_reduce_loop(st, view, k + direction_step(dir), dir, call, acc, watch)
 }
 
 // §23.2.3.5 copywithin
@@ -2349,7 +2363,8 @@ fn same_type_create(
   alloc_with_length(st, kind, default_proto_for(st, kind), len)
 }
 
-fn same_type_holding(
+/// a new array of a class of this realm
+pub fn same_type_holding(
   st: Agent,
   kind: TypedArrayKind,
   bytes: BitArray,
@@ -2562,6 +2577,7 @@ fn species_ctor_for(
   exemplar: JsVal,
   kind: TypedArrayKind,
 ) -> #(Option(JsVal), Agent) {
+  use <- bool.guard(is_usual(st, exemplar, kind), #(None, st))
   let default_ctor = typed_array_pair(st, kind).constructor
   let #(ctor, st) = rt_obj.get_prop(st, exemplar, names.constructor)
   case classify(ctor) {
@@ -2620,8 +2636,17 @@ fn species_create(
   kind: TypedArrayKind,
   len: Int,
 ) -> #(#(JsVal, Handle), Agent) {
-  let #(maybe_ctor, st) = species_ctor_for(st, exemplar, kind)
-  case maybe_ctor {
+  let #(species, st) = species_ctor_for(st, exemplar, kind)
+  create_of_species(st, species, kind, len)
+}
+
+fn create_of_species(
+  st: Agent,
+  species: Option(JsVal),
+  kind: TypedArrayKind,
+  len: Int,
+) -> #(#(JsVal, Handle), Agent) {
+  case species {
     None -> {
       let #(fresh, st) = same_type_create(st, kind, len)
       #(#(fresh.value, fresh.ta), st)

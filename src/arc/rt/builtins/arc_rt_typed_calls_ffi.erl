@@ -2,7 +2,7 @@
 %% conversion and buffers that nobody else writes to. Each gives {value, agent}, or
 %% not_plain where the general method has to run
 -module(arc_rt_typed_calls_ffi).
--export([method/4, new/4]).
+-export([method/4, new/4, made/3, is_usual/3]).
 
 -include("../arc_rt_layout.hrl").
 
@@ -11,6 +11,7 @@
 -define(BUFFER, 'arc@rt@buffer').
 -define(ELEMENTS, arc_rt_typed_elements_ffi).
 -define(SEARCH, arc_rt_typed_search_ffi).
+-define(SORT, arc_rt_number_sort_ffi).
 %% the most that a new array copies here
 -define(QUICK_BYTES, 65536).
 -define(QUICK_ZEROS, 128).
@@ -29,6 +30,10 @@ method(St, {typed_array_n, Which}, Id = This, Args)
         Which =:= typed_array_prototype_at orelse
         Which =:= typed_array_prototype_join orelse
         Which =:= typed_array_prototype_copy_within orelse
+        Which =:= typed_array_prototype_sort orelse
+        Which =:= typed_array_prototype_to_sorted orelse
+        Which =:= typed_array_prototype_to_reversed orelse
+        Which =:= typed_array_prototype_with orelse
         Which =:= typed_array_prototype_reverse) ->
     case view(St, Id) of
         #view{} = View -> typed(Which, St, View, This, Args);
@@ -98,6 +103,12 @@ new(St, Kind, Fn, [Of | More]) when Of =< ?QUICK_ZEROS, ?IS_INT(Of), Of >= 0; ?I
         _ -> not_plain
     end;
 new(_, _, _, _) -> not_plain.
+
+%% a new array of Kind with the elements in Bytes, no more than another one has
+made(St, Kind, Bytes) ->
+    Realm = element(?AGENT_REALM, St),
+    {_, ByKind} = element(?REALM_TYPED_ARRAYS, Realm),
+    holding(St, Realm, Kind, map_get(Kind, ByKind), Bytes).
 
 holding(St, Realm, Kind, Pair, Bytes) ->
     {Buffer, St1} = new_buffer(St, element(?REALM_ARRAY_BUFFER, Realm), Bytes),
@@ -300,6 +311,31 @@ typed(typed_array_prototype_reverse, St, View, This, _) ->
     #view{buffer = Buffer, storage = Storage, size = Size, offset = Offset, len = Len} = View,
     Bytes = ?ELEMENTS:reversed(Size, read(Storage, Offset, Len * Size)),
     {This, written(St, Buffer, Storage, Offset, Bytes)};
+typed(Which, St, View, This, Args)
+  when Args =:= [], Which =:= typed_array_prototype_sort;
+       hd(Args) =:= undefined, Which =:= typed_array_prototype_sort ->
+    #view{buffer = Buffer, storage = Storage, kind = Kind, size = Size, offset = Offset,
+          len = Len} = View,
+    Bytes = ?SORT:sort(Kind, read(Storage, Offset, Len * Size)),
+    {This, written(St, Buffer, Storage, Offset, Bytes)};
+typed(Which, St, View, _, Args)
+  when Args =:= [], Which =:= typed_array_prototype_to_sorted;
+       hd(Args) =:= undefined, Which =:= typed_array_prototype_to_sorted ->
+    #view{storage = Storage, kind = Kind, size = Size, offset = Offset, len = Len} = View,
+    made(St, Kind, ?SORT:sort(Kind, read(Storage, Offset, Len * Size)));
+typed(typed_array_prototype_to_reversed, St, View, _, _) ->
+    #view{storage = Storage, kind = Kind, size = Size, offset = Offset, len = Len} = View,
+    made(St, Kind, ?ELEMENTS:reversed(Size, read(Storage, Offset, Len * Size)));
+typed(typed_array_prototype_with, St, View, _, [I, V | _]) when ?IS_INT(I) ->
+    #view{storage = Storage, kind = Kind, size = Size, offset = Offset, len = Len} = View,
+    At = if I < 0 -> Len + I; true -> I end,
+    case At >= 0 andalso At < Len andalso ?ELEMENTS:encode(Kind, [V]) of
+        {?SOME, Bytes} ->
+            Before = read(Storage, Offset, At * Size),
+            After = read(Storage, Offset + (At + 1) * Size, (Len - At - 1) * Size),
+            made(St, Kind, <<Before/binary, Bytes/binary, After/binary>>);
+        _ -> not_plain
+    end;
 typed(_, _, _, _, _) -> not_plain.
 
 first(#view{storage = Storage, kind = Kind, offset = Offset, len = Len}, V, More, NanToo) ->
@@ -326,6 +362,9 @@ plain_array(Cells, Id, Kind) ->
             ?ELEMENTS:encode_elements(Kind, Els, Len);
         _ -> ?NONE
     end.
+
+%% whether that is so for the typed array Id
+is_usual(St, Id, Kind) -> usual_class(St, #view{id = Id, kind = Kind}) =/= none.
 
 %% the builtin that slice and subarray make another of, or none if the program's code
 %% has a say in that
