@@ -39,6 +39,10 @@ fn iter_result_shape() -> types.HeldShape
 @external(erlang, "arc_rt_store_ffi", "new_iter_result")
 pub fn new_iter_result(st: Agent, value: JsVal, done: JsVal) -> #(Handle, Agent)
 
+// §7.3.18 createarrayfromlist
+@external(erlang, "arc_rt_store_ffi", "new_array")
+pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent)
+
 /// gives the process a heap worth running code in, for as long as `run` takes
 @external(erlang, "arc_rt_store_ffi", "with_room")
 pub fn with_room(run: fn() -> a) -> a

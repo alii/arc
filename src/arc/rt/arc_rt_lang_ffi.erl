@@ -3,7 +3,7 @@
 -export([plain_iter_record/2, array_iter_start/2, is_started/1, array_iter_next/2,
          is_array_iter/1, array_iter_parts/1, array_iter_record/4, array_iter_proto/2,
          view_iter_start/3,
-         stack_record/1, iter_step/2, plain_result/2, for_of_next/2, unpack_array/3,
+         stack_record/1, iter_step/2, iter_step_with/6, plain_result/2, for_of_next/2, unpack_array/3,
          unpack_array/4, unpack_pair/5]).
 
 -include("arc_rt_layout.hrl").
@@ -81,6 +81,7 @@ iter_step_ids(St, Cells, IterId, NextId) ->
         _ -> iter_miss
     end.
 
+%% the same for the iterator IterId, whose cell is IterCell and next the builtin Token
 iter_step_with(?TOKEN_GENERATOR_NEXT, {?GENERATOROBJ_TAG, _}, _, _, IterId, _) ->
     {resume_generator, IterId};
 iter_step_with(?TOKEN_ARRAY_ITER_NEXT, {?ARRAYITERATOR_TAG, _, Index, _}, St, _, _, _)
@@ -183,6 +184,18 @@ iter_step_with(?TOKEN_SET_ITER_NEXT,
     end;
 iter_step_with(?TOKEN_MATCHES_NEXT, {?REGEXPSTRINGITERATOR_TAG, _, _}, St, _, IterId, IterCell) ->
     arc_rt_regexp_ffi:next_match(St, IterId, IterCell);
+iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, _, Offset}, St, _, _, _)
+  when Offset < 0 ->
+    {advanced, true, undefined, St};
+iter_step_with(?TOKEN_STRING_ITER_NEXT, {?STRINGITERATOR_TAG, Text, Offset},
+               St, Cells, IterId, IterCell) ->
+    {Done, V, Next} = case arc_rt_utf8_ffi:char_at_offset(Text, Offset) of
+        {?SOME, {Char, After}} -> {false, arc_rt_js_string_ffi:from_text(Char), After};
+        ?NONE -> {true, undefined, -1}
+    end,
+    Moved = setelement(?SOBJECT_KIND, IterCell, {?STRINGITERATOR_TAG, Text, Next}),
+    {advanced, Done, V,
+     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(IterId, Moved, Cells))};
 iter_step_with(_, _, _, _, _, _) -> iter_miss.
 
 plain_result(St, Result) when ?IS_HANDLE(Result) ->
@@ -312,7 +325,7 @@ for_of_next(St, {?ARC_ITER, _, _, _, _} = R) ->
     case array_iter_next(St, R) of
         {iter_step, Done, V, R2} -> {{Done, V, R2}, St};
         {iter_pair, K, V, R2} ->
-            {Pair, St2} = 'arc@rt@obj':new_array(St, [K, V]),
+            {Pair, St2} = arc_rt_store_ffi:new_array(St, [K, V]),
             {{false, Pair, R2}, St2};
         iter_miss -> 'arc@rt@lang':array_iter_next_general(St, R)
     end;
@@ -322,7 +335,7 @@ for_of_next(St, R) ->
         {advanced, false, V, St1} -> {{false, V, R}, St1};
         {advanced, true, V, St1} -> {{true, V, undefined}, St1};
         {pair_advanced, K, V, St1} ->
-            {Pair, St2} = 'arc@rt@obj':new_array(St1, [K, V]),
+            {Pair, St2} = arc_rt_store_ffi:new_array(St1, [K, V]),
             {{false, Pair, R}, St2};
         {resume_generator, Generator} ->
             case 'arc@rt@lang':generator_step(St, R, Generator) of

@@ -31,7 +31,7 @@
 %% nested constant array literals arrive as {js_alit, Elems}
 array_lit(St, Elems) ->
     {Vs, St1} = array_lit_elems(Elems, St, []),
-    'arc@rt@obj':new_array(St1, Vs).
+    arc_rt_store_ffi:new_array(St1, Vs).
 
 array_lit_elems([{js_alit, Sub} | T], St, Acc) ->
     {V, St1} = array_lit(St, Sub),
