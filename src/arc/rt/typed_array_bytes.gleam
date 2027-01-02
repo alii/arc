@@ -31,9 +31,6 @@ pub fn zeroed(byte_len: Int) -> BitArray
 @external(erlang, "arc_rt_typed_array_bytes_ffi", "splice")
 fn splice(data: BitArray, byte_off: Int, region: BitArray) -> BitArray
 
-@external(erlang, "binary", "copy")
-fn binary_copy(elem: BitArray, n: Int) -> BitArray
-
 pub fn splice_clamped(
   data: BitArray,
   byte_off: Int,
@@ -58,12 +55,8 @@ pub fn splice_clamped(
 }
 
 // `elem` `count` times over, empty for a count that is not positive
-pub fn repeated(elem: BitArray, count: Int) -> BitArray {
-  case count <= 0 {
-    True -> <<>>
-    False -> binary_copy(elem, count)
-  }
-}
+@external(erlang, "arc_rt_utf8_ffi", "repeat")
+pub fn repeated(elem: BitArray, count: Int) -> BitArray
 
 pub type Elem {
   Int(IntElem)

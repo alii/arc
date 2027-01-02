@@ -141,3 +141,13 @@ pub fn hex_and_base64_in_groups_test() {
     )
     == "'true,true,true,true,true,10,5,4,3,SyntaxError,12345000,SyntaxError,SyntaxError,99945000'"
 }
+
+pub fn fill_of_any_length_test() {
+  assert eval(every_kind <> "const wrong = [];
+      for (const K of kinds) for (const n of [0, 1, 1023, 1024, 1025, 5000]) {
+        const v = K.name.startsWith('Big') ? 9n : 9, a = new K(n + 4).fill(v, 1, -3), want = new K(n + 4);
+        for (let i = 1; i < n + 1; i++) want[i] = v;
+        if (!same(a, want)) wrong.push(K.name + n);
+      }
+      wrong.join()") == "''"
+}
