@@ -9,10 +9,11 @@ import spark/builtin.{type Builtin, Builtin}
 import spark/io.{
   type Address, type BindOption, type ChildStream, type Io, type Setting, Accept,
   Bind, BindDatagram, BufferSize, Command, Configure, Connect, Hangup, Internet,
-  Kill, Listen, Local, Lookup, NameOf, NameServers, NextSignal, Offer, OfferTo,
-  OnlyV6, ParentChannel, Pass, Random, Receive, ReceiveFrom, ReceivePassed,
-  Reset, ReusePort, Run, Same, Send, SendTo, SetRawMode, ShareAddress, Shutdown,
-  Spawn, Stderr, Stdout, WaitFor, WatchSignal, WindowSize, Write,
+  Kill, Listen, Local, Lookup, NameOf, NameServers, NamesOf, NextSignal, Offer,
+  OfferTo, OnlyV6, ParentChannel, Pass, Random, Receive, ReceiveFrom,
+  ReceivePassed, Reset, ReusePort, Run, Same, Send, SendTo, SetRawMode,
+  ShareAddress, Shutdown, Spawn, Stderr, Stdout, WaitFor, WatchSignal,
+  WindowSize, Write,
 }
 import spark/js
 import spark/natives.{both, bytes, text, texts, whole}
@@ -54,6 +55,10 @@ fn natives(io: Io) -> List(HostMethod(host)) {
       }),
       HostMethod("nameServers", 0, fn(ctx, _args, _this) {
         io.ask(io, ctx, NameServers)
+      }),
+      HostMethod("namesOf", 1, fn(ctx, args, _this) {
+        use address, ctx <- text(ctx, args, 0)
+        io.ask(io, ctx, NamesOf(address:))
       }),
       HostMethod("random", 1, fn(ctx, args, _this) {
         use bytes, ctx <- whole(ctx, args, 0)

@@ -17,7 +17,7 @@ import spark/io.{
   Bind, BindDatagram, BufferSize, Bytes, Clock, Close, Configure, Connect,
   CpuTime, DropBody, Exit, Facts, FeedZlib, Fetch, Fraction, Hangup, Io, Kill,
   KindOf, Link, Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir,
-  NameOf, NameServers, Names, NextSignal, Number, Offer, OfferTo, Open,
+  NameOf, NameServers, Names, NamesOf, NextSignal, Number, Offer, OfferTo, Open,
   ParentChannel, Pass, Priority, Random, Read, ReadBody, ReadFile, Readdir,
   Readlink, Realpath, Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir,
   Run, Send, SendTo, SetMode, SetOwner, SetPriority, SetRawMode, SetTimes,
@@ -289,6 +289,7 @@ fn perform(
     Priority(pid:) -> load.priority(pid)
     SetPriority(pid:, priority:) -> load.set_priority(pid, priority)
     NameServers -> Ok(Names(machine.name_servers()))
+    NamesOf(address:) -> Ok(Names(machine.names_of(address)))
     TrustedRoots -> Ok(Facts(machine.certificates()))
     KindOf(fd:) -> Ok(Text(kind_of(program, files, handles, fd)))
     WindowSize(fd:) -> terminal.size(fd)

@@ -138,6 +138,9 @@ pub type Want {
   /// where to ask for a host's name. The answer is Names, each an address or an
   /// address and a port, such as "1.1.1.1" or "[::1]:53"
   NameServers
+  /// what the machine itself calls a network address, without asking a name
+  /// server. The answer is Names, with its main name first
+  NamesOf(address: String)
   /// what `tls` trusts. The answer is Facts with Certificates
   TrustedRoots
   /// what a file descriptor is open on. The answer is Text: "TTY", "FILE",

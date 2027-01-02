@@ -1076,16 +1076,20 @@ const services = new Map([
   [80, "http"], [110, "pop3"], [143, "imap2"], [443, "https"],
 ]);
 
+// for what needs no name server
+function answer(req, ...values) {
+  requests++;
+  arrive(req.frame, () => {
+    requests--;
+    req.oncomplete(null, ...values);
+  });
+  return 0;
+}
+
 function getnameinfo(req, address, port) {
   const service = services.get(port) ?? `${port}`;
-  if (address === "127.0.0.1" || address === "::1") {
-    requests++;
-    arrive(req.frame, () => {
-      requests--;
-      req.oncomplete(null, "localhost", service);
-    });
-    return 0;
-  }
+  const [known] = native.namesOf(address);
+  if (known !== undefined) return answer(req, known, service);
   const found = {
     frame: req.frame,
     oncomplete: (error, names) => {
@@ -1291,6 +1295,9 @@ class ChannelWrap extends AsyncWrap {
     const { isIP } = require("node:net");
     const family = isIP(address);
     if (family === 0) return UV_EINVAL;
+    const known = native.namesOf(address);
+    // c-ares leaves out the main name
+    if (known.length > 0) return answer(req, known.slice(1));
     const name =
       family === 4
         ? `${address.split(".").reverse().join(".")}.in-addr.arpa`

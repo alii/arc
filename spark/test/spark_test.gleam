@@ -53,13 +53,13 @@ import spark/io.{
   CpuTime, Directory, Done, DropBody, Entries, Entry, Exit, Facts, Failure,
   Fetch, File, FileInfo, Fraction, Hangup, Head, Info, Io, Kill, KindOf, Link,
   Listen, LocalTimeZone, Lookup, MakeSymlink, Memory, Mkdir, NameOf, NameServers,
-  Names, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass, Priority,
-  Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath, Receive,
-  ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo, SetMode,
-  SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat, StatFs,
-  StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay, TimeZoneNames,
-  TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor, WatchSignal,
-  WindowSize, Write, WriteAt, Zone, ZoneRules,
+  Names, NamesOf, NextSignal, Number, Numbers, Offer, Open, ParentChannel, Pass,
+  Priority, Random, Read, ReadBody, ReadFile, Readdir, Readlink, Realpath,
+  Receive, ReceiveFrom, ReceivePassed, Rename, Reset, Rmdir, Run, Send, SendTo,
+  SetMode, SetOwner, SetPriority, SetRawMode, SetTimes, Shutdown, Spawn, Stat,
+  StatFs, StatOpen, Stderr, Stdout, Symlink, Sync, Text, TimeOfDay,
+  TimeZoneNames, TimeZoneRules, Truncate, TrustedRoots, Unlink, WaitFor,
+  WatchSignal, WindowSize, Write, WriteAt, Zone, ZoneRules,
 }
 import spark/minimatch
 import spark/module
@@ -549,6 +549,8 @@ fn fake_answer(want: Want) -> Result(Answer, Failure) {
     Priority(pid: 0) -> Ok(Number(7))
     Priority(..) | SetPriority(..) -> Error(Failure("ESRCH"))
     NameServers -> Ok(Names(["9.9.9.9", "[2620:fe::fe]:5353"]))
+    NamesOf(address: "10.0.0.7") -> Ok(Names(["printer", "office", "lp"]))
+    NamesOf(..) -> Ok(Names([]))
     ParentChannel -> Ok(Text(""))
   }
 }
@@ -3054,6 +3056,17 @@ pub fn sockets_go_through_the_wants_test() {
       ",
     )
     == ["10.0.0.1 5000", "ECONNREFUSED", "got hello", "closed"]
+}
+
+pub fn names_the_machine_knows_need_no_name_server_test() {
+  assert on_the_network(
+      "
+      const dns = require('dns');
+      dns.reverse('10.0.0.7', (error, names) => out.push(names.join()));
+      dns.lookupService('10.0.0.7', 80, (error, name, service) => out.push(name + ' ' + service));
+      ",
+    )
+    == ["office,lp", "printer http"]
 }
 
 // one that can go at once leaves nothing to wait for. Behind one that can't,

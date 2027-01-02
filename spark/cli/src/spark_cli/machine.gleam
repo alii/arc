@@ -201,6 +201,9 @@ fn interfaces() -> List(Interface)
 @external(erlang, "spark_cli_network_ffi", "name_servers")
 pub fn name_servers() -> List(String)
 
+@external(erlang, "spark_cli_network_ffi", "names_of")
+pub fn names_of(address: String) -> List(String)
+
 @external(erlang, "spark_cli_ffi", "env")
 pub fn env() -> List(#(String, String))
 
