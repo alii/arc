@@ -2805,7 +2805,32 @@ pub fn buffer_module_exports_test() {
     )
   assert out_lines(rt)
     == [
-      "Buffer INSPECT_MAX_BYTES atob btoa constants isAscii isLatin1 isUtf8 kMaxLength kStringMaxLength",
+      "Buffer INSPECT_MAX_BYTES atob btoa constants isAscii isLatin1 isUtf8 kMaxLength kStringMaxLength transcode",
+    ]
+}
+
+pub fn buffer_transcode_matches_node_test() {
+  let rt =
+    run_commonjs(
+      node_runtime(),
+      "
+const { transcode } = require('buffer');
+const text = Buffer.from('tě😀é');
+const bytes = Buffer.from([0x41, 0xff, 0x80]);
+const hex = (source, from, to) => {
+  try { return transcode(source, from, to).toString('hex'); } catch (e) { return `${e.code} ${e.message}`; }
+};
+for (const to of ['ucs2', 'latin1', 'ascii']) out.push(hex(text, 'utf8', to));
+for (const from of ['latin1', 'ascii']) for (const to of ['utf8', 'ucs2', 'ascii']) out.push(hex(bytes, from, to));
+out.push(hex(bytes, 'utf8', 'ucs2'), hex(bytes, 'utf8', 'hex'));
+",
+    )
+  assert out_lines(rt)
+    == [
+      "74001b013dd800dee900", "743f3fe9", "743f3f3f", "41c3bfc280",
+      "4100ff008000", "413f3f", "41efbfbdefbfbd", "4100ff008000", "413f3f",
+      "U_INVALID_CHAR_FOUND Unable to transcode Buffer [U_INVALID_CHAR_FOUND]",
+      "U_ILLEGAL_ARGUMENT_ERROR Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR]",
     ]
 }
 

@@ -204,7 +204,7 @@ pub fn builtin() -> Builtin(host) {
     optional: [],
     exports: [
       "Buffer", "INSPECT_MAX_BYTES", "atob", "btoa", "constants", "isAscii",
-      "isLatin1", "isUtf8", "kMaxLength", "kStringMaxLength",
+      "isLatin1", "isUtf8", "kMaxLength", "kStringMaxLength", "transcode",
     ],
     globals: ["Buffer", "atob", "btoa"],
   )

@@ -619,6 +619,7 @@ test-duplex-error.js
 test-emit-after-uncaught-exception.js
 test-env-newprotomethod-remove-unnecessary-prototypes.js
 test-env-var-no-warnings.js
+test-error-format-list.js
 test-error-value-type-detection.mjs
 test-errors-aborterror.js
 test-errors-systemerror-frozen-intrinsics.js
@@ -987,6 +988,7 @@ test-global-webstreams.js
 test-handle-wrap-close-abort.js
 test-handle-wrap-hasref.js
 test-icu-stringwidth.js
+test-icu-transcode.js
 test-inspector-stops-no-file.js
 test-instanceof.js
 test-internal-assert.js
@@ -1012,6 +1014,7 @@ test-internal-validators-validateoneof.js
 test-internal-validators-validateport.js
 test-internal-webidl-converttoint.js
 test-internal-webidl-dictionary.js
+test-intl-v8BreakIterator.js
 test-js-stream-call-properties.js
 test-kill-segfault-freebsd.js
 test-math-random.js
@@ -1663,6 +1666,8 @@ test-sync-fileread.js
 test-sys.js
 test-tcp-wrap-listen.js
 test-tcp-wrap.js
+test-temporal-with-zoneinfo.js
+test-temporal.js
 test-testpy-env-var-via-comment.js
 test-timers-api-refs.js
 test-timers-args.js
