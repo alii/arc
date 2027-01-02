@@ -6,8 +6,7 @@ import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type JsVal, type ParsedDesc, DataProperty, JInt, KNum, KStr,
-  KUndef, ParsedDesc, StringKey, SymbolKey, classify, mk_int, mk_object,
-  mk_string,
+  KUndef, ParsedDesc, classify, mk_int, mk_object, mk_string,
 }
 import gleam/list
 import gleam/option.{None, Some}
@@ -18,7 +17,7 @@ fn agent() -> Agent {
 }
 
 fn key(name: String) {
-  StringKey(key.canonical(name))
+  key.canonical(name)
 }
 
 fn wrapper(st: Agent, s: String) -> #(JsVal, Agent) {
@@ -138,19 +137,19 @@ pub fn own_property_keys_order_test() {
   let #(_, st) = rt_obj.set_prop(st, s, key("foo"), mk_int(1))
   let #(_, st) = rt_obj.set_prop(st, s, key("7"), mk_int(2))
   let #(_, st) = rt_obj.set_prop(st, s, key("bar"), mk_int(3))
-  let sym = types.symbol_iterator
-  let #(_, st) = rt_obj.set_prop(st, s, SymbolKey(sym), mk_int(4))
+  let sym = names.symbol_iterator
+  let #(_, st) = rt_obj.set_prop(st, s, sym, mk_int(4))
   let #(keys, st) = rt_obj.own_keys(st, sh)
   assert keys
     == [
-      StringKey(Index(0)),
-      StringKey(Index(1)),
-      StringKey(Index(2)),
-      StringKey(Index(7)),
-      StringKey(names.length),
-      StringKey(named("foo")),
-      StringKey(named("bar")),
-      SymbolKey(sym),
+      Index(0),
+      Index(1),
+      Index(2),
+      Index(7),
+      names.length,
+      named("foo"),
+      named("bar"),
+      sym,
     ]
   let #(names, st) = rt_obj.for_in_keys(st, s)
   assert list.map(names, classify)

@@ -19,6 +19,9 @@ pub type HostHooks {
     can_block: Bool,
     monotonic_now: fn() -> Int,
     sleep_ms: fn(Int) -> Nil,
+    // whether the process is collected after a run if it seems to wait for its
+    // next message then. How often that's worth it goes by the machine's clock
+    collect_when_idle: Bool,
     report_uncaught: fn(String) -> Nil,
     wall_clock_ms: fn() -> Int,
     // local time for Date
@@ -47,6 +50,7 @@ pub fn none() -> HostHooks {
     can_block: False,
     monotonic_now: fn() { 0 },
     sleep_ms: fn(_ms) { Nil },
+    collect_when_idle: False,
     report_uncaught: fn(_report) { Nil },
     wall_clock_ms: fn() { 0 },
     time_zone: time_zone.utc_time_zone(),
@@ -63,6 +67,7 @@ pub fn default() -> HostHooks {
     can_block: False,
     monotonic_now: clock.monotonic_now,
     sleep_ms: clock.sleep_ms,
+    collect_when_idle: True,
     report_uncaught: io.println_error,
     wall_clock_ms: clock.now_ms,
     time_zone: zoneinfo.system_time_zone(),

@@ -1,5 +1,6 @@
 import arc/bytecode/key
 import arc/parser/ast
+import arc/rt/arena
 import arc/rt/limits
 import arc/rt/val as rt_val
 import arc_aot/emit/state.{type Emitter, Emitter}
@@ -134,6 +135,14 @@ pub fn host(op: String, args: List(ir.Value)) -> Build(ir.Value) {
 
 pub fn host_unit(op: String, args: List(ir.Value)) -> Build(Nil) {
   then(host(op, args), fn(_) { pure(Nil) })
+}
+
+/// §9.1.1.1.6 throws when v is the value of a binding that isn't set up yet
+pub fn tdz_check(v: ir.Value, name: String) -> Build(Nil) {
+  use is_tdz <- then(let_(ir.NumTerm(ir.NEq, v, ir.ConstAtom("js_tdz"))))
+  let name = ir.ConstBinary(bit_array.from_string(name))
+  use _ <- then(let_if(is_tdz, host("tdz_check", [v, name]), pure(v)))
+  pure(Nil)
 }
 
 pub fn cons_list(vs: List(ir.Value)) -> Build(ir.Value) {
@@ -423,12 +432,31 @@ pub fn read_captures(captures: List(state.Capture)) -> Build(List(ir.Value)) {
   |> seq
 }
 
+/// whether v is an integer that is a number in JS. A reference to an object is
+/// one that is not, see arena.first_id
+pub fn is_int(v: ir.Value) -> Build(ir.Value) {
+  below_handles(ir.IsInt, v)
+}
+
+/// also no for a float past arena.first_id, so only good for choosing a fast path
+pub fn is_number(v: ir.Value) -> Build(ir.Value) {
+  below_handles(ir.IsNumber, v)
+}
+
+fn below_handles(kind: ir.TermKind, v: ir.Value) -> Build(ir.Value) {
+  use is_one <- then(let_(ir.TermTest(kind, v)))
+  let_if_i32(
+    is_one,
+    let_(ir.NumTerm(ir.NLt, v, ir.ConstI64(arena.first_id))),
+    pure(ir.ConstI32(0)),
+  )
+}
+
 fn number_guard(v: ir.Value) -> Build(#(ir.Value, Bool)) {
   fn(e, k) {
     case is_known_number(e, v) {
       True -> k(#(ir.ConstI32(1), True), e)
-      False ->
-        let_(ir.TermTest(ir.IsNumber, v))(e, fn(g, e) { k(#(g, False), e) })
+      False -> is_number(v)(e, fn(g, e) { k(#(g, False), e) })
     }
   }
 }
@@ -479,11 +507,11 @@ fn with_small_int_kernel(
 fn both_ints(a: ir.Value, b: ir.Value) -> Build(ir.Value) {
   case is_const_int(a), is_const_int(b) {
     True, True -> pure(ir.ConstI32(1))
-    True, False -> let_(ir.TermTest(ir.IsInt, b))
-    False, True -> let_(ir.TermTest(ir.IsInt, a))
+    True, False -> is_int(b)
+    False, True -> is_int(a)
     False, False -> {
-      use ga <- then(let_(ir.TermTest(ir.IsInt, a)))
-      use gb <- then(let_(ir.TermTest(ir.IsInt, b)))
+      use ga <- then(is_int(a))
+      use gb <- then(is_int(b))
       let_(ir.If(ga, [ir.TI32], ir.Values([gb]), ir.Values([ir.ConstI32(0)])))
     }
   }
@@ -606,7 +634,7 @@ pub fn guarded_mod(a: ir.Value, b: ir.Value) -> Build(ir.Value) {
   let kernel = miss_or(host("mod", [a, b]), host("mod_general", [a, b]))
   case b {
     ir.ConstI32(c) if c > 0 -> {
-      use is_i <- then(let_(ir.TermTest(ir.IsInt, a)))
+      use is_i <- then(is_int(a))
       let_if(
         is_i,
         {
@@ -632,7 +660,7 @@ pub fn guarded_neg(v: ir.Value) -> Build(ir.Value) {
       True -> then(host("neg", [v]), mark_number)(e, k)
       False ->
         {
-          use is_n <- then(let_(ir.TermTest(ir.IsNumber, v)))
+          use is_n <- then(is_number(v))
           let_if(is_n, host("neg", [v]), host("neg_general", [v]))
         }(e, k)
     }
@@ -731,12 +759,10 @@ pub fn object_key_lit(pk: ast.PropertyName) -> Build(ir.Value) {
       }
     ast.NumberName(value: ast.InfiniteNumber, ..) -> wire_named("Infinity")
     ast.BigIntName(value: n, ..) -> wire_prop_key(key.index(n))
-    ast.PrivateName(name:, ..) -> wire_prop_key(key.private(name))
-    ast.ComputedName(..) ->
-      panic as "object_key_lit: ComputedName routes through host(to_property_key)"
+    ast.PrivateName(..) | ast.ComputedName(..) ->
+      panic as "object_key_lit: this key is only known at run time"
   }
-  use iv <- then(let_(inner))
-  make_tuple([ir.ConstAtom("string_key"), iv])
+  let_(inner)
 }
 
 fn wire_prop_key(k: key.PropertyKey) -> ir.Expr {
@@ -748,12 +774,8 @@ fn wire_prop_key(k: key.PropertyKey) -> ir.Expr {
         ir.ConstI64(id),
         ir.ConstBinary(bit_array.from_string(name)),
       ])
-    key.Private(id, text) ->
-      ir.TermOp(ir.MakeTuple, [
-        ir.ConstAtom("private"),
-        ir.ConstI64(id),
-        ir.ConstBinary(bit_array.from_string(text)),
-      ])
+    key.Private(..) | key.PrivateMethod(..) | key.Symbol(..) ->
+      panic as "wire_prop_key: no literal spells this key"
   }
 }
 

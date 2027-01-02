@@ -2,19 +2,19 @@ import arc/bytecode/lazy
 import arc/bytecode/lexical
 import arc/compiler
 import arc/compiler/compile_task
-import arc/compiler/scope
 import arc/internal/tuple_array.{type TupleArray}
 import arc/interp/frames
 import arc/interp/kernel
 import arc/interp/state.{type State, type StepExit, Frame, State}
 import arc/interp/thread
+import arc/parser/packed_syntax
 import arc/rt/bytecode.{type EnvTuple, type FuncTemplate, FuncTemplate}
 import arc/rt/closure as rt_closure
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type Agent, type Handle, type JsVal, type LazyCode, type UnitText, Agent,
-  BytecodeFn, ForAll, KHandle, LetGo, RanBy, SObject, Store, StoreMeta, UnitText,
-  classify, mk_object,
+  type Agent, type Handle, type JsVal, type LazyCode, type Unit, Agent,
+  BytecodeFn, ForAll, KHandle, LetGo, RanBy, SObject, Store, StoreMeta, classify,
+  mk_object,
 }
 import gleam/dict
 import gleam/option.{None, Some}
@@ -53,15 +53,14 @@ fn record_at(position: Int, locals: TupleArray(JsVal)) -> BitArray
 pub fn make_closure(
   agent: Agent,
   parent: FuncTemplate,
-  unit_id: Int,
+  unit: Unit,
   locals: TupleArray(JsVal),
   stub_index: Int,
   record: BitArray,
 ) -> #(Handle, Agent) {
-  let assert Ok(#(start, slots)) = lazy.creation(record)
-    as "interp: a lazy function's record does not read back"
+  let #(at, slots) = lazy.creation(record)
   let slots = bytecode.capture_slots(parent, slots)
-  case kept_code(agent, #(unit_id, start)) {
+  case kept_code(agent, #(unit.id, at)) {
     Ok(#(template, agent)) ->
       rt_closure.new_bytecode_function(
         agent,
@@ -72,14 +71,14 @@ pub fn make_closure(
           locals,
           parent.nested_captures,
         ),
-        unit_id,
+        unit,
       )
     Error(Nil) ->
       rt_closure.new_bytecode_function(
         agent,
         tuple_array.element(stub_index + 1, parent.functions),
         captured_with(slots, locals, parent.nested_captures, record),
-        unit_id,
+        unit,
       )
   }
 }
@@ -99,7 +98,7 @@ fn kept_code(
 }
 
 /// runs the first call of such a closure. It compiles the function from the
-/// unit's text, or takes what another closure of it compiled, then lays the
+/// unit's packed syntax, or takes what another closure of it compiled, then lays the
 /// frame out again for the real code. A stub's frame holds its captures with
 /// the record last, then this, the function object, the home object and
 /// new.target
@@ -113,7 +112,7 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
   }
   let callee = lexical_at(lexical.ActiveFuncRef)
   use #(template, agent) <- result.map(
-    compiled(state.agent, state.frame.func, state.frame.unit_id, record, callee)
+    compiled(state.agent, state.frame.func, state.frame.unit.id, record, callee)
     |> result.try_recover(state.throw_syntax_error(state, _)),
   )
   let #(threaded, runs, agent) = thread.threaded(agent, template)
@@ -133,12 +132,16 @@ pub fn first_call(state: State) -> Result(State, StepExit) {
       lexical_at(lexical.NewTargetRef),
       state.frame.call_args,
       template.arity,
-      template.local_count,
+      threaded.local_count,
     )
   State(
     ..state,
     agent: adopt(agent, callee, kept, env) |> frames.name_top(template),
-    frame: Frame(..state.frame, func: threaded),
+    frame: Frame(
+      ..state.frame,
+      func: threaded,
+      call_args: thread.kept_arguments(threaded, state.frame.call_args),
+    ),
     locals:,
     pc: 1,
   )
@@ -152,35 +155,30 @@ fn compiled(
   record: BitArray,
   callee: JsVal,
 ) -> Result(#(FuncTemplate, Agent), String) {
-  use UnitText(bytes:, is_module:) <- result.try(
-    dict.get(agent.store.meta.unit_texts, unit_id)
-    |> result.replace_error("a function's unit kept no text"),
+  use packed <- result.try(
+    dict.get(agent.store.meta.unit_syntax, unit_id)
+    |> result.replace_error("a function's unit kept no syntax"),
   )
-  use function <- result.try(
-    lazy.unpack(record)
-    |> result.replace_error("a function's record does not read back"),
-  )
-  let key = #(unit_id, function.source.start)
+  use at <- result.try(read_back(lazy.position(record)))
+  let key = #(unit_id, at)
   use #(template, agent) <- result.map(case kept_code(agent, key) {
     Ok(found) -> Ok(found)
     Error(Nil) -> {
-      let scope.FnSource(start:, end:, ..) = function.source
+      use function <- result.try(read_back(lazy.unpack(record)))
+      let size = packed_syntax.size(packed, at)
       use template <- result.map(
         {
-          use <- compile_task.run(end - start, lazy: True)
-          compiler.compile_function_alone(
-            bytes,
-            is_module:,
-            function:,
-            lazy: True,
-          )
+          use <- compile_task.run(size, lazy: True)
+          compiler.compile_function_alone(packed, function)
         }
         |> result.map_error(string.inspect),
       )
-      let #(template, agent) = thread.with_id(agent, bytecode.shared(template))
+      let #(template, agent) =
+        thread.with_id(agent, bytecode.shared_alone(template))
       let was_let_go = dict.has_key(agent.store.meta.lazy_code, key)
       let code = case classify(callee) {
-        KHandle(handle) if !was_let_go -> RanBy(function: handle.id, template:)
+        KHandle(function) if !was_let_go ->
+          RanBy(function:, template:, stub:, record:, rests: 0)
         _ -> ForAll(template:)
       }
       #(template, remember(agent, key, code))
@@ -193,19 +191,23 @@ fn compiled(
   }
 }
 
+fn read_back(read: Result(a, Nil)) -> Result(a, String) {
+  result.replace_error(read, "a function's record does not read back")
+}
+
 /// does what a function's first call would to get ready, for a caller with many
 /// to make, and says what the function can tell about them
 pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
-  let assert SObject(kind: BytecodeFn(template:, env:, unit_id:, ..), ..) =
-    rt_store.cell_get(agent, fn_h)
-    as "settle: not a BytecodeFn cell"
+  let assert types.SClosure(template:, env:, unit:, ..) =
+    rt_store.callee_get(agent, fn_h)
+    as "settle: not a function in bytecode"
   case bytecode.is_stub(template), template.lexical {
     True, lexical.OwnedLexicalSlots(base: env_size) ->
       case
         compiled(
           agent,
           template,
-          unit_id,
+          unit.id,
           last_capture(env_size, env),
           mk_object(fn_h),
         )
@@ -215,7 +217,7 @@ pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
           let env = renest(captures, template.nested_captures)
           let agent = adopt(agent, mk_object(fn_h), template, env)
           let #(template, agent) = thread.settle(agent, fn_h, template)
-          #(bytecode.call_view(template), agent)
+          #(thread.call_view(template), agent)
         }
         // left for its first call to throw
         Error(_message) -> #(bytecode.full_view, agent)
@@ -225,18 +227,18 @@ pub fn settle(agent: Agent, fn_h: Handle) -> #(bytecode.CallView, Agent) {
         True -> #(template, agent)
         False -> thread.settle(agent, fn_h, template)
       }
-      #(bytecode.call_view(template), agent)
+      #(thread.call_view(template), agent)
     }
   }
 }
 
-/// stores the text a unit's functions compile from when first called
-pub fn keep_unit_text(agent: Agent, unit_id: Int, text: UnitText) -> Agent {
+/// stores what a unit's functions compile from when first called
+pub fn keep_syntax(agent: Agent, unit_id: Int, packed: BitArray) -> Agent {
   let store = agent.store
-  let unit_texts = dict.insert(store.meta.unit_texts, unit_id, text)
+  let unit_syntax = dict.insert(store.meta.unit_syntax, unit_id, packed)
   Agent(
     ..agent,
-    store: Store(..store, meta: StoreMeta(..store.meta, unit_texts:)),
+    store: Store(..store, meta: StoreMeta(..store.meta, unit_syntax:)),
   )
 }
 
@@ -258,7 +260,7 @@ fn adopt(
 ) -> Agent {
   case classify(callee) {
     KHandle(handle) -> {
-      use cell <- rt_store.cell_update(agent, handle)
+      use cell <- rt_store.code_update(agent, handle)
       case cell {
         SObject(kind: BytecodeFn(..) as kind, ..) ->
           SObject(..cell, kind: BytecodeFn(..kind, template:, env:))

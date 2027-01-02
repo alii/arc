@@ -1,4 +1,5 @@
 import arc/bytecode/key.{named}
+import arc/bytecode/names
 import arc/rt/builtins as rt_builtins
 import arc/rt/call.{ThrowCompletion} as rt_call
 import arc/rt/gc as rt_gc
@@ -7,8 +8,8 @@ import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type ParsedDesc, DataProperty, JInt, KNum,
-  KStr, KUndef, ParsedDesc, SBox, StringKey, SymbolKey, classify, mk_int,
-  mk_object, mk_string, mk_tdz, mk_undefined,
+  KStr, KUndef, ParsedDesc, SBox, classify, mk_int, mk_object, mk_string, mk_tdz,
+  mk_undefined,
 }
 import gleam/dict
 import gleam/list
@@ -20,7 +21,7 @@ fn agent() -> Agent {
 }
 
 fn key(name: String) {
-  StringKey(key.canonical(name))
+  key.canonical(name)
 }
 
 fn throws(st: Agent, body: fn(Agent) -> #(a, Agent)) -> String {
@@ -82,9 +83,9 @@ pub fn own_keys_are_sorted_exports_then_to_string_tag_test() {
   let #(keys, st) = rt_obj.own_keys(st, ns_h)
   assert keys
     == [
-      StringKey(named("a")),
-      StringKey(named("b")),
-      SymbolKey(types.symbol_to_string_tag),
+      named("a"),
+      named("b"),
+      names.symbol_to_string_tag,
     ]
   let st = rt_store.cell_set(st, box_b, SBox(mk_int(3)))
   let #(names, st) = rt_obj.for_in_keys(st, ns)
@@ -109,8 +110,7 @@ pub fn descriptor_shape_test() {
   assert classify(value) == KNum(JInt(1))
   let #(d, st) = rt_obj.get_own_property(st, ns_h, key("nope"))
   assert d == None
-  let #(d, _) =
-    rt_obj.get_own_property(st, ns_h, SymbolKey(types.symbol_to_string_tag))
+  let #(d, _) = rt_obj.get_own_property(st, ns_h, names.symbol_to_string_tag)
   let assert Some(DataProperty(
     value:,
     writable: False,
@@ -146,8 +146,7 @@ pub fn writes_and_deletes_fail_test() {
   assert !ok
   let #(ok, st) = rt_obj.delete_prop(st, ns_h, key("nope"))
   assert ok
-  let #(ok, _) =
-    rt_obj.delete_prop(st, ns_h, SymbolKey(types.symbol_to_string_tag))
+  let #(ok, _) = rt_obj.delete_prop(st, ns_h, names.symbol_to_string_tag)
   assert !ok
 }
 

@@ -14,12 +14,11 @@ import arc/rt/types.{
   type Property, type Realm, AggregateErrorConstructor, DataProperty,
   ErrorCaptureStackTrace, ErrorConstructor, ErrorIsError, ErrorN, ErrorObj,
   ErrorPrototypeToString, ErrorStackGetter, ErrorStackSetter, JFloat, KHandle,
-  KNull, KStr, KUndef, Ordinary, ParsedDesc, SObject, StringKey,
-  SuppressedErrorConstructor, classify, mk_bool, mk_built_string, mk_number,
-  mk_object, mk_string, mk_undefined,
+  KNull, KStr, KUndef, Ordinary, ParsedDesc, SObject, SuppressedErrorConstructor,
+  classify, mk_bool, mk_built_string, mk_number, mk_object, mk_string,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
-import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -42,7 +41,7 @@ pub fn init(
   st: Agent,
   object_proto: Handle,
   fn_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(ErrorFamily, Agent) {
   let #(to_string_methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -268,7 +267,7 @@ fn proto_from_new_target(
 // finds the error prototype in realm of the same kind as home
 fn same_error_proto(st: Agent, home: Handle, realm: Realm) -> Handle {
   let wanted = error_protos(realm)
-  [st.realm, ..dict.values(st.store.meta.realms)]
+  rt_store.realms(st)
   |> list.find_map(fn(r) {
     list.key_find(list.zip(error_protos(r), wanted), home)
   })
@@ -308,12 +307,11 @@ fn install_error_cause(
 ) -> #(Handle, Agent) {
   case classify(options) {
     KHandle(_) -> {
-      let #(has, st) = rt_obj.has_prop(st, options, StringKey(names.cause))
+      let #(has, st) = rt_obj.has_prop(st, options, names.cause)
       case has {
         False -> #(h, st)
         True -> {
-          let #(cause, st) =
-            rt_obj.get_prop(st, options, StringKey(names.cause))
+          let #(cause, st) = rt_obj.get_prop(st, options, names.cause)
           let #(cp, st) = rt_store.builtin_property(st, cause)
           let st = common.add_named_property(st, h, "cause", cp)
           #(h, st)
@@ -334,7 +332,7 @@ fn error_name(st: Agent, proto: Option(Handle), fuel: Int) -> String {
             None -> error_name(st, parent, fuel - 1)
           }
         SObject(proto: parent, ..) ->
-          case rt_obj.ordinary_own_property(st, h, StringKey(names.name)) {
+          case rt_obj.ordinary_own_property(st, h, names.name) {
             Some(DataProperty(value: v, ..)) ->
               case classify(v) {
                 KStr(n) -> n
@@ -391,8 +389,8 @@ fn string_property(
   props: PropMap(Property),
   key: PropertyKey,
 ) -> Option(#(String, JsVal)) {
-  case prop_map.get(props, key) {
-    Ok(DataProperty(value:, ..)) ->
+  case prop_map.data_value(props, key) {
+    Some(value) ->
       case classify(value) {
         KStr(text) -> Some(#(text, value))
         _ -> None
@@ -434,7 +432,7 @@ fn stack_getter(st: Agent, this: JsVal) -> #(JsVal, Agent) {
 // throws in the setter's realm, property ops in the caller's
 fn stack_setter(
   st: Agent,
-  realm: Int,
+  realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
@@ -462,14 +460,18 @@ fn stack_setter(
   }
 }
 
-fn throw_type_error_in(st: Agent, realm: Int, message: String) -> #(a, Agent) {
+fn throw_type_error_in(
+  st: Agent,
+  realm: Handle,
+  message: String,
+) -> #(a, Agent) {
   use st <- rt_realm.with_realm(st, realm)
   rt_val.throw_type_error(st, message)
 }
 
 fn set_stack_ignoring_prototype(
   st: Agent,
-  realm: Int,
+  realm: Handle,
   proto: Handle,
   h: Handle,
   s: String,
@@ -482,20 +484,14 @@ fn set_stack_ignoring_prototype(
         "Cannot assign to read only property 'stack' of Error.prototype",
       )
     False -> {
-      let #(own, st) = rt_obj.get_own_property(st, h, StringKey(names.stack))
+      let #(own, st) = rt_obj.get_own_property(st, h, names.stack)
       let #(ok, st) = case option.is_some(own) {
-        True ->
-          rt_obj.set_prop(
-            st,
-            mk_object(h),
-            StringKey(names.stack),
-            mk_string(s),
-          )
+        True -> rt_obj.set_prop(st, mk_object(h), names.stack, mk_string(s))
         False ->
           rt_obj.define_own_prop(
             st,
             h,
-            StringKey(names.stack),
+            names.stack,
             ParsedDesc(
               value: Some(mk_string(s)),
               get: None,
@@ -528,12 +524,12 @@ fn error_to_string(st: Agent, this: JsVal) -> #(JsVal, Agent) {
         "Error.prototype.toString called on non-object",
       )
     KHandle(_) -> {
-      let #(name_val, st) = rt_obj.get_prop(st, this, StringKey(names.name))
+      let #(name_val, st) = rt_obj.get_prop(st, this, names.name)
       let #(name, st) = case classify(name_val) {
         KUndef -> #("Error", st)
         _ -> rt_val.to_string(st, name_val)
       }
-      let #(msg_val, st) = rt_obj.get_prop(st, this, StringKey(names.message))
+      let #(msg_val, st) = rt_obj.get_prop(st, this, names.message)
       let #(msg, st) = case classify(msg_val) {
         KUndef -> #("", st)
         _ -> rt_val.to_string(st, msg_val)

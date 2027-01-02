@@ -25,7 +25,7 @@ find(_, _, _, _, _, _, _) -> -1.
 forward({bytes, Bin, _}, Size, At, End, Target, Idx) ->
     found(scan(Target, Size, binary:part(Bin, At, End - At), Idx));
 forward(Storage, Size, At, End, Target, Idx) when element(1, Storage) =:= chunked ->
-    in_blocks(element(2, Storage), Size, At, End, Target, Idx);
+    in_blocks(Storage, Size, At, End, Target, Idx);
 forward(Storage, Size, At, End, Target, Idx) ->
     found(scan(Target, Size, region(Storage, At, End), Idx)).
 
@@ -38,11 +38,11 @@ region(Storage, At, End) ->
 
 %% a block at a time, so that no more is put together than is looked at
 in_blocks(_, _, End, End, _, _) -> -1;
-in_blocks(Tree, Size, At, End, Target, Idx) ->
+in_blocks(Storage, Size, At, End, Target, Idx) ->
     Len = min(End - At, ?BLOCK - (At band (?BLOCK - 1))),
-    {Bin, Start} = arc_rt_buffer_ffi:locate(Tree, At, Len),
+    {Bin, Start} = arc_rt_buffer_ffi:locate(Storage, At, Len),
     case scan(Target, Size, binary:part(Bin, Start, Len), Idx) of
-        none -> in_blocks(Tree, Size, At + Len, End, Target, Idx + Len div Size);
+        none -> in_blocks(Storage, Size, At + Len, End, Target, Idx + Len div Size);
         Found -> Found
     end.
 
@@ -79,7 +79,7 @@ target({num_kind, float16_kind} = Kind, V, NanToo) ->
     if
         V == 0 -> zero;
         V =:= js_nan, NanToo -> nan;
-        is_number(V); V =:= js_inf; V =:= js_neg_inf ->
+        ?IS_NUM(V); V =:= js_inf; V =:= js_neg_inf ->
             {?SOME, Bytes} = arc_rt_typed_elements_ffi:encode(Kind, [V]),
             case arc_rt_typed_elements_ffi:values(Kind, Bytes) of
                 [Same] when Same == V ->
@@ -89,7 +89,7 @@ target({num_kind, float16_kind} = Kind, V, NanToo) ->
             end;
         true -> nowhere
     end;
-target({num_kind, Kind}, V, NanToo) when is_number(V) ->
+target({num_kind, Kind}, V, NanToo) when ?IS_NUM(V) ->
     case Kind of
         float64_kind when V == 0 -> zero;
         float64_kind ->

@@ -8,11 +8,20 @@
   const ticks = [];
   let unfinished;
 
+  let started = false;
+  const starts = [];
+
   const loop = {
     addSource(source) {
       // the timers count what the others do, so that they get their turn too
       if (source.isTimers) sources.unshift(source);
       else sources.push(source);
+    },
+    // for what depends on the program. Modules can be loaded before there is one,
+    // and nothing may be asked of the host until then, but what its machine is
+    atStart(run) {
+      if (started) run();
+      else starts.push(run);
     },
     // runs before promise jobs, once the current js has returned. A tick is a
     // function, or an object for the `runTick` of node:process
@@ -274,8 +283,16 @@
     };
   }
 
+  function start() {
+    started = true;
+    for (const run of starts.splice(0)) run();
+  }
+
   return {
     register,
+    start,
+    // for a builtin that most programs will want
+    load,
     require,
     runCommonJs,
     runMain,

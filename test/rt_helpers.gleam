@@ -7,9 +7,9 @@ import arc/rt/builtins as rt_builtins
 import arc/rt/call as rt_call
 import arc/rt/lang as rt_lang
 import arc/rt/obj as rt_obj
+import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type CompiledCode, type JsVal, type JsValKind, JFloat, JInt, KNum,
-  StringKey,
 }
 import gleam/int
 
@@ -37,12 +37,16 @@ pub fn agent() -> Agent {
   rt_builtins.new_agent(quiet_hooks())
 }
 
+pub fn unit(st: Agent) -> types.Unit {
+  rt_store.next_unit(st).0
+}
+
 pub fn global(st: Agent, name: String) -> #(JsVal, Agent) {
   rt_lang.global_get(st, <<name:utf8>>)
 }
 
 pub fn get(st: Agent, recv: JsVal, name: String) -> #(JsVal, Agent) {
-  rt_obj.get_prop(st, recv, StringKey(named(name)))
+  rt_obj.get_prop(st, recv, named(name))
 }
 
 pub fn call_method(

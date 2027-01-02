@@ -2,6 +2,7 @@
 
 import aot_bench.{adder_js, obj_js}
 import aot_harness
+import arc/bytecode/key
 import arc/rt/types.{type Agent}
 import arc_aot/emit
 import arc_aot/run
@@ -301,8 +302,8 @@ pub fn profile_file(label: String, path: String, runs: Int) -> Nil {
   let rt = fn(m: String) { atom.create("arc@rt@" <> m) }
   let ffi = fn(m: String) { atom.create("arc_" <> m) }
   let targets = [
-    #(rt("obj"), "get_prop_untyped_key", 3),
-    #(rt("obj"), "set_prop_untyped_key", 4),
+    #(rt("obj"), "get_prop", 3),
+    #(rt("obj"), "set_prop", 4),
     #(rt("call"), "call", 4),
     #(rt("call"), "construct", 4),
     #(rt("ops"), "instance_of", 3),
@@ -384,20 +385,16 @@ pub fn microbench() {
   let #(mod2, st2) = compile_and_load(obj_js, "arc_prof_micro_obj")
   let #(_v2, st_obj) = run.apply_js_main(st2, mod2)
   let o_h = aot_harness.to_dynamic(#(atom.create("handle"), st_obj.next_id - 1))
-  let key =
-    aot_harness.to_dynamic(#(
-      atom.create("string_key"),
-      #(atom.create("named"), <<"x":utf8>>),
-    ))
+  let key = aot_harness.to_dynamic(key.named("x"))
   micro(
-    "get_prop_untyped_key (o.x)",
+    "get_prop (o.x)",
     "get_prop",
     st_obj,
     aot_harness.to_dynamic(#(o_h, key)),
     1_000_000,
   )
   micro(
-    "set_prop_untyped_key (o.x = v)",
+    "set_prop (o.x = v)",
     "set_prop",
     st_obj,
     aot_harness.to_dynamic(#(o_h, key)),
@@ -793,7 +790,7 @@ pub fn crypto_am3_op_map() -> Nil {
       12_000,
     ),
     #(ffi("rt_obj_ffi"), "set_elem", 4, "w_array[j++]= write", 4000),
-    #(rt("obj"), "get_prop_untyped_key", 3, "elem-miss general path", 0),
+    #(rt("obj"), "get_prop", 3, "elem-miss general path", 0),
     #(rt("val"), "to_property_key", 2, "elem-miss key coerce", 0),
   ]
   io.println(

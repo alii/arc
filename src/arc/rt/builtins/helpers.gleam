@@ -1,11 +1,14 @@
 // receiver and argument coercion with builtin error messages
 
+import arc/bytecode/symbol
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type ObjKind, KHandle, KSym, SObject,
   classify, mk_undefined,
 }
 import arc/rt/val as rt_val
+import gleam/dict
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
@@ -124,7 +127,40 @@ pub fn require_callable(
 pub fn can_be_held_weakly(v: JsVal) -> Bool {
   case classify(v) {
     KHandle(_) -> True
-    KSym(id) -> !types.is_registered_symbol(id)
+    KSym(id) -> !symbol.is_registered(id)
     _ -> False
+  }
+}
+
+/// The groups that items fall in by their keys, in the order that each got its first.
+/// `held` is the last item, its key, the one before it, its key and so on
+pub fn grouped(
+  held: List(JsVal),
+  key_of: fn(JsVal) -> key,
+) -> List(#(key, List(JsVal))) {
+  grouped_loop(held, key_of, 0, dict.new())
+  |> dict.to_list
+  // what was seen last came first
+  |> list.sort(fn(a, b) { int.compare(b.1.0, a.1.0) })
+  |> list.map(fn(group) { #(group.0, group.1.1) })
+}
+
+fn grouped_loop(
+  held: List(JsVal),
+  key_of: fn(JsVal) -> key,
+  seen: Int,
+  groups: dict.Dict(key, #(Int, List(JsVal))),
+) -> dict.Dict(key, #(Int, List(JsVal))) {
+  case held {
+    [item, key, ..rest] -> {
+      let key = key_of(key)
+      let members = case dict.get(groups, key) {
+        Ok(#(_, members)) -> [item, ..members]
+        Error(Nil) -> [item]
+      }
+      dict.insert(groups, key, #(seen, members))
+      |> grouped_loop(rest, key_of, seen + 1, _)
+    }
+    _ -> groups
   }
 }
