@@ -634,9 +634,7 @@ fn assign_one(st: Agent, target_h: Handle, src: JsVal) -> Agent {
               False ->
                 rt_val.throw_type_error(
                   st,
-                  "Cannot assign to read only property '"
-                    <> key_text(k)
-                    <> "' of object",
+                  rt_obj.why_not_set(st, mk_object(target_h), k),
                 )
             }
           }
@@ -857,7 +855,7 @@ fn set_integrity_level_of(st: Agent, h: Handle, level: Integrity) -> Agent {
   use <- option.lazy_unwrap(rt_obj.lock_at_once(st, h, level))
   let #(ok, st) = rt_obj.prevent_extensions(st, h)
   use <- bool.lazy_guard(!ok, fn() {
-    rt_val.throw_type_error(st, "Cannot prevent extensions")
+    rt_val.throw_type_error(st, rt_obj.why_not_prevented(st, h))
   })
   let #(keys, st) = rt_obj.own_keys(st, h)
   list.fold(keys, st, fn(st, k) { seal_one_key(st, h, k, level) })
@@ -965,7 +963,7 @@ fn prevent_extensions(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
       let #(ok, st) = rt_obj.prevent_extensions(st, h)
       case ok {
         True -> #(target, st)
-        False -> rt_val.throw_type_error(st, "Cannot prevent extensions")
+        False -> rt_val.throw_type_error(st, rt_obj.why_not_prevented(st, h))
       }
     }
     _ -> #(target, st)

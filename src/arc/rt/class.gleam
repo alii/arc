@@ -399,7 +399,7 @@ pub fn private_get(st: Agent, obj: JsVal, priv_key: JsVal) -> #(JsVal, Agent) {
         st,
         "Cannot read private member "
           <> private_display_name(text)
-          <> " on non-object",
+          <> " from an object whose class did not declare it",
       )
   }
 }
@@ -445,13 +445,19 @@ pub fn private_set(
           let #(_, st) = st.store.ops.call(st, setter, obj, [v])
           #(v, st)
         }
-        Some(DataProperty(writable: False, ..))
-        | Some(AccessorProperty(set: None, ..)) ->
+        Some(DataProperty(writable: False, ..)) ->
           rt_val.throw_type_error(
             st,
-            "Cannot write private member "
+            "Private method '"
               <> private_display_name(text)
-              <> ": it is a method or has no setter",
+              <> "' is not writable",
+          )
+        Some(AccessorProperty(set: None, ..)) ->
+          rt_val.throw_type_error(
+            st,
+            "'"
+              <> private_display_name(text)
+              <> "' was defined without a setter",
           )
         None ->
           rt_val.throw_type_error(
@@ -466,7 +472,7 @@ pub fn private_set(
         st,
         "Cannot write private member "
           <> private_display_name(text)
-          <> " on non-object",
+          <> " to an object whose class did not declare it",
       )
   }
 }
@@ -481,9 +487,10 @@ pub fn private_in(st: Agent, obj: JsVal, priv_key: JsVal) -> Bool {
     _ ->
       rt_val.throw_type_error(
         st,
-        "Cannot use 'in' operator to search for private name "
+        "Cannot use 'in' operator to search for '"
           <> private_display_name(text)
-          <> " in non-object",
+          <> "' in "
+          <> rt_obj.value_text(st, obj),
       )
   }
 }

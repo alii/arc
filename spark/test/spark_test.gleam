@@ -5762,6 +5762,7 @@ import { count, subtract } from \"./counter.js\";
     "import { three } from \"./old.cjs\";
 ",
   ),
+  #("/es/regex.cjs", "`a\r\nb`;\rx = /a(/; c"),
   #(
     "/es/cut_off.cjs",
     "#!/usr/bin/env node
@@ -5891,6 +5892,19 @@ const a = 2;
       ^
 
 SyntaxError: Identifier 'a' has already been declared
+
+Node.js v99.1.2
+",
+  ),
+  #(
+    "regex.cjs",
+    1,
+    "",
+    "/es/regex.cjs:3
+x = /a(/; c
+    ^^^^
+
+SyntaxError: Invalid regular expression: /a(/: Unterminated group
 
 Node.js v99.1.2
 ",

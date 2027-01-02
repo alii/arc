@@ -8,17 +8,18 @@ import arc/module/summary
 import arc/parser/ast
 import arc/parser/class_scopes
 import arc/parser/error.{
-  ArgumentsInClassFieldInit, ArgumentsInStaticBlock, AwaitInAsyncFunction,
-  AwaitInFormalParameter, AwaitInModule, AwaitInStaticBlock,
-  BreakOutsideLoopOrSwitch, ClassConstructorAsync, ClassConstructorGenerator,
-  ClassConstructorNotGetter, ClassConstructorNotSetter,
-  ClassDuplicateConstructor, CoalesceMixedWithLogical, ContinueOutsideLoop,
-  ContinueToNonIterationLabel, DeletePrivateName, DeleteUnqualifiedStrictMode,
-  DestructuringMissingInitializer, DuplicateBindingLexical, DuplicateDefaultCase,
-  DuplicateExport, DuplicateImportAttribute, DuplicateImportBinding,
-  DuplicateLabel, DuplicateParamNameStrictMode, DuplicateParameterName,
-  DuplicatePrivateName, DuplicateProtoProperty, EnumReservedWord,
-  EscapedReservedWord, EvalArgsAssignStrictMode, ExpectedAfterOptionalChain,
+  ArgumentsInClassFieldInit, ArgumentsInStaticBlock,
+  AsyncFunctionDeclInStatement, AwaitInAsyncFunction, AwaitInFormalParameter,
+  AwaitInModule, AwaitInStaticBlock, BreakOutsideLoopOrSwitch,
+  ClassConstructorAsync, ClassConstructorGenerator, ClassConstructorNotGetter,
+  ClassConstructorNotSetter, ClassDuplicateConstructor, CoalesceMixedWithLogical,
+  ContinueOutsideLoop, ContinueToNonIterationLabel, DeletePrivateName,
+  DeleteUnqualifiedStrictMode, DestructuringMissingInitializer,
+  DuplicateBindingLexical, DuplicateDefaultCase, DuplicateExport,
+  DuplicateImportAttribute, DuplicateImportBinding, DuplicateLabel,
+  DuplicateParamNameStrictMode, DuplicateParameterName, DuplicatePrivateName,
+  DuplicateProtoProperty, EnumReservedWord, EscapedReservedWord,
+  EvalArgsAssignStrictMode, ExpectedAfterOptionalChain,
   ExpectedAsOrFromAfterExportStar, ExpectedBraceOrStarAfterComma,
   ExpectedCallOrDotAfterImport, ExpectedCaseDefaultOrBrace,
   ExpectedCloseAfterSetter, ExpectedCommaOrBraceInExport,
@@ -32,27 +33,26 @@ import arc/parser/error.{
   ExpectedImportSpecifier, ExpectedImportSpecifierName, ExpectedModuleSpecifier,
   ExpectedNewTarget, ExpectedPropertyName, ExpectedToken, ExportNotTopLevel,
   FieldNamedConstructor, ForInInitializer, ForOfInitializer,
-  FunctionDeclInLabelBody, FunctionDeclInSingleStatement, GeneratorDeclLabeled,
-  GetterNoParams, IdentifierAlreadyDeclared, ImportMetaOutsideModule,
-  ImportNotTopLevel, ImportStatementOutsideModule, InvalidAssignmentLhs,
-  InvalidDestructuringTarget, InvalidForInLhs, InvalidForOfLhs,
-  InvalidLhsPrefixOp, InvalidPostfixLhs, InvalidRestBinding,
-  InvalidTemplateEscape, LetBindingInLexicalDecl, LetIdentifierStrictMode,
-  LexicalDeclInLabel, LexicalDeclInSingleStatement, MalformedNumericLiteral,
-  MisplacedUseStrictDirective, MissingCatchOrFinally, MissingConstInitializer,
-  NewTargetOutsideFunction, OctalEscapeStrictMode, OctalLiteralStrictMode,
-  PrivateNameAsPropertyKey, PrivateNameConstructor, PrivateNameNotInBrandCheck,
-  ReservedWordImportBinding, ReservedWordStrictMode, RestDefaultInitializer,
-  RestMustBeLast, RestTrailingComma, ReturnOutsideFunction,
-  SetterExactlyOneParam, SetterNoRest, ShorthandDefaultOutsideDestructuring,
-  StaticPrototype, StaticReservedStrictMode, StrictModeAssignment,
-  StrictModeBindingName, StrictModeModification, StrictModeParamName,
-  SuperCallNotInDerivedConstructor, SuperPrivateName, SuperPropertyNotInMethod,
-  TemplateInOptionalChain, ThrowLineBreak, UnaryBeforeExponentiation,
-  UndeclaredExportBinding, UndeclaredPrivateName, UndefinedLabel,
-  UnexpectedAfterExport, UnexpectedCloseBrace, UnexpectedCloseParen,
-  UnexpectedExport, UnexpectedSuper, UnexpectedToken,
-  UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
+  FunctionDeclInStatement, GeneratorDeclInStatement, GetterNoParams,
+  IdentifierAlreadyDeclared, ImportMetaOutsideModule, ImportNotTopLevel,
+  ImportStatementOutsideModule, InvalidAssignmentLhs, InvalidDestructuringTarget,
+  InvalidForInLhs, InvalidForOfLhs, InvalidLhsPrefixOp, InvalidPostfixLhs,
+  InvalidRestBinding, InvalidTemplateEscape, LetBindingInLexicalDecl,
+  LetIdentifierStrictMode, LexicalDeclInLabel, LexicalDeclInSingleStatement,
+  MalformedNumericLiteral, MisplacedUseStrictDirective, MissingCatchOrFinally,
+  MissingConstInitializer, NewTargetOutsideFunction, OctalEscapeStrictMode,
+  OctalLiteralStrictMode, PrivateNameAsPropertyKey, PrivateNameConstructor,
+  PrivateNameNotInBrandCheck, ReservedWordImportBinding, ReservedWordStrictMode,
+  RestDefaultInitializer, RestMustBeLast, RestTrailingComma,
+  ReturnOutsideFunction, SetterExactlyOneParam, SetterNoRest,
+  ShorthandDefaultOutsideDestructuring, StaticPrototype,
+  StaticReservedStrictMode, StrictModeAssignment, StrictModeBindingName,
+  StrictModeModification, StrictModeParamName, SuperCallNotInDerivedConstructor,
+  SuperPrivateName, SuperPropertyNotInMethod, TemplateInOptionalChain,
+  ThrowLineBreak, UnaryBeforeExponentiation, UndeclaredExportBinding,
+  UndeclaredPrivateName, UndefinedLabel, UnexpectedAfterExport,
+  UnexpectedCloseBrace, UnexpectedCloseParen, UnexpectedExport, UnexpectedSuper,
+  UnexpectedToken, UnicodeEscapeInMetaProperty, UnterminatedTemplateSubstitution,
   UsingAtScriptTopLevel, UsingInCaseClause, UsingInForIn,
   UsingMissingInitializer, UsingPatternBinding, WithNotAllowedStrictMode,
   YieldInFormalParameter, YieldInGenerator, YieldReservedStrictMode, lex_error,
@@ -328,7 +328,55 @@ fn init_parser(
   mode: ParseMode,
   cont: fn(Parser) -> Result(a, ParseError),
 ) -> Result(a, ParseError) {
-  cont(parser_at(bit_array.from_string(source), mode, 0, 1))
+  let source = bit_array.from_string(source)
+  cont(parser_at(source, mode, 0, 1))
+  |> result.map_error(as_unexpected(_, source))
+}
+
+// v8 says which token it didn't expect, and not what it did
+fn as_unexpected(error: ParseError, source: BitArray) -> ParseError {
+  case error {
+    UnexpectedToken(..)
+    | ExpectedToken(..)
+    | ExpectedIdentifier(_)
+    | ExpectedPropertyName(_)
+    | ExpectedCommaOrBracketInExpr(_)
+    | ExpectedCommaOrBraceInObject(_)
+    | ExpectedCommaOrBracket(_)
+    | ExpectedCommaOrObjectClose(_)
+    | ExpectedForHeadSeparator(_)
+    | ExpectedForDeclSeparator(_)
+    | ExpectedForSeparator(_)
+    | ExpectedCloseAfterSetter(_)
+    | ExpectedCaseDefaultOrBrace(_)
+    | ExpectedIdentifierAfterDot(_)
+    | ExpectedNewTarget(..)
+    | ExpectedImportMeta(..)
+    | CoalesceMixedWithLogical(_) -> unexpected_at(source, error.pos)
+    _ -> error
+  }
+}
+
+fn unexpected_at(source: BitArray, pos: Int) -> ParseError {
+  let #(token, _) =
+    lexer.scanner_at(source, pos, 1, lexer.ScriptSource) |> lexer.scan_next
+  let follows_await = ends_with_await(source, pos)
+  case token.kind {
+    LexFailure(error) -> lex_error(error)
+    Identifier | Number | StringLiteral if follows_await ->
+      error.AwaitOutsideAsync(pos)
+    Identifier | Let | Static | Yield ->
+      error.UnexpectedIdentifier(pos:, name: token.value)
+    kind -> UnexpectedToken(pos, kind)
+  }
+}
+
+// whether the word before pos on its line is `await`
+fn ends_with_await(source: BitArray, pos: Int) -> Bool {
+  case bytes.byte_at(source, pos - 1) {
+    0x20 | 0x09 -> ends_with_await(source, pos - 1)
+    _ -> bit_array.slice(source, pos - 5, 5) == Ok(<<"await">>)
+  }
 }
 
 // a parser whose first token is the one at pos, which is on this line
@@ -1032,12 +1080,12 @@ fn parse_single_statement_in_position(
             stmt,
           )
         }
-        False -> Error(FunctionDeclInSingleStatement(pos_of(p)))
+        False -> Error(misplaced_function(p))
       }
     // annex b §B.3.3 covers plain functions only
     Async ->
       case async_function_start(p) {
-        True -> Error(FunctionDeclInSingleStatement(pos_of(p)))
+        True -> Error(misplaced_function(p))
         False -> parse_statement(p)
       }
     Class -> Error(LexicalDeclInSingleStatement(pos_of(p)))
@@ -3814,6 +3862,15 @@ fn exit_field_initializer_context(
   )
 }
 
+fn misplaced_function(p: Parser) -> ParseError {
+  let pos = pos_of(p)
+  case peek(p), peek_at(p, 1) {
+    Async, _ -> AsyncFunctionDeclInStatement(pos)
+    _, Star -> GeneratorDeclInStatement(pos)
+    _, _ -> FunctionDeclInStatement(pos, strict: p.ctx.strict)
+  }
+}
+
 fn async_function_start(p: Parser) -> Bool {
   peek_at(p, 1) == Function && token_line_at(p, 1) == token_line_at(p, 0)
 }
@@ -3884,13 +3941,10 @@ fn parse_labeled_statement_body(
       }
     }
     Function -> {
-      use <- bool.guard(
-        peek_at(p, 1) == Star,
-        Error(GeneratorDeclLabeled(pos_of(p))),
-      )
+      use <- bool.guard(peek_at(p, 1) == Star, Error(misplaced_function(p)))
       use <- bool.guard(
         p.ctx.strict || p.ctx.in_single_stmt_pos,
-        Error(FunctionDeclInLabelBody(pos_of(p))),
+        Error(misplaced_function(p)),
       )
       wrap_label(parse_statement(p))
     }
@@ -3898,7 +3952,7 @@ fn parse_labeled_statement_body(
     // only a plain function may be a labelled item
     Async ->
       case async_function_start(p) {
-        True -> Error(FunctionDeclInLabelBody(pos_of(p)))
+        True -> Error(misplaced_function(p))
         False -> wrap_label(parse_statement(p))
       }
     Identifier ->
@@ -4652,10 +4706,12 @@ fn parse_unary_expression(
       )
     }
     Await ->
-      case p.ctx.in_async || p.mode == Module {
-        True -> parse_await_expression(p)
+      case p.ctx.in_async, p.mode {
+        True, _ -> parse_await_expression(p)
+        False, Module if p.ctx.function_depth == 0 -> parse_await_expression(p)
+        False, Module -> Error(error.AwaitReservedWord(pos_of(p)))
         // await is an identifier outside async and modules
-        False -> parse_postfix_expression(p)
+        False, Script -> parse_postfix_expression(p)
       }
     _ -> parse_postfix_expression(p)
   }
@@ -5952,19 +6008,19 @@ fn parse_regex_literal(
   let body_start = start_pos + 1
   use end_pos <- result.try(
     regex.skip_body(p.bytes, body_start)
-    |> result.map_error(regexp_syntax_error),
+    |> result.map_error(regexp_syntax_error(start_pos, _, "", "")),
   )
+  let pattern =
+    bytes.unsafe_slice(p.bytes, body_start, end_pos - 1 - body_start)
   use #(flags_end, flags) <- result.try(
     regex.skip_flags(p.bytes, end_pos)
-    |> result.map_error(regexp_syntax_error),
+    |> result.map_error(regexp_syntax_error(start_pos, _, pattern, "")),
   )
   // pattern early errors, using the annex b grammar unless u or v is set
   use Nil <- result.try(
     regex.validate_pattern(p.bytes, body_start, end_pos - 1, flags)
-    |> result.map_error(regexp_syntax_error),
+    |> result.map_error(regexp_syntax_error(start_pos, _, pattern, flags.text)),
   )
-  let pattern =
-    bytes.unsafe_slice(p.bytes, body_start, end_pos - 1 - body_start)
   // window past / is garbage; relex after the flags
   let p2 = rescan_from(p, flags_end)
   let span = new_span(start: start_pos, end: flags_end)
@@ -7062,7 +7118,9 @@ fn eat_semicolon(p: Parser) -> Result(Parser, ParseError) {
 
 fn has_line_break_before(p: Parser) -> Bool {
   case p.tokens {
-    [token.Token(line: current_line, ..), ..] -> current_line > p.prev_line
+    // the token before may be a template or a string of several lines
+    [token.Token(line:, pos:, ..), ..] ->
+      line > p.prev_line && lexer.has_line_break(p.bytes, p.prev_end, pos)
     [] -> True
   }
 }

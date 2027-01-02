@@ -686,7 +686,8 @@ pub fn set_proto_fail_message(fail: SetProtoFail) -> String {
     NotExtensible -> "Cannot set prototype of a non-extensible object"
     Cyclic -> "Cyclic __proto__ value"
     Immutable -> "Immutable prototype object cannot have its prototype set"
-    TrapRefused -> "'setPrototypeOf' on proxy: trap returned falsish"
+    TrapRefused ->
+      "'setPrototypeOf' on proxy: trap returned falsish for property 'undefined'"
   }
 }
 
@@ -2631,13 +2632,26 @@ fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
       case rt_val.is_callable(st, trap) {
         True -> #(Some(trap), st)
         False ->
-          rt_val.throw_type_error(
-            st,
-            "'" <> name <> "' trap of proxy handler is not a function",
-          )
+          rt_val.throw_type_error(st, not_a_trap(st, trap, name, p.handler))
       }
     }
   }
+}
+
+/// what v8 says of a handler whose trap isn't a function
+pub fn not_a_trap(
+  st: Agent,
+  trap: JsVal,
+  name: String,
+  handler: Handle,
+) -> String {
+  "'"
+  <> value_text(st, trap)
+  <> "' returned for property '"
+  <> name
+  <> "' of object '"
+  <> named_object(st, handler)
+  <> "' is not a function"
 }
 
 fn call_trap(
@@ -3026,7 +3040,11 @@ fn proxy_get(
                 st,
                 "'get' on proxy: property "
                   <> key_quoted(key)
-                  <> " is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value",
+                  <> " is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '"
+                  <> value_text(st, tv)
+                  <> "' but got '"
+                  <> value_text(st, res)
+                  <> "')",
               )
           }
         Some(AccessorProperty(get: None, configurable: False, ..)) ->
@@ -3196,18 +3214,14 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(ObjectKey), Agent) {
       use <- lazy_guard_found(missing(nonconf), fn(k) {
         rt_val.throw_type_error(
           st,
-          "'ownKeys' on proxy: trap result did not include "
-            <> key_quoted(k)
-            <> ", a non-configurable key of the proxy target",
+          "'ownKeys' on proxy: trap result did not include " <> key_quoted(k),
         )
       })
       use <- bool.guard(ext, #(keys, st))
       use <- lazy_guard_found(missing(conf), fn(k) {
         rt_val.throw_type_error(
           st,
-          "'ownKeys' on proxy: trap result did not include "
-            <> key_quoted(k)
-            <> ", a key of the non-extensible proxy target",
+          "'ownKeys' on proxy: trap result did not include " <> key_quoted(k),
         )
       })
       case list.find(keys, fn(k) { !list.contains(target_keys, k) }) {
@@ -3303,7 +3317,7 @@ fn gather_keys_via_get(
     None ->
       rt_val.throw_type_error(
         st,
-        "'ownKeys' on proxy: trap returned a non-String, non-Symbol key",
+        value_text(st, item) <> " is not a valid property name",
       )
   }
 }
@@ -3568,11 +3582,7 @@ pub fn set_prop_strict_untyped_key(
   let #(ok, st) = set_prop(st, recv, object_key, v)
   case ok {
     True -> #(True, st)
-    False ->
-      rt_val.throw_type_error(
-        st,
-        "Cannot assign to read only property '" <> key_text(object_key) <> "'",
-      )
+    False -> rt_val.throw_type_error(st, why_not_set(st, recv, object_key))
   }
 }
 
@@ -3585,11 +3595,7 @@ pub fn delete_prop_strict(
   let #(deleted, st) = delete_prop(st, obj, key)
   case deleted {
     True -> #(True, st)
-    False ->
-      rt_val.throw_type_error(
-        st,
-        "Cannot delete property '" <> key_text(key) <> "'",
-      )
+    False -> rt_val.throw_type_error(st, why_not_deleted(st, obj, key))
   }
 }
 
@@ -3733,4 +3739,184 @@ pub fn new_array(st: Agent, elems: List(JsVal)) -> #(JsVal, Agent) {
       ),
     )
   #(types.mk_object(h), st)
+}
+
+/// why a value didn't take a write to this key, in the words of v8, which
+/// programs look for. Runs nothing of the program's
+pub fn why_not_set(st: Agent, recv: JsVal, key: ObjectKey) -> String {
+  let text = key_text(key)
+  let read_only = "Cannot assign to read only property '" <> text <> "' of "
+  let not_on_primitive = "Cannot create property '" <> text <> "' on "
+  case types.classify(recv) {
+    KHandle(h) ->
+      case is_proxy(st, h), inherited(st, Some(h), key) {
+        True, _ ->
+          "'set' on proxy: trap returned falsish for property '" <> text <> "'"
+        False, Some(AccessorProperty(..)) ->
+          "Cannot set property "
+          <> text
+          <> " of "
+          <> named_object(st, h)
+          <> " which has only a getter"
+        False, Some(DataProperty(writable: False, ..)) ->
+          read_only <> "object '" <> named_object(st, h) <> "'"
+        False, _ ->
+          case ordinary_is_extensible(st, h) {
+            True -> read_only <> "object '" <> named_object(st, h) <> "'"
+            False ->
+              "Cannot add property " <> text <> ", object is not extensible"
+          }
+      }
+    types.KStr(own) ->
+      case string_exotic_own_property(own, key) {
+        Some(_) -> read_only <> "string '" <> own <> "'"
+        None -> not_on_primitive <> "string '" <> own <> "'"
+      }
+    types.KNum(number) ->
+      not_on_primitive <> "number '" <> rt_val.jsnum_to_string(number) <> "'"
+    types.KBig(number) ->
+      not_on_primitive <> "bigint '" <> int.to_string(number) <> "'"
+    types.KSym(symbol) ->
+      not_on_primitive
+      <> "symbol '"
+      <> types.symbol_descriptive_string(symbol)
+      <> "'"
+    types.KBool(True) -> not_on_primitive <> "boolean 'true'"
+    types.KBool(False) -> not_on_primitive <> "boolean 'false'"
+    KUndef | KNull | types.KTdz ->
+      "Cannot set properties of "
+      <> rt_val.nullish_label(recv)
+      <> " (setting '"
+      <> text
+      <> "')"
+  }
+}
+
+/// the same for a variable. A vm context's global is a proxy of the host's, which
+/// a program knows nothing of
+pub fn why_not_set_global(st: Agent, global: JsVal, key: ObjectKey) -> String {
+  case option.map(rt_val.handle_of(global), is_proxy(st, _)) {
+    Some(True) ->
+      "Cannot assign to read only property '"
+      <> key_text(key)
+      <> "' of object '#<Object>'"
+    _ -> why_not_set(st, global, key)
+  }
+}
+
+/// why an object kept the property with this key
+pub fn why_not_deleted(st: Agent, h: Handle, key: ObjectKey) -> String {
+  case is_proxy(st, h) {
+    True ->
+      "'deleteProperty' on proxy: trap returned falsish for property '"
+      <> key_text(key)
+      <> "'"
+    False ->
+      "Cannot delete property '"
+      <> key_text(key)
+      <> "' of "
+      <> named_object(st, h)
+  }
+}
+
+/// a value as v8 writes it in its errors. Runs nothing of the program's
+pub fn value_text(st: Agent, v: JsVal) -> String {
+  case types.classify(v) {
+    KHandle(h) -> named_object(st, h)
+    types.KStr(text) -> text
+    types.KNum(number) -> rt_val.jsnum_to_string(number)
+    types.KBig(number) -> int.to_string(number)
+    types.KSym(symbol) -> types.symbol_descriptive_string(symbol)
+    types.KBool(True) -> "true"
+    types.KBool(False) -> "false"
+    KUndef | KNull | types.KTdz -> rt_val.nullish_label(v)
+  }
+}
+
+/// why an object can still get new properties
+pub fn why_not_prevented(st: Agent, h: Handle) -> String {
+  case is_proxy(st, h) {
+    True -> "'preventExtensions' on proxy: trap returned falsish"
+    False -> "Cannot prevent extensions"
+  }
+}
+
+fn is_proxy(st: Agent, h: Handle) -> Bool {
+  case read_object(st, h) {
+    SObject(kind: ProxyObj(..), ..) -> True
+    _ -> False
+  }
+}
+
+fn inherited(
+  st: Agent,
+  from: Option(Handle),
+  key: ObjectKey,
+) -> Option(Property) {
+  use h <- option.then(from)
+  let #(own, proto) = read_own_and_proto(st, h, key)
+  option.lazy_or(own, fn() { inherited(st, proto, key) })
+}
+
+fn inherited_value(st: Agent, from: Handle, key: ObjectKey) -> Option(JsVal) {
+  case inherited(st, Some(from), key) {
+    Some(DataProperty(value:, ..)) -> Some(value)
+    _ -> None
+  }
+}
+
+fn inherited_text(st: Agent, from: Handle, key: ObjectKey) -> Option(String) {
+  use value <- option.then(inherited_value(st, from, key))
+  case types.classify(value) {
+    types.KStr("") -> None
+    types.KStr(text) -> Some(text)
+    _ -> None
+  }
+}
+
+fn named_object(st: Agent, h: Handle) -> String {
+  let to_string = StringKey(names.to_string)
+  let is_plain =
+    inherited_value(st, h, to_string)
+    == inherited_value(st, st.realm.object.prototype, to_string)
+  let constructor = {
+    use value <- option.then(inherited_value(
+      st,
+      h,
+      StringKey(names.constructor),
+    ))
+    use constructor <- option.then(rt_val.handle_of(value))
+    inherited_text(st, constructor, StringKey(names.name))
+  }
+  case read_object(st, h), constructor {
+    SObject(kind: types.ErrorObj(..), ..), _ -> named_error(st, h)
+    _, Some(name) if is_plain -> "#<" <> name <> ">"
+    cell, _ -> {
+      let tag =
+        inherited_text(st, h, SymbolKey(types.symbol_to_string_tag))
+        |> option.lazy_unwrap(fn() { class_of(cell) })
+      "[object " <> tag <> "]"
+    }
+  }
+}
+
+fn named_error(st: Agent, h: Handle) -> String {
+  let name =
+    inherited_text(st, h, StringKey(names.name)) |> option.unwrap("Error")
+  case inherited_text(st, h, StringKey(names.message)) {
+    Some(message) -> name <> ": " <> message
+    None -> name
+  }
+}
+
+fn class_of(cell: Cell) -> String {
+  case cell {
+    SObject(kind: ArrayObj(..), ..) -> "Array"
+    SObject(kind: types.DateObj(..), ..) -> "Date"
+    SObject(kind: types.RegExpObj(..), ..) -> "RegExp"
+    SObject(kind: BytecodeFn(..), ..)
+    | SObject(kind: CompiledFn(..), ..)
+    | SObject(kind: types.NativeFn(..), ..) -> "Function"
+    _ -> "Object"
+  }
 }

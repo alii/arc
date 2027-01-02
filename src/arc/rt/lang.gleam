@@ -623,10 +623,7 @@ pub fn global_set_strict(st: Agent, name: BitArray, v: JsVal) -> Agent {
       case ok {
         True -> st
         False ->
-          rt_val.throw_type_error(
-            st,
-            "Cannot assign to read only property '" <> text <> "'",
-          )
+          rt_val.throw_type_error(st, rt_obj.why_not_set_global(st, g, key))
       }
     }
   }

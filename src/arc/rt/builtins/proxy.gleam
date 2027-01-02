@@ -78,8 +78,8 @@ pub fn dispatch_construct(
 
 fn proxy_create(st: Agent, args: List(JsVal)) -> #(Handle, Agent) {
   let #(target_v, handler_v) = helpers.two_args_or_undefined(args)
-  let target = require_object(st, target_v, "Proxy target")
-  let handler = require_object(st, handler_v, "Proxy handler")
+  let target = require_object(st, target_v)
+  let handler = require_object(st, handler_v)
   rt_store.cell_new(
     st,
     plain_object(
@@ -123,13 +123,13 @@ fn proxy_revoke(st: Agent, proxy: Handle) -> #(JsVal, Agent) {
   #(mk_undefined(), st)
 }
 
-fn require_object(st: Agent, v: JsVal, what: String) -> Handle {
+fn require_object(st: Agent, v: JsVal) -> Handle {
   case classify(v) {
     KHandle(h) -> h
     _ ->
       rt_val.throw_type_error(
         st,
-        "Cannot create proxy with a non-object as " <> what,
+        "Cannot create proxy with a non-object as target or handler",
       )
   }
 }

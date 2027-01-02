@@ -235,6 +235,23 @@ pub fn top_level_await_settles_through_the_drain_test() {
   assert registry.read_module_status(st, "/main.js") == Some(registry.Evaluated)
 }
 
+// its promise is fulfilled with undefined, not resolved with the last statement
+pub fn a_module_that_awaits_does_not_wait_for_its_last_statement_test() {
+  let assert #(Ok(evaluated), st) =
+    evaluate(
+      [
+        #(
+          "/main.js",
+          "import '/pending.js'; import '/thenable.js'; export const v = 'ran'",
+        ),
+        #("/pending.js", "await 1; new Promise(() => {})"),
+        #("/thenable.js", "await 1; ({ then(_, reject) { reject('called') } })"),
+      ],
+      rt_async.drain,
+    )
+  assert classify(export(st, evaluated, "v")) == KStr("ran")
+}
+
 pub fn a_rejected_top_level_await_is_an_evaluation_error_test() {
   let assert #(Error(module.EvaluationError(thrown)), st) =
     evaluate(

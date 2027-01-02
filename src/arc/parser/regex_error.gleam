@@ -35,65 +35,68 @@ pub type PatternError {
   PropertyOfStringsRequiresVFlag(pos: Int)
 }
 
-pub fn pattern_error_message(e: PatternError) -> String {
+/// what v8 says of `/pattern/flags`
+pub fn to_string(e: PatternError, pattern: String, flags: String) -> String {
   case e {
-    UnterminatedRegex(_) -> "Unterminated regular expression"
-    DuplicateFlag(_, flag) ->
-      "Duplicate regular expression flag '" <> flag <> "'"
-    InvalidFlag(_, flag) -> "Invalid regular expression flag '" <> flag <> "'"
-    ExclusiveUnicodeFlags(_) ->
-      "Invalid regular expression flags: u and v are exclusive"
-    UnmatchedParen(_) -> "Invalid regular expression: unmatched ')'"
-    NothingToRepeat(_) -> "Invalid regular expression: nothing to repeat"
-    DuplicateGroupName(_) -> "Invalid regular expression: duplicate group name"
-    LoneQuantifierBrackets(_) ->
-      "Invalid regular expression: lone quantifier brackets"
-    LoneClassBracket(_) ->
-      "Invalid regular expression: lone character class bracket"
-    MissingClosingParen(_) ->
-      "Invalid regular expression: missing closing parenthesis"
-    OutOfOrderQuantifier(_) ->
-      "Invalid regular expression: numbers out of order in {} quantifier"
-    InvalidEscape(_) -> "Invalid regular expression: invalid escape"
-    BackReferenceOutOfRange(_) ->
-      "Invalid regular expression: back reference out of range"
-    InvalidDecimalEscape(_) ->
-      "Invalid regular expression: invalid decimal escape"
-    InvalidHexEscape(_) ->
-      "Invalid regular expression: invalid hexadecimal escape"
-    InvalidNamedReference(_) ->
-      "Invalid regular expression: invalid named reference"
-    BackslashAtEnd(_) -> "Invalid regular expression: \\ at end of pattern"
-    InvalidUnicodeEscape(_) ->
-      "Invalid regular expression: invalid Unicode escape"
-    InvalidUnicodeEscapeValue(_) ->
-      "Invalid regular expression: invalid Unicode escape value"
-    UnterminatedClass(_) ->
-      "Invalid regular expression: unterminated character class"
-    InvalidClassRange(_) ->
-      "Invalid regular expression: invalid character class range"
-    OutOfOrderClassRange(_) ->
-      "Invalid regular expression: range out of order in character class"
-    InvalidClassEscape(_) -> "Invalid regular expression: invalid class escape"
-    InvalidClassSetOperation(_) ->
-      "Invalid regular expression: invalid set operation in character class"
-    InvalidClassCharacter(_) ->
-      "Invalid regular expression: invalid character in character class"
-    ReservedDoublePunctuator(_) ->
-      "Invalid regular expression: reserved double punctuator in character class"
-    UnterminatedGroupName(_) ->
-      "Invalid regular expression: unterminated group name"
-    EmptyGroupName(_) -> "Invalid regular expression: empty group name"
-    InvalidGroupName(_) -> "Invalid regular expression: invalid group name"
-    InvalidModifierFlags(_) ->
-      "Invalid regular expression: invalid modifier flags"
-    EmptyModifiers(_) ->
-      "Invalid regular expression: add and remove modifiers must not both be empty"
-    RepeatedModifierFlag(_) ->
-      "Invalid regular expression: repeated modifier flag"
-    InvalidPropertyName(_) ->
-      "Invalid regular expression: invalid property name in \\p{}"
-    PropertyOfStringsRequiresVFlag(_) ->
-      "Invalid regular expression: properties of strings require the v flag and a non-negated \\p"
+    UnterminatedRegex(_) -> "Invalid regular expression: missing /"
+    DuplicateFlag(..) | InvalidFlag(..) | ExclusiveUnicodeFlags(_) ->
+      "Invalid regular expression flags"
+    _ ->
+      "Invalid regular expression: /"
+      <> pattern
+      <> "/"
+      <> flags
+      <> ": "
+      <> reason(e)
+  }
+}
+
+/// what v8 says of `new RegExp(pattern, flags)`
+pub fn in_constructor(
+  e: PatternError,
+  pattern: String,
+  flags: String,
+) -> String {
+  case e {
+    DuplicateFlag(..) | InvalidFlag(..) | ExclusiveUnicodeFlags(_) ->
+      "Invalid flags supplied to RegExp constructor '" <> flags <> "'"
+    _ -> to_string(e, pattern, flags)
+  }
+}
+
+fn reason(e: PatternError) -> String {
+  case e {
+    UnterminatedRegex(_) -> "missing /"
+    DuplicateFlag(..) | InvalidFlag(..) | ExclusiveUnicodeFlags(_) ->
+      "Invalid flags"
+    UnmatchedParen(_) -> "Unmatched ')'"
+    NothingToRepeat(_) -> "Nothing to repeat"
+    DuplicateGroupName(_) -> "Duplicate capture group name"
+    LoneQuantifierBrackets(_) | LoneClassBracket(_) ->
+      "Lone quantifier brackets"
+    MissingClosingParen(_) -> "Unterminated group"
+    OutOfOrderQuantifier(_) -> "numbers out of order in {} quantifier"
+    InvalidEscape(_)
+    | InvalidHexEscape(_)
+    | BackReferenceOutOfRange(_)
+    | InvalidClassEscape(_) -> "Invalid escape"
+    InvalidDecimalEscape(_) -> "Invalid decimal escape"
+    InvalidNamedReference(_) -> "Invalid named reference"
+    BackslashAtEnd(_) -> "\\ at end of pattern"
+    InvalidUnicodeEscape(_) | InvalidUnicodeEscapeValue(_) ->
+      "Invalid Unicode escape"
+    UnterminatedClass(_) -> "Unterminated character class"
+    InvalidClassRange(_) -> "Invalid character class"
+    OutOfOrderClassRange(_) -> "Range out of order in character class"
+    InvalidClassSetOperation(_) | ReservedDoublePunctuator(_) ->
+      "Invalid set operation in character class"
+    InvalidClassCharacter(_) -> "Invalid character in character class"
+    UnterminatedGroupName(_) | EmptyGroupName(_) | InvalidGroupName(_) ->
+      "Invalid capture group name"
+    InvalidModifierFlags(_) -> "Invalid group"
+    EmptyModifiers(_) -> "Invalid flag group"
+    RepeatedModifierFlag(_) -> "Repeated flag in flag group"
+    InvalidPropertyName(_) | PropertyOfStringsRequiresVFlag(_) ->
+      "Invalid property name"
   }
 }

@@ -199,10 +199,7 @@ fn allocate(
 ) -> #(Handle, Agent) {
   case max {
     Some(m) if byte_length > m ->
-      rt_val.throw_range_error(
-        st,
-        ctor_name(shared:) <> " length exceeds maxByteLength option",
-      )
+      rt_val.throw_range_error(st, "Invalid array buffer max length")
     _ -> {
       let #(proto, st) =
         rt_call.get_prototype_from_constructor(st, new_target, fn(r) {
@@ -241,7 +238,8 @@ fn max_byte_length_option(st: Agent, options: JsVal) -> #(Option(Int), Agent) {
       case classify(max_val) {
         KUndef -> #(None, st)
         _ -> {
-          let #(max, st) = rt_val.to_index(st, max_val, invalid_length_msg)
+          let #(max, st) =
+            rt_val.to_index(st, max_val, "Invalid array buffer max length")
           #(Some(max), st)
         }
       }
@@ -324,7 +322,7 @@ fn resize(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
         True ->
           rt_val.throw_range_error(
             st,
-            "ArrayBuffer.prototype.resize: new length exceeds maxByteLength",
+            "ArrayBuffer.prototype.resize: Invalid length parameter",
           )
         False -> {
           let storage =

@@ -66,11 +66,22 @@ fn skip_body_loop(
   }
 }
 
+const name_characters =
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_"
+
 pub fn skip_flags(
   src: BitArray,
   pos: Int,
 ) -> Result(#(Int, RegexFlags), PatternError) {
   use #(end, seen) <- result.try(scan_regex_flags(src, pos, []))
+  use Nil <- result.try(case bytes.ascii_at(src, end) {
+    Some(ch) ->
+      case string.contains(name_characters, ch) {
+        True -> Error(InvalidFlag(end, ch))
+        False -> Ok(Nil)
+      }
+    None -> Ok(Nil)
+  })
   use mode <- result.map(mode_of_flags(seen, pos))
   #(end, RegexFlags(mode:, text: bytes.unsafe_slice(src, pos, end - pos)))
 }

@@ -268,7 +268,7 @@ fn proxy_trap(
         False ->
           rt_val.throw_type_error(
             st,
-            "'" <> name <> "' trap of proxy handler is not a function",
+            rt_obj.not_a_trap(st, trap, name, handler),
           )
       }
   }
@@ -749,7 +749,9 @@ fn construct_proxy(
         _ ->
           rt_val.throw_type_error(
             st,
-            "'construct' on proxy: trap returned non-object",
+            "'construct' on proxy: trap returned non-object ('"
+              <> rt_obj.value_text(st, res)
+              <> "')",
           )
       }
     }

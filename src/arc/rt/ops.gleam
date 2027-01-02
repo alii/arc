@@ -825,7 +825,7 @@ pub fn pow(st: Agent, a: JsVal, b: JsVal) -> #(JsVal, Agent) {
   let #(na, nb, st) = to_numeric_operands(st, a, b)
   case classify(na), classify(nb) {
     KBig(_), KBig(y) if y < 0 ->
-      rt_val.throw_range_error(st, "Exponent must be non-negative")
+      rt_val.throw_range_error(st, "Exponent must be positive")
     KBig(x), KBig(y) -> #(mk_bigint(bigint_pow(x, y)), st)
     KBig(_), _ | _, KBig(_) -> rt_val.throw_type_error(st, bigint_mix_error)
     KNum(x), KNum(y) -> #(mk_number(num_exp(x, y)), st)

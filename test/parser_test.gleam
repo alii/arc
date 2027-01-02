@@ -369,6 +369,91 @@ pub fn committed_point_parse_errors_test() {
   }
 }
 
+pub fn misplaced_functions_test() {
+  let message = fn(source) {
+    let assert Error(error) = parser.parse(source, parser.Script)
+    parser.error_to_string(error)
+  }
+  let in_strict =
+    "In strict mode code, functions can only be declared at top level or inside a block."
+  let in_sloppy =
+    "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement."
+  let generator =
+    "Generators can only be declared at the top level or inside a block."
+  let async =
+    "Async functions can only be declared at the top level or inside a block."
+  assert message("'use strict'; if (1) function f() {}") == in_strict
+  assert message("'use strict'; x: function f() {}") == in_strict
+  assert message("while (1) function f() {}") == in_sloppy
+  assert message("while (1) x: function f() {}") == in_sloppy
+  assert message("if (1) function* f() {}") == generator
+  assert message("x: function* f() {}") == generator
+  assert message("if (1) async function f() {}") == async
+  assert message("x: async function f() {}") == async
+}
+
+pub fn syntax_errors_are_worded_as_in_v8_test() {
+  use #(source, message) <- list.each([
+    #("var foo bar", "Unexpected identifier 'bar'"),
+    #("({a b})", "Unexpected identifier 'b'"),
+    #("f(1, [a let])", "Unexpected identifier 'let'"),
+    #("[1 2]", "Unexpected number"),
+    #("function f( {", "Unexpected end of input"),
+    #("if (1) }", "Unexpected token '}'"),
+    #("a = @", "Invalid or unexpected token"),
+    #(
+      "function f() { await g() }",
+      "await is only valid in async functions and the top level bodies of modules",
+    ),
+    #("return 1", "Illegal return statement"),
+    #("'use strict'; var eval", "Unexpected eval or arguments in strict mode"),
+    #("new.target", "new.target expression is not allowed here"),
+  ])
+  let assert Error(error) = parser.parse(source, parser.Script)
+  assert parser.error_to_string(error) == message
+}
+
+pub fn syntax_errors_are_where_v8_has_them_test() {
+  use #(source, message, pos) <- list.each([
+    #("x = /ab", "Invalid regular expression: missing /", 4),
+    #(
+      "x = /a[b-a]/",
+      "Invalid regular expression: /a[b-a]/: Range out of order in character class",
+      4,
+    ),
+    #("x = /a/gg", "Invalid regular expression flags", 4),
+    #("x = /a/gz", "Invalid regular expression flags", 4),
+    // a line break inside the token before isn't one before this
+    #("`a\nb` c", "Unexpected identifier 'c'", 6),
+    #("'a\\\r\nb' c'", "Unexpected identifier 'c'", 8),
+    #("`a\nb`\nc d", "Unexpected identifier 'd'", 8),
+  ])
+  let assert Error(error) = parser.parse(source, parser.Script)
+  assert #(parser.error_to_string(error), error.pos) == #(message, pos)
+}
+
+pub fn await_in_a_plain_function_of_a_module_test() {
+  use #(source, parses) <- list.each([
+    #("await a", True),
+    #("for (const x of await a) { if (x) await x }", True),
+    #("async function f() { await a }", True),
+    #("class A { static async m() { await a } [await b]() {} }", True),
+    #("function f() { await a }", False),
+    #("() => await a", False),
+    #("async () => { function g() { await a } }", False),
+    #("({ m() { await a } })", False),
+  ])
+  let message =
+    parser.parse(source, parser.Module)
+    |> result.map_error(parser.error_to_string)
+    |> result.map(fn(_program) { Nil })
+  assert message
+    == case parses {
+      True -> Ok(Nil)
+      False -> Error("Unexpected reserved word")
+    }
+}
+
 pub fn regex_literal_resyncs_token_stream_test() {
   let results = [
     expect_parses("s.replace(/'/g, \"\\\\'\");", parser.Script),
@@ -415,26 +500,30 @@ pub fn regex_literal_resyncs_token_stream_test() {
 
 pub fn lazy_lexer_error_reporting_test() {
   let results = [
-    expect_parse_error_containing("var x = 0x;", parser.Script, "illegal token"),
+    expect_parse_error_containing(
+      "var x = 0x;",
+      parser.Script,
+      "Invalid or unexpected token",
+    ),
     expect_parse_error_containing(
       "x\n/*",
       parser.Script,
-      "Unterminated block comment",
+      "Invalid or unexpected token",
     ),
     expect_parse_error_containing(
       "x /*",
       parser.Script,
-      "Unterminated block comment",
+      "Invalid or unexpected token",
     ),
     expect_parse_error_containing(
       "var o = { /*",
       parser.Script,
-      "Unterminated block comment",
+      "Invalid or unexpected token",
     ),
     expect_parse_error_containing(
       "a . /*",
       parser.Script,
-      "Unterminated block comment",
+      "Invalid or unexpected token",
     ),
     expect_parses("x = /0x/;", parser.Script),
     expect_parses("var m = \"s\".match(/\"\\x\"/);", parser.Script),
@@ -533,17 +622,17 @@ pub fn continue_label_must_denote_iteration_statement_test() {
     expect_parse_error_containing(
       "a: a: while (1) {}",
       parser.Script,
-      "Duplicate label",
+      "has already been declared",
     ),
     expect_parse_error_containing(
       "a: b: a: while (1) {}",
       parser.Script,
-      "Duplicate label",
+      "has already been declared",
     ),
     expect_parse_error_containing(
       "a: { a: ; }",
       parser.Script,
-      "Duplicate label",
+      "has already been declared",
     ),
     expect_parse_error_containing(
       "while (1) { continue nope; }",
