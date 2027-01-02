@@ -759,7 +759,8 @@ pushed(Pc, Ops, A, L, Back) ->
         {get_grouped, G, I} -> element(I, element(G, L));
         {get_grouped_boxed, G, I} -> arc_interp_ffi:box_get(A, element(I, element(G, L)));
         {get_global, K} ->
-            arc_interp_prop_ffi:get_global(A, element(?REALM_LEXICAL_GLOBALS, A#agent.realm), K);
+            arc_interp_prop_ffi:get_global(A, element(?REALM_LEXICAL_GLOBALS, A#agent.realm), K,
+                                           miss);
         get_prototype_of -> prototype(arc_interp_ffi:cell_of(A, pushed(Pc - 1, Ops, A, L, Back - 1)));
         get_super_value ->
             case above(A, Pc, Ops, L) of

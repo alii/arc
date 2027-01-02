@@ -1,7 +1,7 @@
 %% property kernels for the interpreter; exports may answer miss, never raise
 -module(arc_interp_prop_ffi).
 -export([private_define/4, get_field/3, of_function/3, get_elem/3, put_field/5, put_elem/4, define_field/4,
-         new_object/4, get_global/3, put_global/6, knowing_indexless/2]).
+         new_object/4, get_global/4, put_global/6, knowing_indexless/2]).
 
 -include("../rt/arc_rt_layout.hrl").
 -include("../rt/arc_rt_arena.hrl").
@@ -37,7 +37,7 @@ private_define(St, Id, K, V) when ?IS_HANDLE(Id), tuple_size(St) =:= ?AGENT_SIZE
     end.
 
 %% §9.1.1.4.6 global getbindingvalue, plain case
-get_global(St, Lex, K) ->
+get_global(St, Lex, K, Absent) ->
     case Lex of
         #{?KEY_ID(K) := {T, Binding}} when ?IS_TEXT_OF(T, K) ->
             case element(?LEXICAL_GLOBAL_VALUE, Binding) of
@@ -47,7 +47,7 @@ get_global(St, Lex, K) ->
         #{?KEY_ID(K) := _} -> miss;
         _ ->
             G = element(?REALM_GLOBAL_OBJECT, element(?AGENT_REALM, St)),
-            object_get(St, G, K, miss)
+            object_get(St, G, K, Absent)
     end.
 
 %% §9.1.1.4.5 setmutablebinding on the global object

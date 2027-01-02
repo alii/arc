@@ -1524,14 +1524,14 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
                             set_cell(V, St, ?ENV1, N, H, {?SARRAY_TAG, Items1, Proto});
                         {?VEC_TAG, _, _, _, _, _} ->
                             case arc_tree_array_ffi:overwrite(Key, V, Items) of
-                                hole -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
+                                hole -> fill_elem(V, St, ?ENV1, N, Pc, Out, Key, Recv);
                                 Items1 ->
                                     set_cell(V, St, ?ENV1, N, H, {?SARRAY_TAG, Items1, Proto})
                             end;
                         _ when element(Key + 1, Items) =/= ?ELEMS_HOLE ->
                             set_cell(V, St, ?ENV1, N, H,
                                      {?SARRAY_TAG, setelement(Key + 1, Items, V), Proto});
-                        _ -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv)
+                        _ -> fill_elem(V, St, ?ENV1, N, Pc, Out, Key, Recv)
                     end;
                 {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _} = Kind, Proto, Props,
                  {?ELEMS_SHIFTED, Off, Els}, true} ->
@@ -1542,6 +1542,8 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
                                      {?SOBJECT_TAG, Kind, Proto, Props,
                                       {?ELEMS_SHIFTED, Off, Els1}, true})
                     end;
+                {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, true} ->
+                    fill_elem(V, St, ?ENV1, N, Pc, Out, Key, Recv);
                 {?SARGUMENTS_TAG, Items, Callee, Shared} ->
                     case arc_tree_array_ffi:overwrite(Key, V, Items) of
                         hole -> put_elem_general(V, St, ?ENV1, N, Pc, Out, Key, Recv);
@@ -1559,6 +1561,41 @@ put_elem(V, St, ?ENV, N, Pc, Out, Key, Recv) ->
             end;
         _ -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, Recv)
     end.
+
+-define(NO_INDEX_ABOVE(P),
+        ?IN_MAP(P, A#agent.store#store.meta#store_meta.plain_index_protos)).
+
+%% in a hole of an array or behind its end, when the prototypes are known to have no index.
+%% Near is the cell at H. An array like new Array(n) is a plain one from its last place on,
+%% which general sees to
+fill_elem(V, St, ?ENV, N, Pc, Out, Key, H) ->
+    case Near of
+        {?SARRAY_TAG, Items, {?SOME, P} = Proto} when ?NO_INDEX_ABOVE(P) ->
+            case with_elem(Items, Key, V) of
+                general -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, H);
+                Items1 -> set_cell(V, St, ?ENV, N, H, {?SARRAY_TAG, Items1, Proto})
+            end;
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Length} = Kind, {?SOME, P} = Proto, Props,
+         {?ELEMS_DENSE, Items}, true}
+          when Props =:= #{}, Key + 1 < Length, ?NO_INDEX_ABOVE(P) ->
+            case with_elem(Items, Key, V) of
+                general -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, H);
+                Items1 ->
+                    set_cell(V, St, ?ENV, N, H,
+                             {?SOBJECT_TAG, Kind, Proto, Props, {?ELEMS_DENSE, Items1}, true})
+            end;
+        _ -> put_elem_general(V, St, ?ENV, N, Pc, Out, Key, H)
+    end.
+
+%% one place in 256 is left to general, which counts what the array grew by
+with_elem({?VEC_TAG, Size, Shift, Root, HotIx, {?OF16} = Hot}, Key, V)
+  when Key =< Size, Key bsr 4 =:= HotIx, Key band 255 =/= 255 ->
+    {?VEC_TAG, max(Size, Key + 1), Shift, Root, HotIx, ?IN_LEAF_SET(Hot, Key, V)};
+with_elem({?VEC_TAG, _, _, _, _, _}, _, _) -> general;
+with_elem(Items, Key, V) when Key =:= tuple_size(Items), Key < ?FLAT_MAX ->
+    erlang:append_element(Items, V);
+with_elem(Items, Key, V) when Key < tuple_size(Items) -> setelement(Key + 1, Items, V);
+with_elem(_, _, _) -> general.
 
 %% most writes are to the piece that was written last, and take no call
 put_typed_elem(V, St, ?ENV, N, Pc, Out, Key, Recv, {_, H, {num_kind, Kind}, Offset, Len, _})
@@ -1653,7 +1690,7 @@ read_global(_, St, ?ENV, N, Pc, {_, Id, Text} = K) ->
                 {?SOBJECT_TAG, ?GLOBALOBJ, _, #{Id := {Text, V, _}}, _, _} ->
                     ?GO(N, V, St, A#agent{globals = Globals#{Id => {Text, V}}});
                 _ ->
-                    case arc_interp_prop_ffi:get_global(A, Lex, K) of
+                    case arc_interp_prop_ffi:get_global(A, Lex, K, miss) of
                         miss -> global_getter(St, ?ENV, N, Pc, K, G);
                         V -> ?GO(N, V, St)
                     end
@@ -1670,7 +1707,7 @@ global_getter(St, ?ENV, N, Pc, K, Global) ->
 typeof_global(K, S, N, Pc) when ?IS_OP(N) ->
     ?PUSHING(S, begin
         Lex = element(?REALM_LEXICAL_GLOBALS, A#agent.realm),
-        Type = case arc_interp_prop_ffi:get_global(A, Lex, K) of
+        Type = case arc_interp_prop_ffi:get_global(A, Lex, K, undefined) of
             miss -> miss;
             V -> arc_interp_ffi:type_of(A, V)
         end,

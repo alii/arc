@@ -16,7 +16,6 @@
 -define(HOLE, ?ELEMS_HOLE).
 %% more than so many values are not moved one place at a time
 -define(FEW_MOVES, 4).
--define(FLAT_MAX, 64).
 -define(LEVEL_BITS, 4).
 -define(FANOUT, 16).
 -define(MASK, 15).
