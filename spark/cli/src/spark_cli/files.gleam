@@ -1,5 +1,6 @@
 //// the machine's files, as answers to spark's wants
 
+import gleam/erlang/process.{type Pid}
 import gleam/option.{type Option}
 import spark/io.{type Answer, type Failure, type Target}
 
@@ -22,6 +23,15 @@ pub fn path(files: Files, fd: Int) -> Option(String)
 
 @external(erlang, "spark_cli_files_ffi", "close")
 pub fn close(files: Files, fd: Int) -> Answered
+
+/// calls `then` each time Ctrl-C is pressed, for as long as `watcher` runs, if
+/// standard input is a terminal
+@external(erlang, "spark_cli_files_ffi", "watch_interrupts")
+pub fn watch_interrupts(files: Files, watcher: Pid, then: fn() -> Bool) -> Nil
+
+/// says that another program is about to read standard input
+@external(erlang, "spark_cli_files_ffi", "lend_input")
+pub fn lend_input(files: Files) -> Nil
 
 @external(erlang, "spark_cli_files_ffi", "read")
 pub fn read(

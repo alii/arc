@@ -6,6 +6,7 @@ import arc/zoneinfo
 import gleam/bit_array
 import gleam/erlang/process.{type Subject}
 import gleam/float
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import spark.{
@@ -262,8 +263,18 @@ fn perform(
         False -> program.kill(pid, signal)
       }
     }
-    WatchSignal(signal:) ->
-      handles.watch_signal(handles, signal, program.owns_vm)
+    WatchSignal(signal:) -> {
+      use watched <- result.map(handles.watch_signal(
+        handles,
+        signal,
+        program.owns_vm,
+      ))
+      case signal, program.owns_vm, watched {
+        2, True, Number(fd) -> watch_interrupts(files, handles, fd)
+        _, _, _ -> Nil
+      }
+      watched
+    }
     NextSignal(fd:) -> handles.next_signal(handles, fd)
     CpuTime -> cpu_time()
     Memory -> memory()
@@ -294,11 +305,16 @@ fn perform(
     WindowSize(fd:) -> terminal.size(fd)
     SetRawMode(fd:, raw:) -> terminal.set_raw(fd, raw)
     ParentChannel -> Ok(Text(machine.parent_channel(program.env())))
-    Spawn(command:) -> handles.spawn(handles, command, vm(program, files))
+    Spawn(command:) -> {
+      lend_input(program, files, command)
+      handles.spawn(handles, command, vm(program, files))
+    }
     WaitFor(pid:) -> handles.wait_for(handles, pid)
-    Run(command:, input:, timeout:, limit:, kill_signal:) ->
+    Run(command:, input:, timeout:, limit:, kill_signal:) -> {
+      lend_input(program, files, command)
       vm(program, files)
       |> handles.run(handles, command, input, timeout, limit, kill_signal, _)
+    }
     Bind(at:, how:) -> handles.bind(handles, at, how)
     Listen(fd:, backlog:) -> handles.listen(handles, fd, backlog)
     Accept(fd:) -> handles.accept(handles, fd)
@@ -360,6 +376,24 @@ fn kind_of(
       files.path(files, fd)
       |> option.map(fn(_path) { "FILE" })
       |> option.lazy_unwrap(fn() { handles.kind(handles, fd) })
+  }
+}
+
+/// has the terminal give the program its Ctrl-C, which erlang can't watch for
+fn watch_interrupts(files: Files, handles: Handles, fd: Int) -> Nil {
+  case handles.signal_watcher(handles, fd) {
+    Some(watcher) -> {
+      use <- files.watch_interrupts(files, watcher)
+      handles.take_signal(handles, 2)
+    }
+    None -> Nil
+  }
+}
+
+fn lend_input(program: Program, files: Files, command: io.Command) -> Nil {
+  case program.owns_vm && list.contains(command.stdio, io.Same(0)) {
+    True -> files.lend_input(files)
+    False -> Nil
   }
 }
 

@@ -8,7 +8,7 @@
 -export([lookup/2]).
 -export([start_zlib/2, feed_zlib/4]).
 -export([pass/5, receive_passed/2]).
--export([watch_signal/3, next_signal/2, take_signal/2, hold_signal/3,
+-export([watch_signal/3, signal_watcher/2, next_signal/2, take_signal/2, hold_signal/3,
          plain_signals/0]).
 %% for erl_signal_server
 -behaviour(gen_event).
@@ -1045,6 +1045,12 @@ count_signals(N) ->
         {finish, _, _} -> ok;
         arrived -> count_signals(N + 1);
         {next, From, Ref} when N > 0 -> From ! {Ref, ok}, count_signals(N - 1)
+    end.
+
+signal_watcher(Handles, Fd) ->
+    case find(Handles, Fd) of
+        {signal, Watcher} -> {some, Watcher};
+        _ -> none
     end.
 
 next_signal(Handles, Fd) ->

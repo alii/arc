@@ -1,5 +1,6 @@
 //// the sockets and child processes a program has open
 
+import gleam/erlang/process.{type Pid}
 import gleam/option.{type Option}
 import spark/io.{
   type Address, type Answer, type BindOption, type Command, type Failure,
@@ -19,6 +20,10 @@ pub fn watch_signal(
   signal: Int,
   real: Bool,
 ) -> Result(Answer, Failure)
+
+/// what runs for as long as `watch_signal`'s number is open
+@external(erlang, "spark_cli_handles_ffi", "signal_watcher")
+pub fn signal_watcher(handles: Handles, fd: Int) -> Option(Pid)
 
 @external(erlang, "spark_cli_handles_ffi", "next_signal")
 pub fn next_signal(handles: Handles, fd: Int) -> Result(Answer, Failure)

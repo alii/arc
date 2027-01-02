@@ -3,6 +3,7 @@
 -export([access/2, realpath/1, stat/2, readlink/1, readdir/1, read_file/1]).
 -export([mkdir/2, rmdir/1, unlink/1, rename/2, link/2, symlink/2]).
 -export([set_mode/3, set_owner/4, set_times/4, stat_fs/1]).
+-export([watch_interrupts/3, lend_input/1]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -14,6 +15,10 @@
 -define(O_SYNC, 8#10000).
 -define(O_DIRECTORY, 8#200000).
 -define(O_NOFOLLOW, 8#400000).
+
+%% standard input when it isn't a file. `held` is what came and nobody has asked
+%% for yet
+-record(input, {port = none, held = [], readers = [], watchers = []}).
 
 %% only the process that opened a raw file can use it, and a program's reads
 %% and writes come from many. So each open file has a process of its own, all
@@ -208,42 +213,107 @@ start_input() ->
     case spark_cli_terminal_ffi:kind(0) of
         <<"FILE">> -> start_file("/dev/stdin", 0, 0);
         <<"UNKNOWN">> -> {error, ebadf};
-        _ -> {ok, spawn(fun() -> take_input(<<>>) end)}
+        _ -> {ok, spawn(fun() -> take_input(#input{}) end)}
     end.
 
 %% a file would wait for a pipe or a terminal to fill all of `Length`, so a port
 %% reads those. It's only open while somebody wants more, since another program
-%% may be given what's left
-take_input(Left) ->
+%% may be given what's left, or while the program watches for Ctrl-C
+take_input(Before) ->
+    #input{port = Port, held = Held} = Input = settle(hand_out(Before)),
     receive
         {read, From, Ref, {Length, current}} ->
-            All = case Left of <<>> -> next_input(); _ -> Left end,
-            case All of
-                <<Some:Length/binary, Rest/binary>> ->
-                    From ! {Ref, {ok, Some}},
-                    take_input(Rest);
-                <<>> -> From ! {Ref, eof}, take_input(<<>>);
-                _ -> From ! {Ref, {ok, All}}, take_input(<<>>)
+            take_input(Input#input{readers = Input#input.readers ++ [{From, Ref, Length}]});
+        {read, From, Ref, _} -> From ! {Ref, {error, espipe}}, take_input(Input);
+        {Port, {data, Data}} ->
+            take_input(Input#input{held = Held ++ uninterrupted(Data, Input)});
+        {Port, eof} ->
+            port_close(Port),
+            Ended = Input#input{port = none, held = Held ++ [eof]},
+            %% a terminal that is gone says this over and over
+            take_input(case Input#input.readers of [] -> unwatched(Ended, []); _ -> Ended end);
+        {watch, From, Ref, Watcher, Tell} ->
+            case spark_cli_terminal_ffi:keep_interrupts() of
+                true ->
+                    monitor(process, Watcher),
+                    From ! {Ref, ok},
+                    Watchers = [{Watcher, Tell} | Input#input.watchers],
+                    take_input(Input#input{watchers = Watchers});
+                false -> From ! {Ref, ok}, take_input(Input)
             end;
-        {read, From, Ref, _} -> From ! {Ref, {error, espipe}}, take_input(Left);
-        {close, From, Ref} -> From ! {Ref, ok};
-        {_, From, Ref} -> From ! {Ref, {error, einval}}, take_input(Left);
-        {_, From, Ref, _} -> From ! {Ref, {error, ebadf}}, take_input(Left)
+        {'DOWN', _, process, Watcher, _} ->
+            take_input(unwatched(Input, lists:keydelete(Watcher, 1, Input#input.watchers)));
+        {lend, From, Ref} ->
+            Lent = settle(unwatched(Input, [])),
+            From ! {Ref, ok},
+            take_input(Lent);
+        {close, From, Ref} -> settle(unwatched(Input#input{readers = []}, [])), From ! {Ref, ok};
+        {_, From, Ref} -> From ! {Ref, {error, einval}}, take_input(Input);
+        {_, From, Ref, _} -> From ! {Ref, {error, ebadf}}, take_input(Input)
     end.
 
-next_input() ->
-    Port = open_port({fd, 0, 0}, [in, eof, binary]),
-    receive
-        {Port, eof} -> port_close(Port), <<>>;
-        {Port, {data, Data}} -> port_close(Port), left_by(Port, Data)
+hand_out(#input{readers = [{From, Ref, Length} | Readers], held = [Next | Held]} = Input) ->
+    {Answer, Left} = case Next of
+        eof -> {eof, Held};
+        <<Some:Length/binary, Rest/binary>> when Rest =/= <<>> -> {{ok, Some}, [Rest | Held]};
+        _ -> {{ok, Next}, Held}
+    end,
+    From ! {Ref, Answer},
+    hand_out(Input#input{readers = Readers, held = Left});
+hand_out(Input) -> Input.
+
+%% opens the port or closes it
+settle(#input{port = Port, held = Held, readers = Readers, watchers = Watchers} = Input) ->
+    case {Port, Readers =/= [] orelse Watchers =/= []} of
+        {none, true} -> Input#input{port = open_port({fd, 0, 0}, [in, eof, binary])};
+        {none, false} -> Input;
+        {_, true} -> Input;
+        {_, false} ->
+            port_close(Port),
+            Input#input{port = none, held = Held ++ left_by(Port)}
     end.
 
 %% what a port sent before it was closed
-left_by(Port, Data) ->
+left_by(Port) ->
     receive
-        {Port, {data, More}} -> left_by(Port, <<Data/binary, More/binary>>);
-        {Port, eof} -> Data
-    after 0 -> Data
+        {Port, {data, More}} -> [More | left_by(Port)];
+        {Port, eof} -> []
+    after 0 -> []
+    end.
+
+%% a terminal drops what was typed ahead of Ctrl-C
+uninterrupted(Data, #input{watchers = Watchers}) ->
+    Parts = case spark_cli_terminal_ffi:keeps_interrupts() of
+        true -> binary:split(Data, <<3>>, [global]);
+        false -> [Data]
+    end,
+    [Tell() || {_, Tell} <- Watchers, _ <- tl(Parts)],
+    [Last || Last <- [lists:last(Parts)], Last =/= <<>>].
+
+unwatched(#input{watchers = Before} = Input, Watchers) ->
+    Before =/= [] andalso Watchers =:= [] andalso spark_cli_terminal_ffi:leave_interrupts(),
+    Input#input{watchers = Watchers}.
+
+%% Erlang can't watch for SIGINT. So while a program does, its terminal hands on
+%% Ctrl-C as it is, and this looks for that
+watch_interrupts({files, Files, Table}, Watcher, Tell) ->
+    Reads = ets:member(Table, 0),
+    case spark_cli_terminal_ffi:kind(0) of
+        <<"TTY">> when Reads -> ask_input(Table, {watch, Watcher, Tell});
+        <<"TTY">> ->
+            {ok, File} = start_input(),
+            ok = ask(Files, {stdin, File}),
+            ask_input(Table, {watch, Watcher, Tell});
+        _ -> nil
+    end.
+
+%% another program is about to read the terminal
+lend_input({files, _, Table}) -> ask_input(Table, {lend}).
+
+ask_input(Table, Request) ->
+    case ets:lookup(Table, 0) of
+        [{_, Input}] -> _ = ask(Input, Request), nil;
+        [] -> nil
     end.
 
 read_open(Files, Fd, Length, At) ->
