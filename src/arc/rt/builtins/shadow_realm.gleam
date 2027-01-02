@@ -14,8 +14,8 @@ import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type Realm,
   type ShadowRealmNative, IndirectEval, JPosInf, KHandle, KNum, KStr,
   ShadowRealmConstructor, ShadowRealmEvaluate, ShadowRealmImportValue,
-  ShadowRealmN, ShadowRealmObj, StringKey, WrappedFunctionCall, classify, mk_int,
-  mk_number, mk_object, mk_undefined,
+  ShadowRealmN, ShadowRealmObj, WrappedFunctionCall, classify, mk_int, mk_number,
+  mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -27,7 +27,7 @@ pub fn init(
   st: Agent,
   object_proto: Handle,
   fn_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(BuiltinPair, Agent) {
   let #(methods, st) =
     common.alloc_methods(st, fn_proto, [
@@ -98,7 +98,7 @@ fn construct(
 }
 
 // §3.1.1 validateshadowrealmobject
-fn require_shadow_realm(st: Agent, this: JsVal, method: String) -> Int {
+fn require_shadow_realm(st: Agent, this: JsVal, method: String) -> Handle {
   let brand =
     helpers.brand_of(st, this, fn(kind) {
       case kind {
@@ -118,7 +118,7 @@ fn require_shadow_realm(st: Agent, this: JsVal, method: String) -> Int {
 
 fn try_run_in_realm(
   st: Agent,
-  id: Int,
+  id: Handle,
   body: fn(Agent) -> #(a, Agent),
 ) -> #(rt_call.Completion(a), Agent) {
   use st <- rt_call.try_run(st)
@@ -128,8 +128,8 @@ fn try_run_in_realm(
 // §2.3 getwrappedvalue moves a value from the source realm into the target realm
 fn get_wrapped_value(
   st: Agent,
-  from: Int,
-  into: Int,
+  from: Handle,
+  into: Handle,
   val: JsVal,
 ) -> #(JsVal, Agent) {
   case classify(val) {
@@ -148,8 +148,8 @@ fn get_wrapped_value(
 
 fn wrap_all(
   st: Agent,
-  from: Int,
-  into: Int,
+  from: Handle,
+  into: Handle,
   vals: List(JsVal),
 ) -> #(List(JsVal), Agent) {
   let #(wrapped, st) =
@@ -164,8 +164,8 @@ fn wrap_all(
 // §2.2 wrappedfunctioncreate, where into is callerrealm
 fn wrapped_function_create(
   st: Agent,
-  from: Int,
-  into: Int,
+  from: Handle,
+  into: Handle,
   target: Handle,
 ) -> #(JsVal, Agent) {
   // run the observable gets in the target's realm
@@ -198,10 +198,9 @@ fn copy_name_and_length(
   target: Handle,
 ) -> #(#(String, JsVal), Agent) {
   let target_v = mk_object(target)
-  let #(len_desc, st) =
-    rt_obj.get_own_property(st, target, StringKey(names.length))
+  let #(len_desc, st) = rt_obj.get_own_property(st, target, names.length)
   let #(len_val, st) = case len_desc {
-    Some(_) -> rt_obj.get_prop(st, target_v, StringKey(names.length))
+    Some(_) -> rt_obj.get_prop(st, target_v, names.length)
     None -> #(mk_undefined(), st)
   }
   let length = case classify(len_val) {
@@ -209,7 +208,7 @@ fn copy_name_and_length(
     KNum(n) -> mk_int(int.max(rt_val.jsnum_to_integer_or_infinity(n), 0))
     _ -> mk_int(0)
   }
-  let #(name_val, st) = rt_obj.get_prop(st, target_v, StringKey(names.name))
+  let #(name_val, st) = rt_obj.get_prop(st, target_v, names.name)
   let name = case classify(name_val) {
     KStr(s) -> s
     _ -> ""
@@ -220,7 +219,7 @@ fn copy_name_and_length(
 // §3.4.1 shadowrealm.prototype.evaluate
 fn evaluate(
   st: Agent,
-  own_realm: Int,
+  own_realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
@@ -241,8 +240,8 @@ fn evaluate(
 fn perform_shadow_realm_eval(
   st: Agent,
   source: String,
-  caller_realm: Int,
-  eval_realm: Int,
+  caller_realm: Handle,
+  eval_realm: Handle,
 ) -> #(JsVal, Agent) {
   let early = {
     use #(body, scopes) <- result.try(
@@ -276,8 +275,8 @@ fn perform_shadow_realm_eval(
 fn wrapped_function_call(
   st: Agent,
   target: Handle,
-  caller_realm: Int,
-  target_realm: Int,
+  caller_realm: Handle,
+  target_realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {
@@ -302,7 +301,7 @@ fn wrapped_function_call(
 // §3.4.2 importvalue validates its arguments, then always rejects because we have no module loader
 fn import_value(
   st: Agent,
-  own_realm: Int,
+  own_realm: Handle,
   this: JsVal,
   args: List(JsVal),
 ) -> #(JsVal, Agent) {

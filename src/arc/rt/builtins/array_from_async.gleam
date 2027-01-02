@@ -1,4 +1,4 @@
-import arc/bytecode/key.{max_array_length}
+import arc/bytecode/key.{type PropertyKey, max_array_length}
 import arc/bytecode/names
 import arc/rt/abstract_ops as rt_abstract_ops
 import arc/rt/async as rt_async
@@ -13,8 +13,8 @@ import arc/rt/types.{
   type NativeToken, ArrayFromAsyncCloseReject, ArrayFromAsyncLikeOnMapped,
   ArrayFromAsyncLikeOnValue, ArrayFromAsyncOnMapped, ArrayFromAsyncOnNext,
   ArrayFromAsyncRejectWith, ArrayN, ArrayObj, FromAsyncContext,
-  FromAsyncLikeContext, KHandle, KNull, KUndef, StringKey, SymbolKey, classify,
-  mk_int, mk_object, mk_undefined, symbol_async_iterator, symbol_iterator,
+  FromAsyncLikeContext, KHandle, KNull, KUndef, classify, mk_int, mk_object,
+  mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/int
@@ -109,11 +109,11 @@ fn from_async_closure(
     _ -> st
   }
   let #(async_method, st) =
-    from_async_get_method(st, items, SymbolKey(symbol_async_iterator))
+    from_async_get_method(st, items, names.symbol_async_iterator)
   case classify(async_method) {
     KUndef -> {
       let #(sync_method, st) =
-        from_async_get_method(st, items, SymbolKey(symbol_iterator))
+        from_async_get_method(st, items, names.symbol_iterator)
       case classify(sync_method) {
         KUndef ->
           from_async_array_like(st, c, items, map_fn, this_arg, resolve, reject)
@@ -140,8 +140,7 @@ fn from_async_closure(
         KHandle(_) -> st
         _ -> rt_val.throw_type_error(st, "The iterator is not an object")
       }
-      let #(next_method, st) =
-        rt_obj.get_prop(st, iter_val, StringKey(names.next))
+      let #(next_method, st) = rt_obj.get_prop(st, iter_val, names.next)
       from_async_iterate(
         st,
         c,
@@ -159,7 +158,7 @@ fn from_async_closure(
 fn from_async_get_method(
   st: Agent,
   v: JsVal,
-  key: types.ObjectKey,
+  key: PropertyKey,
 ) -> #(JsVal, Agent) {
   let #(method, st) = rt_obj.get_prop(st, v, key)
   case classify(method) {
@@ -248,15 +247,14 @@ fn from_async_next_steps(
     KHandle(_) -> st
     _ -> rt_val.throw_type_error(st, "Iterator result is not an object")
   }
-  let #(done_val, st) = rt_obj.get_prop(st, next_result, StringKey(names.done))
+  let #(done_val, st) = rt_obj.get_prop(st, next_result, names.done)
   case rt_val.to_boolean(done_val) {
     True -> {
       let st = from_async_set_length(st, ctx.target, ctx.k)
       settle(st, ctx.resolve, ctx.target)
     }
     False -> {
-      let #(next_value, st) =
-        rt_obj.get_prop(st, next_result, StringKey(names.value))
+      let #(next_value, st) = rt_obj.get_prop(st, next_result, names.value)
       case ctx.map_fn {
         None -> from_async_define_and_continue(st, ctx, next_value)
         Some(map_fn) ->
@@ -355,9 +353,7 @@ fn call_return_method(st: Agent, iter: JsVal) -> #(Option(JsVal), Agent) {
   case classify(iter) {
     KHandle(_) -> {
       let got =
-        attempt_value(st, fn(st) {
-          rt_obj.get_prop(st, iter, StringKey(names.return))
-        })
+        attempt_value(st, fn(st) { rt_obj.get_prop(st, iter, names.return) })
       case got {
         Error(#(_inner_thrown, st)) -> #(None, st)
         Ok(#(ret_fn, st)) -> call_if_callable(st, ret_fn, iter)
@@ -421,8 +417,7 @@ fn from_async_like_step(st: Agent, ctx: FromAsyncLikeContext) -> Agent {
       settle(st, ctx.resolve, ctx.target)
     }
     True -> {
-      let #(k_val, st) =
-        rt_obj.get_prop(st, ctx.items, StringKey(key.index(ctx.k)))
+      let #(k_val, st) = rt_obj.get_prop(st, ctx.items, key.index(ctx.k))
       from_async_await(
         st,
         k_val,
@@ -500,7 +495,7 @@ fn from_async_define_own(st: Agent, target: JsVal, k: Int, v: JsVal) -> Agent {
     rt_obj.define_own_data(
       st,
       h,
-      StringKey(key.index(k)),
+      key.index(k),
       v,
       writable: True,
       enumerable: True,
@@ -519,8 +514,7 @@ fn from_async_define_own(st: Agent, target: JsVal, k: Int, v: JsVal) -> Agent {
 fn from_async_set_length(st: Agent, target: JsVal, n: Int) -> Agent {
   case classify(target) {
     KHandle(_) -> {
-      let #(ok, st) =
-        rt_obj.set_prop(st, target, StringKey(names.length), mk_int(n))
+      let #(ok, st) = rt_obj.set_prop(st, target, names.length, mk_int(n))
       case ok {
         True -> st
         False ->

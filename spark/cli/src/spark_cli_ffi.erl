@@ -1,9 +1,9 @@
 -module(spark_cli_ffi).
--export([roomy_binaries/0, room_to_grow/0]).
+-export([roomy_binaries/0]).
 -export([start_output/0, write/2, stop/1, kill/2, cpu_time/0, memory/0, clock/0, now_ms/0]).
 -export([env/0, cwd/0, platform/0, arch/0, pid/0, ppid/0, umask/0, exec_path/0]).
 -export([openssl_version/0, user/0, certificates/0]).
--export([compiled_js/3, in_a_process_of_its_own/1, text/1]).
+-export([kept_for/4, in_a_process_of_its_own/1, text/1, code_name/1]).
 -export([worth_tidying/0, tidied/1]).
 -export([os_release/0, os_version/0, machine/0, hostname/0,
          homedir/0, tmpdir/0, little_endian/0, parallelism/0]).
@@ -13,6 +13,9 @@
 %% bytes go out through ports of our own, since erlang's own standard output
 %% takes text and may lose the end of it when the program halts
 start_output() ->
+    %% without erlang's terminal, one of its own functions that prints would wait
+    %% for good
+    group_leader(whereis(standard_error), self()),
     Self = self(),
     Ready = make_ref(),
     spawn(fun() ->
@@ -109,13 +112,16 @@ text(Name) ->
         utf8 -> unicode:characters_to_binary(Name)
     end.
 
+%% without what the launcher set for the vm alone
 env() ->
-    lists:map(fun(Entry) ->
+    Hidden = [text(Name) || {hidden_from_programs, Names} <- init:get_arguments(), Name <- Names],
+    All = lists:map(fun(Entry) ->
         case binary:split(text(Entry), <<"=">>) of
             [Name, Value] -> {Name, Value};
             [Name] -> {Name, <<>>}
         end
-    end, os:getenv()).
+    end, os:getenv()),
+    [Variable || {Name, _} = Variable <- All, not lists:member(Name, Hidden)].
 
 cwd() ->
     {ok, Dir} = file:get_cwd(),
@@ -128,9 +134,17 @@ platform() ->
         {_, Name} -> {error, atom_to_binary(Name, utf8)}
     end.
 
+%% ENOENT for enoent. string:uppercase loads a megabyte of unicode tables
+code_name(Reason) ->
+    list_to_binary([upper(C) || C <- atom_to_list(Reason)]).
+
+upper(C) when $a =< C, C =< $z -> C - 32;
+upper(C) -> C.
+
 arch() ->
     Triple = erlang:system_info(system_architecture),
-    case hd(string:split(Triple, "-")) of
+    %% string:split loads a megabyte of unicode tables
+    case lists:takewhile(fun(C) -> C =/= $- end, Triple) of
         "aarch64" -> <<"arm64">>;
         "arm64" -> <<"arm64">>;
         "x86_64" -> <<"x64">>;
@@ -221,14 +235,16 @@ drop_trailing_slash(Dir) ->
 little_endian() -> <<1:16/native>> =:= <<1:16/little>>.
 
 parallelism() ->
-    case erlang:system_info(logical_processors_available) of
-        N when is_integer(N) -> N;
-        _ -> erlang:system_info(schedulers_online)
+    %% macos tells only how many there are
+    case [N || Of <- [logical_processors_available, logical_processors],
+               N <- [erlang:system_info(Of)], is_integer(N)] of
+        [N | _] -> N;
+        [] -> erlang:system_info(schedulers_online)
     end.
 
 %% openssl has to be in memory to say what version it is, which takes 4 MB that
 %% few programs have another use for. So what it said is kept next to spark's
-%% compiled js, with the files it came from
+%% prepared builtins, with the files it came from
 openssl_version() ->
     Path = kept("openssl_version"),
     Crypto = code:lib_dir(crypto),
@@ -275,26 +291,29 @@ stamped(Files) ->
 %% a file in the folder of this build
 kept(Name) -> filename:join(filename:dirname(filename:dirname(code:which(?MODULE))), Name).
 
-%% spark's own js, compiled once for each build and kept in that build's folder.
-%% One that can't be written there is compiled every time, and so is one that
-%% another build or erlang made or that isn't as it was written. That's no guard
-%% against someone who can write to the folder, who could change its modules too
-compiled_js(Compile, Save, Load) ->
-    Path = kept("compiled_js"),
-    Build = spark_cli_modules_ffi:build(),
+%% spark with its builtins set up, which each build does once for a machine and
+%% keeps in its own folder. One that can't be written there is made every time,
+%% and so is one that another build or erlang made or that isn't as it was
+%% written. That's no guard against someone who can write to the folder, who could
+%% change its modules too
+kept_for(About, Prepare, Save, Load) ->
+    Path = kept("prepared"),
+    Build = erlang:md5([spark_cli_modules_ffi:build(), term_to_binary(About)]),
+    %% that went through the name of every module
+    erlang:garbage_collect(),
     %% read any other way, the whole file would stay in memory with the process that
     %% reads files for the others
     Kept = case file:read_file(Path, [raw]) of
-        {ok, <<Seal:16/binary, Saved/binary>>} -> {Seal =:= seal(Build, Saved), Saved};
+        {ok, <<Seal:20/binary, Saved/binary>>} -> {Seal =:= seal(Build, Saved), Saved};
         _ -> none
     end,
     case Kept of
-        {true, Bytes} -> Load(Bytes);
+        {true, Bytes} -> Load(Bytes, Build);
         _ ->
-            Compiled = Compile(),
-            New = Save(Compiled),
+            Prepared = Prepare(),
+            New = Save(Prepared, Build),
             keep(Path, [seal(Build, New), New]),
-            Compiled
+            Prepared
     end.
 
 in_a_process_of_its_own(Work) ->
@@ -331,7 +350,8 @@ tidied(Collect) ->
     put({?MODULE, tidied}, Done),
     Result.
 
-seal(Build, Saved) -> erlang:md5([Build, Saved]).
+%% a crc for the file itself, which is large, and takes eight times less time
+seal(Build, Saved) -> <<Build/binary, (erlang:crc32(Saved)):32>>.
 
 %% other programs that start now see all of the file or none of it
 keep(Path, Bytes) ->
@@ -346,16 +366,4 @@ keep(Path, Bytes) ->
 %% much can be garbage, though, and arc asks for more when a program keeps more
 roomy_binaries() ->
     erlang:process_flag(min_bin_vheap_size, 2000000),
-    nil.
-
-%% What lives on moves to an old heap, which is made as big as the young one was
-%% full. Once that is full too, everything is copied to a bigger one, and node's
-%% library would have that done while it sets up, at a cost of up to 8 MB. So this
-%% fills the young heap once, and the engine is then loaded where that was
-room_to_grow() ->
-    Was = process_flag(min_heap_size, 1100000),
-    erlang:garbage_collect(),
-    _ = erlang:make_tuple(1040000, []),
-    _ = process_flag(min_heap_size, Was),
-    erlang:garbage_collect(self(), [{type, minor}]),
     nil.

@@ -60,9 +60,7 @@ fn init_emitter(
 fn root_binding_prologue(
   e: state.Emitter,
 ) -> #(fn(ir.Expr) -> ir.Expr, state.Emitter) {
-  let bindings =
-    dict.to_list(scope.get(e.scope_tree, scope.root_scope_id).bindings)
-    |> list.sort(fn(a, b) { int.compare({ a.1 }.slot, { b.1 }.slot) })
+  let bindings = state.declared_names(e.scope_tree, scope.root_scope_id)
   let #(wrap, e) = root_lexical_prologue(e)
   list.fold(bindings, #(wrap, e), fn(acc, entry) {
     let #(wrap, e) = acc

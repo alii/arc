@@ -3,28 +3,26 @@
 
 import arc/host.{type Context, type HostMethod, HostMethod}
 import arc/internal/ordered_entries
-import arc/rt/bytecode.{type FnFlags}
+import arc/rt/async as rt_async
 import arc/rt/prop_map
 import arc/rt/store as rt_store
 import arc/rt/types.{
-  type JsVal, type WeakKey, ArgumentsObj, ArrayBufferObj, ArrayIterator,
-  ArrayObj, AsyncFromSyncIterator, AsyncGeneratorObj, BigIntObj, BooleanObj,
-  BoundFn, BytecodeFn, CompiledFn, DataViewObj, DateObj, DisposableStackObj,
-  ErrorObj, FinalizationRegistryObj, GeneratorObj, GlobalObj, Handle, HostObj,
-  IntlObj, IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues,
-  MapIterator, MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled,
-  PromiseObj, PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj,
-  SObject, SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj,
-  Shared, StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj,
-  WeakMapObj, WeakObjKey, WeakRefObj, WeakSetObj, WeakSymKey,
-  WrapForValidIteratorObj, map_key_to_js, mk_bool, mk_int, mk_null, mk_object,
-  mk_string, mk_symbol, mk_undefined,
+  type JsVal, ArgumentsObj, ArrayBufferObj, ArrayIterator, ArrayObj,
+  AsyncFromSyncIterator, AsyncGeneratorObj, BigIntObj, BooleanObj, BoundFn,
+  BytecodeFn, CompiledFn, DataViewObj, DateObj, DisposableStackObj, ErrorObj,
+  FinalizationRegistryObj, GeneratorObj, GlobalObj, HostObj, IntlObj,
+  IteratorHelperObj, MapIterEntries, MapIterKeys, MapIterValues, MapIterator,
+  MapObj, ModuleNamespace, NativeFn, NumberObj, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseRejected, ProxyObj, RawJsonObj, RegExpObj, SObject,
+  SetIterEntries, SetIterValues, SetIterator, SetObj, ShadowRealmObj, Shared,
+  StringIterator, StringObj, SymbolObj, TemporalObj, TypedArrayObj, WeakMapObj,
+  WeakRefObj, WeakSetObj, WrapForValidIteratorObj, map_key_to_js, mk_bool,
+  mk_int, mk_null, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/val as rt_val
 import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/set
 
 type Reply(host) =
   #(Result(JsVal, JsVal), Context(host))
@@ -34,6 +32,25 @@ pub fn natives() -> List(HostMethod(host)) {
     // the engine's name for what a value is, "" for a primitive
     HostMethod("kind", 1, fn(ctx, args, _this) {
       #(Ok(mk_string(kind(ctx, host.first_arg(args)))), ctx)
+    }),
+    // a copy of an object that is plain data all the way down, undefined if it
+    // isn't or the WeakMap given with it has something in it
+    HostMethod("cloneData", 2, fn(ctx, args, _this) {
+      let copied = case args {
+        [value, apart, ..] -> host.clone_data(ctx, value, apart:)
+        _ -> None
+      }
+      case copied {
+        Some(#(copy, ctx)) -> #(Ok(copy), ctx)
+        None -> #(Ok(mk_undefined()), ctx)
+      }
+    }),
+    HostMethod("markPromiseAsHandled", 1, fn(ctx, args, _this) {
+      let agent = case rt_async.as_promise(ctx.agent, host.first_arg(args)) {
+        Some(promise) -> rt_async.promise_mark_handled(ctx.agent, promise)
+        None -> ctx.agent
+      }
+      #(Ok(mk_undefined()), host.Context(..ctx, agent:))
     }),
     // [0 pending | 1 fulfilled | 2 rejected, result], undefined if no promise
     HostMethod("promiseDetails", 1, fn(ctx, args, _this) {
@@ -85,9 +102,8 @@ fn only_indices(ctx: Context(host), value: JsVal) -> Bool {
   let cell =
     rt_val.handle_of(value) |> option.map(rt_store.cell_get(ctx.agent, _))
   case cell {
-    Some(SObject(kind: TypedArrayObj(..), props:, symbol_props: [], ..))
-    | Some(SObject(kind: ArrayObj(..), props:, symbol_props: [], ..)) ->
-      prop_map.is_empty(props)
+    Some(SObject(kind: TypedArrayObj(..), props:, ..))
+    | Some(SObject(kind: ArrayObj(..), props:, ..)) -> prop_map.is_empty(props)
     _ -> False
   }
 }
@@ -138,7 +154,9 @@ fn kind_name(kind: types.ObjKind) -> String {
     BooleanObj(..) -> "boolean_object"
     BigIntObj(..) -> "bigint_object"
     SymbolObj(..) -> "symbol_object"
-    BytecodeFn(flags:, ..) | CompiledFn(flags:, ..) -> function_name(flags)
+    BytecodeFn(template:, ..) ->
+      function_name(template.is_async, template.is_generator)
+    CompiledFn(flags:, ..) -> function_name(flags.is_async, flags.is_generator)
     NativeFn(..) | BoundFn(..) -> "function"
     ErrorObj(..) -> "error"
     MapObj(..) -> "map"
@@ -169,14 +187,15 @@ fn kind_name(kind: types.ObjKind) -> String {
     TemporalObj(..) -> "temporal"
     DisposableStackObj(..) -> "disposable_stack"
     ShadowRealmObj(..) -> "shadow_realm"
+    types.RealmObj(..) -> "realm"
     RawJsonObj(..) -> "raw_json"
     HostObj(..) -> "host"
     _ -> "object"
   }
 }
 
-fn function_name(flags: FnFlags) -> String {
-  case flags.is_async, flags.is_generator {
+fn function_name(is_async: Bool, is_generator: Bool) -> String {
+  case is_async, is_generator {
     True, True -> "async_generator_function"
     True, False -> "async_function"
     False, True -> "generator_function"
@@ -216,11 +235,10 @@ fn preview(
     Some(WeakMapObj(entries:)) ->
       Some(#(
         dict.to_list(entries)
-          |> list.flat_map(fn(e) { [weak_key_value(e.0), e.1] }),
+          |> list.flat_map(fn(e) { [e.0, e.1] }),
         True,
       ))
-    Some(WeakSetObj(entries:)) ->
-      Some(#(set.to_list(entries) |> list.map(weak_key_value), False))
+    Some(WeakSetObj(entries:)) -> Some(#(dict.keys(entries), False))
     _ -> None
   }
 }
@@ -239,12 +257,5 @@ fn rest(
         Some(#(next, key, value)) ->
           rest(entries, next, [#(key, value), ..found])
       }
-  }
-}
-
-fn weak_key_value(key: WeakKey) -> JsVal {
-  case key {
-    WeakObjKey(id:) -> mk_object(Handle(id))
-    WeakSymKey(id:) -> mk_symbol(id)
   }
 }

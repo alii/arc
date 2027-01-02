@@ -959,3 +959,20 @@ console.log(new C(1, 2).m(3, 4)());",
     "3\n1,2,3,9\n1,3,3,2\n6\n2,3\n2,3,4\n1\n",
   )
 }
+
+pub fn yield_star_hands_on_results_diff_test() {
+  diff(
+    "var log=[];var spy=(v,d,n)=>({get done(){log.push(n+'d');return d},get value(){log.push(n+'v');return v}});var own=l=>{let i=0;return {[Symbol.iterator](){return this},next(){return l[i++]},return(){return l[i++]}}};function* g(l){return yield* own(l)}var a={done:false,value:1},b={done:false};var it=g([a,b,{done:true,value:9}]);console.log(it.next()===a,it.return(5)===b,it.next().value);var s=[];for(const x of g([spy(1,false,'a'),spy(2,0,'b'),spy(3,1,'c')]))s.push(x);console.log(s.join(),log.join())",
+    "true true 9\n1,2 ad,ad,av,bd,bd,bv,cd,cv\n",
+  )
+}
+
+const call_in_parentheses_src =
+  "var o={y:4,f:function(v){return this.y+v},g:{y:5,f:function(v){return this.y+v}}},n=null;console.log((o.f)(1),((o['f']))(1),(o.f)?.(1),(o?.f)(1),(o?.g.f)(1),(o.h?.().f)?.(1));try{(n?.f)(1)}catch(e){console.log(e.name)}"
+
+pub fn call_in_parentheses_diff_test() {
+  let i = aot_harness.run_interpreted(call_in_parentheses_src)
+  let c = aot_harness.run_compiled(call_in_parentheses_src)
+  assert i.stdout == <<"5 5 5 5 6 undefined\nTypeError\n":utf8>>
+  assert c.stdout == i.stdout
+}

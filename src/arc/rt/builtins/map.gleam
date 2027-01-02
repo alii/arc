@@ -1,27 +1,28 @@
 import arc/bytecode/names
 import arc/internal/ordered_entries
+import arc/rt/builtins/collections
 import arc/rt/builtins/common
 import arc/rt/builtins/helpers.{first_arg_or_undefined, two_args_or_undefined}
 import arc/rt/builtins/iter_protocol
 import arc/rt/builtins/realm_ops
 import arc/rt/call as rt_call
-import arc/rt/iteration.{Observable, when_observable}
+import arc/rt/elements
+import arc/rt/gc as rt_gc
+import arc/rt/iteration
 import arc/rt/obj as rt_obj
 import arc/rt/store as rt_store
 import arc/rt/types.{
   type Agent, type BuiltinPair, type Handle, type JsVal, type MapIterKind,
-  type MapKey, type MapNative, type ObjKind, KNull, KUndef, MapClear,
-  MapConstructor, MapDelete, MapEntries, MapForEach, MapGet, MapGetOrInsert,
-  MapGetOrInsertComputed, MapGetSize, MapGroupBy, MapHas, MapIterEntries,
-  MapIterKeys, MapIterValues, MapIterator, MapKeys, MapN, MapObj, MapSet,
-  MapValues, SObject, StringKey, classify, js_to_map_key, map_key_to_js, mk_bool,
-  mk_int, mk_object, mk_undefined, symbol_iterator,
+  type MapKey, type MapNative, type ObjKind, MapClear, MapConstructor, MapDelete,
+  MapEntries, MapForEach, MapGet, MapGetOrInsert, MapGetOrInsertComputed,
+  MapGetSize, MapGroupBy, MapHas, MapIterEntries, MapIterKeys, MapIterValues,
+  MapIterator, MapKeys, MapN, MapObj, MapSet, MapValues, SObject, classify,
+  js_to_map_key, map_key_to_js, mk_bool, mk_int, mk_object, mk_undefined,
 }
 import arc/rt/val as rt_val
-import gleam/dict
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 
 pub fn init(
   st: Agent,
@@ -65,7 +66,12 @@ pub fn init(
   // @@iterator is the same function object as entries
   let #(iter_prop, st) = common.restamp(st, entries_prop)
   let st =
-    common.add_symbol_property(st, bt.prototype, symbol_iterator, iter_prop)
+    common.add_symbol_property(
+      st,
+      bt.prototype,
+      names.symbol_iterator,
+      iter_prop,
+    )
   #(bt, st)
 }
 
@@ -116,32 +122,33 @@ fn map_constructor(
       r.map.prototype
     })
   let iterable = first_arg_or_undefined(args)
-  let plain = case iteration.engine_method(st, proto, names.set, MapN(MapSet)) {
-    Some(_) -> iteration.entries(st, iterable)
-    None -> Observable
-  }
-  use <- when_observable(plain, fn(st, entries) {
-    let entries =
-      list.map(entries, fn(entry) { #(js_to_map_key(entry.0), entry.1) })
-      |> ordered_entries.from_list
-    realm_ops.alloc_object(st, MapObj(entries:), proto)
+  use <- bool.lazy_guard(rt_val.is_nullish(iterable), fn() {
+    realm_ops.alloc_object(st, MapObj(entries: ordered_entries.new()), proto)
   })
+  let unseen = case
+    iteration.engine_method(st, proto, names.set, MapN(MapSet))
+  {
+    Some(_) -> collections.of_entries(st, iterable)
+    None -> None
+  }
+  case unseen {
+    Some(#(entries, st)) -> realm_ops.alloc_object(st, MapObj(entries:), proto)
+    None -> filled_map(st, iterable, proto)
+  }
+}
+
+fn filled_map(st: Agent, iterable: JsVal, proto: Handle) -> #(Handle, Agent) {
   let #(map_h, st) =
     realm_ops.alloc_object(st, MapObj(entries: ordered_entries.new()), proto)
   let map = mk_object(map_h)
-  case classify(iterable) {
-    KUndef | KNull -> #(map_h, st)
-    _ -> {
-      let #(adder, st) = rt_obj.get_prop(st, map, StringKey(names.set))
-      case rt_val.is_callable(st, adder) {
-        False ->
-          rt_val.throw_type_error(st, "'set' property of Map is not a function")
-        True -> {
-          let #(_map, st) =
-            iter_protocol.add_entries_from_iterable(st, map, iterable, adder)
-          #(map_h, st)
-        }
-      }
+  let #(adder, st) = rt_obj.get_prop(st, map, names.set)
+  case rt_val.is_callable(st, adder) {
+    False ->
+      rt_val.throw_type_error(st, "'set' property of Map is not a function")
+    True -> {
+      let #(_map, st) =
+        iter_protocol.add_entries_from_iterable(st, map, iterable, adder)
+      #(map_h, st)
     }
   }
 }
@@ -152,51 +159,29 @@ fn map_group_by(st: Agent, args: List(JsVal)) -> #(JsVal, Agent) {
   use callback <- helpers.require_callable(st, callback, fn() {
     "Map.groupBy callback is not callable"
   })
-  let #(rec, st) = iter_protocol.get_iterator_sync(st, items)
-  map_group_by_loop(st, rec, callback, 0, dict.new(), [])
-}
-
-fn map_group_by_loop(
-  st: Agent,
-  rec: types.IteratorRecord,
-  callback: JsVal,
-  index: Int,
-  groups: dict.Dict(MapKey, List(JsVal)),
-  order: List(MapKey),
-) -> #(JsVal, Agent) {
-  case iter_protocol.iterator_step_value(st, rec) {
-    #(None, st) -> group_by_finish(st, groups, list.reverse(order))
-    #(Some(item), st) -> {
-      use kv, st <- iter_protocol.or_close(st, rec.iterator, fn(st) {
-        rt_call.call(st, callback, mk_undefined(), [
-          item,
-          mk_int(index),
-        ])
-      })
-      let key = js_to_map_key(kv)
-      let #(groups, order) = case dict.get(groups, key) {
-        Ok(members) -> #(dict.insert(groups, key, [item, ..members]), order)
-        Error(Nil) -> #(dict.insert(groups, key, [item]), [key, ..order])
-      }
-      map_group_by_loop(st, rec, callback, index + 1, groups, order)
-    }
+  let call = rt_call.prepare_call(st, callback, mk_undefined())
+  let #(walk, st) = iter_protocol.walk(st, items)
+  let #(walk, steps, held, st) = elements.keyed_array(st, walk, with: call)
+  let watch = rt_gc.watch(st)
+  let #(#(held, _steps), st) = {
+    use st, held, item, k <- iter_protocol.walk_on_through(
+      st,
+      walk,
+      adds: 2,
+      held:,
+      steps:,
+      watch:,
+    )
+    let #(key, st) = call(st, [item, mk_int(k)])
+    #([item, key, ..held], st)
   }
-}
-
-fn group_by_finish(
-  st: Agent,
-  groups: dict.Dict(MapKey, List(JsVal)),
-  order: List(MapKey),
-) -> #(JsVal, Agent) {
-  let array_proto = st.realm.array.prototype
-  let #(entries, st) =
-    list.fold(order, #(ordered_entries.new(), st), fn(acc, key) {
-      let #(entries, st) = acc
-      let members = dict.get(groups, key) |> result.unwrap([])
-      let #(arr_h, st) =
-        common.alloc_array(st, list.reverse(members), array_proto)
-      #(ordered_entries.insert(entries, key, mk_object(arr_h)), st)
-    })
+  let groups = helpers.grouped(held, js_to_map_key)
+  let #(entries, st) = {
+    use #(entries, st), #(key, members) <- list.fold(groups, #([], st))
+    let #(arr, st) = realm_ops.new_array(st, members)
+    #([#(key, arr), ..entries], st)
+  }
+  let entries = ordered_entries.from_list(list.reverse(entries))
   let #(map_h, st) =
     realm_ops.alloc_object(st, MapObj(entries:), st.realm.map.prototype)
   #(mk_object(map_h), st)
@@ -325,31 +310,9 @@ fn map_for_each(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use cb <- helpers.require_callable(st, cb, fn() {
     rt_val.type_of(st, cb) <> " is not a function"
   })
-  map_for_each_loop(st, map, 0, cb, this_arg, this)
-}
-
-fn map_for_each_loop(
-  st: Agent,
-  map: MapHandle,
-  cursor: Int,
-  cb: JsVal,
-  this_arg: JsVal,
-  map_this: JsVal,
-) -> #(JsVal, Agent) {
-  let store = read_map_store(st, map)
-  case ordered_entries.next_from(store, cursor) {
-    None -> #(mk_undefined(), st)
-    Some(#(next_cursor, map_key, val)) -> {
-      let original_key = map_key_to_js(map_key)
-      let #(_result, st) =
-        rt_call.call(st, cb, this_arg, [
-          val,
-          original_key,
-          map_this,
-        ])
-      map_for_each_loop(st, map, next_cursor, cb, this_arg, map_this)
-    }
-  }
+  let call = rt_call.prepare_element_call(st, cb, this_arg)
+  let st = collections.each(st, map.handle, call, this, rt_gc.watch(st))
+  #(mk_undefined(), st)
 }
 
 fn map_get_size(st: Agent, this: JsVal) -> #(JsVal, Agent) {
