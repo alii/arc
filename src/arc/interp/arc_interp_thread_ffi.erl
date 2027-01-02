@@ -625,6 +625,7 @@ maker(Pc, Depth, Ops) ->
 moves(Op) ->
     case Op of
         {push_const, _} -> {0, 1};
+        {array_of_constants, _} -> {0, 1};
         {get_local, _} -> {0, 1};
         {get_env, _} -> {0, 1};
         {get_boxed, _} -> {0, 1};
@@ -966,6 +967,7 @@ makes(Op) ->
         new_object_with -> true;
         new_object_shaped -> true;
         array_from -> true;
+        array_of_constants -> true;
         array_from_with_holes -> true;
         array_from_items -> true;
         call_spread -> true;
@@ -1667,6 +1669,16 @@ op({array_from, Count}, Pc, S, X) ->
                 {Items, St1} = popped(Count, St, []),
                 ?ARRAY(arc_tree_array_ffi:from_list(Items), St1)
             end)
+    end;
+op({array_of_constants, Items}, Pc, S, X) ->
+    N = ?ON(c),
+    case arc_tree_array_ffi:size(Items) > 64 of
+        true ->
+            ?PUSHING(S, begin
+                {Array, A1} = arc_rt_store_ffi:new_array_of(A, Items),
+                ?GO(N, Array, St, A1)
+            end);
+        false -> ?PUSHING(S, ?ARRAY(Items, St))
     end;
 op(spread_arguments, Pc, S, X) ->
     N = ?ON(c),

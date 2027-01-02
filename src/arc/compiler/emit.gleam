@@ -18,6 +18,7 @@ import arc/compiler/scope.{
   GlobalLexical, LetBinding, LocalLexical, ParamBinding, ToGlobal, ToHolder,
   VarBinding, root_scope_id,
 }
+import arc/internal/tree_array
 import arc/module/summary
 import arc/parser/ast
 import arc/parser/regex
@@ -3899,14 +3900,19 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
     ast.OptionalMemberExpression(..) | ast.OptionalCallExpression(..) ->
       emit_chain_root(e, expr)
 
-    ast.ArrayExpression(_, elements) -> {
-      use #(count, holes, e) <- result.map(emit_elements(e, elements))
-      emit_op(e, case ast_util.has_spread_element(elements), holes {
-        False, [] -> opcode.ArrayFrom(count)
-        True, [] -> opcode.ArrayFromItems(count)
-        _, _ -> opcode.ArrayFromWithHoles(count:, holes:)
-      })
-    }
+    ast.ArrayExpression(_, elements) ->
+      case list.try_map(elements, constant_element) {
+        Ok([_, ..] as values) ->
+          Ok(emit_op(e, opcode.ArrayOfConstants(tree_array.from_list(values))))
+        Ok([]) | Error(Nil) -> {
+          use #(count, holes, e) <- result.map(emit_elements(e, elements))
+          emit_op(e, case ast_util.has_spread_element(elements), holes {
+            False, [] -> opcode.ArrayFrom(count)
+            True, [] -> opcode.ArrayFromItems(count)
+            _, _ -> opcode.ArrayFromWithHoles(count:, holes:)
+          })
+        }
+      }
 
     ast.FunctionExpression(_, name, params, body, is_generator, is_async) ->
       emit_function_closure(
@@ -4843,6 +4849,22 @@ fn emit_computed_method_property(
   Emitter(..e, code: list.append(key_code, e.code))
   |> emit_op(opcode.Swap)
   |> emit_op(opcode.DefineFieldComputed)
+}
+
+fn constant_element(element: Option(ast.Expression)) -> Result(JsVal, Nil) {
+  element |> option.then(constant) |> option.to_result(Nil)
+}
+
+fn constant(expr: ast.Expression) -> Option(JsVal) {
+  case expr {
+    ast.NumberLiteral(_, value) -> Some(const_fold.number_const(value))
+    ast.BigIntLiteral(value:, ..) -> Some(mk_bigint(value))
+    ast.StringLiteral(_, value) -> Some(mk_string(unshared(value)))
+    ast.BooleanLiteral(_, value) -> Some(mk_bool(value))
+    ast.NullLiteral(_) -> Some(mk_null())
+    ast.UnaryExpression(_, op, arg) -> const_fold.fold_unary(op, arg)
+    _ -> None
+  }
 }
 
 // leaves the values of each element but a hole, which are one item of the stack
