@@ -107,23 +107,7 @@ call(3, Site, {none, _}) ->
         [Y, X, Fn | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, Y, T], undefined)
     end;
-call(0, Site, {known, Place, Id}) ->
-    ?FN -> call_same(T, St, ?ENV, Site, [], undefined, Place, Id) end;
-call(1, Site, {known, Place, Id}) ->
-    ?FN ->
-        [Fn | St1] = St,
-        call_same(Fn, St1, ?ENV, Site, [T], undefined, Place, Id)
-    end;
-call(2, Site, {known, Place, Id}) ->
-    ?FN ->
-        [X, Fn | St1] = St,
-        call_same(Fn, St1, ?ENV, Site, [X, T], undefined, Place, Id)
-    end;
-call(3, Site, {known, Place, Id}) ->
-    ?FN ->
-        [Y, X, Fn | St1] = St,
-        call_same(Fn, St1, ?ENV, Site, [X, Y, T], undefined, Place, Id)
-    end;
+call(Arity, Site, {known, Place, Id}) when Arity =< 3 -> known(Arity, Site, Place, Id);
 call(0, Site, {builtin, Place, Id, Token}) ->
     ?FN -> ?CALL_BUILTIN(T, St, [], undefined) end;
 call(1, Site, {builtin, Place, Id, Token}) ->
@@ -164,26 +148,8 @@ call_method(3, Site, {none, _}) ->
         [Y, X, Fn, This | St1] = St,
         call(Fn, St1, ?ENV, Site, [X, Y, T], This)
     end;
-call_method(0, Site, {known, Place, Id}) ->
-    ?FN ->
-        [This | St1] = St,
-        call_same(T, St1, ?ENV, Site, [], This, Place, Id)
-    end;
-call_method(1, Site, {known, Place, Id}) ->
-    ?FN ->
-        [Fn, This | St1] = St,
-        call_same(Fn, St1, ?ENV, Site, [T], This, Place, Id)
-    end;
-call_method(2, Site, {known, Place, Id}) ->
-    ?FN ->
-        [X, Fn, This | St1] = St,
-        call_same(Fn, St1, ?ENV, Site, [X, T], This, Place, Id)
-    end;
-call_method(3, Site, {known, Place, Id}) ->
-    ?FN ->
-        [Y, X, Fn, This | St1] = St,
-        call_same(Fn, St1, ?ENV, Site, [X, Y, T], This, Place, Id)
-    end;
+call_method(Arity, Site, {known, Place, Id}) when Arity =< 3 ->
+    known_method(Arity, Site, Place, Id);
 call_method(1, Site, {builtin, Place, Id, {math_n, math_floor = Which} = Token}) ->
     ?MATH(T, floor(T));
 call_method(1, Site, {builtin, Place, Id, {math_n, math_ceil = Which} = Token}) ->
@@ -373,19 +339,62 @@ settled(A, Fn, #s_closure{template = Template} = Closure) ->
         false -> ?CORE:completed(A1, Fn, Closure#s_closure{template = Threaded})
     end.
 
-%% call/21 when it is likely the callee known as Id
-call_same(Fn, St, ?ENV, Site, Args, This, Place, Id) ->
-    case Fn of
-        Same when ?IS_HANDLE(Same) ->
-            ?STAY,
-            ?KNOWN_CALLEE(Place, Id, Same, Takes,
-                          case ?BOUND_THIS(Takes, This) of
-                              miss -> call_general(Fn, St, ?ENV, Site, Args, This);
-                              Recv -> ?ENTER(Fn, Recv)
-                          end,
-                          ?CALL_ANY);
-        _ -> call_general(Fn, St, ?ENV, Site, Args, This)
-    end.
+%% call/21 when it is likely the callee known as Id at Place, with the frame to come back
+%% to picked before
+-define(CALL_KNOWN(Saved, Fn, St, Args, This, IsThis),
+        case element(Place, ?CALLEES(A)) of
+            {Id, Fn, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsThis ->
+                case F of
+                    #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
+                      when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH ->
+                        Entry(This, Args, ?CALLEE_FRAME(Saved, Depth + 1), Env, A, ?NEAR, Table, Fn,
+                              Home, undefined, Start);
+                    _ -> call(Fn, St, ?ENV, Site, Args, This)
+                end;
+            _ -> call(Fn, St, ?ENV, Site, Args, This)
+        end).
+-define(CALLS_KNOWN(Mode, Saved),
+known(0, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    ?FN -> ?CALL_KNOWN(Saved, T, St, [], undefined, Takes =:= as_given) end;
+known(1, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [Fn | St], ?ENV) -> ?CALL_KNOWN(Saved, Fn, St, [T], undefined, Takes =:= as_given) end;
+known(2, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [X, Fn | St], ?ENV) ->
+        ?CALL_KNOWN(Saved, Fn, St, [X, T], undefined, Takes =:= as_given)
+    end;
+known(3, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [Y, X, Fn | St], ?ENV) ->
+        ?CALL_KNOWN(Saved, Fn, St, [X, Y, T], undefined, Takes =:= as_given)
+    end).
+-define(CALLS_KNOWN_METHOD(Mode, Saved),
+known_method(0, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [This | St], ?ENV) ->
+        ?CALL_KNOWN(Saved, T, St, [], This, ?GIVEN(Takes, This))
+    end;
+known_method(1, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [Fn, This | St], ?ENV) ->
+        ?CALL_KNOWN(Saved, Fn, St, [T], This, ?GIVEN(Takes, This))
+    end;
+known_method(2, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [X, Fn, This | St], ?ENV) ->
+        ?CALL_KNOWN(Saved, Fn, St, [X, T], This, ?GIVEN(Takes, This))
+    end;
+known_method(3, {Next, Pc1, _, Mode} = Site, Place, Id) ->
+    fun(T, [Y, X, Fn, This | St], ?ENV) ->
+        ?CALL_KNOWN(Saved, Fn, St, [X, Y, T], This, ?GIVEN(Takes, This))
+    end).
+%% whether a function gets This as it is
+-define(GIVEN(Takes, This), Takes =:= as_given orelse Takes =:= coerced andalso ?IS_HANDLE(This)).
+
+?CALLS_KNOWN(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
+?CALLS_KNOWN(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
+?CALLS_KNOWN(?KEEP_ALL_REGS, ?SAVED_ALL_REGS(any_value, Next, Pc1));
+known(Arity, Site, _, _) -> call(Arity, Site, {none, 0}).
+
+?CALLS_KNOWN_METHOD(?KEEP_PLAIN, ?SAVED_PLAIN(any_value, Next, Pc1));
+?CALLS_KNOWN_METHOD(?KEEP_REGS, ?SAVED_REGS(any_value, Next, Pc1));
+?CALLS_KNOWN_METHOD(?KEEP_ALL_REGS, ?SAVED_ALL_REGS(any_value, Next, Pc1));
+known_method(Arity, Site, _, _) -> call_method(Arity, Site, {none, 0}).
 
 %% what ?KNOWN_CALLEE needs of a function past its number, {} before its first call
 %% has compiled it, or none when calls of it aren't plain

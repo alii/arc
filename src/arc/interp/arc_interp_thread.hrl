@@ -375,46 +375,40 @@
 -define(CALLEE_FRAME(ReturnTo, Depth),
         #frame{func = Template, unit = Unit, return_to = ReturnTo, began = Began,
                depth = Depth, try_stack = [], call_args = [], eval_env = ?NONE}).
+-define(SAVED_PLAIN(Expects, Next, Pc1),
+        #saved_thread{caller = F, pc = Pc1, stack = St, locals = L,
+                      expects = Expects, next = Next, code = C}).
+-define(SAVED_REGS(Expects, Next, Pc1),
+        #saved_regs{caller = F, pc = Pc1, stack = St, locals = L,
+                    expects = Expects, next = Next, code = C, ?FEW_REGS}).
+-define(SAVED_ALL_REGS(Expects, Next, Pc1),
+        #saved_all_regs{caller = F, pc = Pc1, stack = St, locals = L,
+                        expects = Expects, next = Next, code = C, ?ALL_REGS}).
 -define(SAVED(Expects),
         (case ?MODE band (?KEEP_NOTHING - 1) of
-             ?KEEP_PLAIN ->
-                 #saved_thread{caller = F, pc = ?PC1, stack = St, locals = L,
-                               expects = Expects, next = ?NEXT, code = C};
-             ?KEEP_REGS ->
-                 #saved_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                             expects = Expects, next = ?NEXT, code = C,
-                             ?FEW_REGS};
-             _ ->
-                 #saved_all_regs{caller = F, pc = ?PC1, stack = St, locals = L,
-                                 expects = Expects, next = ?NEXT, code = C,
-                                 ?ALL_REGS}
+             ?KEEP_PLAIN -> ?SAVED_PLAIN(Expects, ?NEXT, ?PC1);
+             ?KEEP_REGS -> ?SAVED_REGS(Expects, ?NEXT, ?PC1);
+             _ -> ?SAVED_ALL_REGS(Expects, ?NEXT, ?PC1)
          end)).
 
 -define(CALLEES(A), A#agent.store#store.callees).
 
-%% the callee known as Id at Place when that is still there, and else is Other
--define(KNOWN_CALLEE(Place, Id, H, Takes, Enter, Other),
-        (case F of
-             #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
-               when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
-                    ?MODE < ?KEEP_NOTHING ->
-                 case element(Place, ?CALLEES(A)) of
-                     {Id, H, Takes, Template, Env, Home, Realm, Unit, Entry, Start, Table} ->
-                         Enter;
-                     _ -> Other
-                 end;
-             _ -> Other
-         end)).
-%% as that, for the method known as Id at Place: Slow when no longer found there, and
-%% Fast when it is but takes more than entering it
--define(KNOWN_METHOD(IsAt, Place, Id, Enter, Fast, Slow),
+%% calls the method known as Id at Place from a site of Next, Pc1 and Mode: Slow when it
+%% is no longer found there, and Fast when it is but takes more than entering it
+-define(CALL_METHOD(IsAt, Place, Id, Fast, Slow),
         (case element(Place, ?CALLEES(A)) of
              {Id, _, _, Template, Env, Home, Realm, Unit, Entry, Start, Table} when IsAt ->
                  case F of
                      #frame{began = Began, depth = Depth, unit = #unit{realm = Realm}}
                        when is_integer(Depth), 0 =< Depth, Depth < ?MAX_CALL_DEPTH,
-                            ?MODE < ?KEEP_NOTHING ->
-                         Enter;
+                            Mode < ?KEEP_NOTHING ->
+                         Saved = case Mode of
+                             ?KEEP_REGS -> ?SAVED_REGS(any_value, Next, Pc1);
+                             ?KEEP_PLAIN -> ?SAVED_PLAIN(any_value, Next, Pc1);
+                             _ -> ?SAVED_ALL_REGS(any_value, Next, Pc1)
+                         end,
+                         Entry(Recv, Args, ?CALLEE_FRAME(Saved, Depth + 1), Env, A, ?NEAR1, Table,
+                               Method, Home, undefined, Start);
                      _ -> Fast
                  end;
              {Id, _} when IsAt -> Fast;
@@ -422,9 +416,5 @@
                  ?CALLS:call_native(Method, St, ?ENV1, Site, Args, Recv, Token);
              _ -> Slow
          end)).
-%% runs that callee, in the caller's own run
--define(ENTER(Fn, This),
-        Entry(This, Args, ?CALLEE_FRAME(?SAVED(any_value), Depth + 1), Env, A, ?NEAR1, Table, Fn,
-              Home, undefined, Start)).
 
 -endif.

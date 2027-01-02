@@ -321,10 +321,10 @@ call_missed(Recv, St, ?ENV, Site, Args, K) ->
             _ -> Walk(Recv, St, ?ENV1, More, Id, K, ?CELLS(A), Above, ?MAX_PROTO_HOPS)
         end).
 -define(CALL_ON_KNOWN,
-        ?ON_KNOWN(?KNOWN_METHOD(P =:= At, Place, Id1, ?ENTER(Method, Recv),
-                                ?CALLS:call(Method, St, ?ENV1, Site, Args, Recv),
-                                ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED,
-                                          ?CALL_MISSED)),
+        ?ON_KNOWN(?CALL_METHOD(P =:= At, Place, Id1,
+                               ?CALLS:call(Method, St, ?ENV1, Site, Args, Recv),
+                               ?ON_ABOVE(call_walk_hashed, ?CALL_MORE, ?CALL_FOUND, ?CALL_MISSED,
+                                         ?CALL_MISSED)),
                   call(Recv, St, ?ENV1, ?CALL_MORE, Id, K))).
 -define(GET_ON_KNOWN,
         ?ON_KNOWN(case element(Place, ?CALLEES(A)) of
@@ -533,7 +533,8 @@ field_call({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, Site)
         this -> fun(Recv, St, ?ENV) -> ?ON_THIS(?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end;
         _ -> fun(Recv, St, ?ENV) -> ?ON_UNSHAPED(Is, ?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW) end
     end;
-field_call({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, Site) when ?IS_SITE(Site) ->
+field_call({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, {Next, Pc1, _, Mode} = Site)
+  when ?IS_SITE(Site) ->
     Args = [],
     fun(Recv, St, ?ENV) -> ?CALL_ON_KNOWN end;
 field_call({_, Id, _} = K, _, Site) when ?ID_IS_EXACT(Id), ?IS_SITE(Site) ->
@@ -577,7 +578,7 @@ field_call1({_, Id, _} = K, {Is, At, {Method, Place, Id1}}, J, Site)
                 ?WITH_ARG(?ON_UNSHAPED(Is, ?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW))
             end
     end;
-field_call1({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, J, Site)
+field_call1({_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, J, {Next, Pc1, _, Mode} = Site)
   when ?IS_PLACE(J), ?IS_SITE(Site) ->
     fun(Recv, St, ?ENV) -> ?WITH_ARG(?CALL_ON_KNOWN) end;
 field_call1({_, Id, _} = K, _, J, Site) when ?ID_IS_EXACT(Id), ?IS_PLACE(J), ?IS_SITE(Site) ->
@@ -625,7 +626,8 @@ local_field_call(I, {_, Id, _} = K, {Is, At, {Method, Place, Id1}}, S, Site)
                 ?ON_UNSHAPED(Is, ?CALLS_KNOWN(?CALL_SLOW), ?CALL_SLOW)
             end)
     end;
-local_field_call(I, {_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, S, Site)
+local_field_call(I, {_, Id, _} = K, {Seen, At, {Method, Place, Id1}}, S,
+                 {Next, Pc1, _, Mode} = Site)
   when ?IS_PLACE(I), ?IS_SITE(Site) ->
     Args = [],
     ?PUSHING(S, begin Recv = ?RD(I), ?CALL_ON_KNOWN end);
