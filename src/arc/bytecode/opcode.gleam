@@ -1,6 +1,7 @@
 import arc/bytecode/binop
 import arc/bytecode/key.{type PropertyKey}
 import arc/compiler/scope.{type Holder, type VisibleName, VisibleName}
+import arc/internal/tree_array.{type TreeArray}
 import arc/internal/tuple_array.{type TupleArray}
 import arc/rt/wire.{type JsVal}
 import gleam/int
@@ -129,6 +130,8 @@ pub type Op {
   // [src, key_n .. key_1] -> [rest_obj]
   ObjectRestCopy(excluded_count: Int)
   ArrayFrom(count: Int)
+  // an array of constants. Each that this makes shares them until it is written to
+  ArrayOfConstants(items: TreeArray(JsVal))
 
   // ...iterable leaves all its values as one item of the stack, which the ops
   // with a count of items below take apart. [iterable] -> [values], then on to

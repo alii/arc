@@ -4,16 +4,16 @@ import arc/bytecode/key.{type PropertyKey, Index, Symbol, named}
 import arc/bytecode/names
 import arc/bytecode/opcode.{
   type Op, ApplyArguments, ArrayFrom, ArrayFromItems, ArrayFromWithHoles,
-  AsyncLoopNext, AsyncLoopObject, AsyncLoopTake, AsyncYield, AsyncYieldStarNext,
-  AsyncYieldStarResume, Await, BinOp, BinOpConst, BinOpConstPut, BinOpLocal,
-  BinOpLocalConst, BinOpLocalField, BinOpLocalLocal, BinOpLocalLocalPut,
-  BinOpLocalPut, BinOpPut, BoxGrouped, BoxLocal, BoxLocals, Call,
-  CallConstructor, CallConstructorSpread, CallEval, CallMethod, CallMethodSpread,
-  CallNew, CallSpread, CmpConstJump, CmpJump, CmpLocalConstJump,
-  CmpLocalLocalJump, CompileSelf, CreateArguments, CreateRestArray, DecLocal,
-  DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex, DeclareGlobalVar,
-  DefineAccessor, DefineAccessorComputed, DefineField, DefineFieldComputed,
-  DefineLocalConstField, DefineMethod, DefineMethodComputed,
+  ArrayOfConstants, AsyncLoopNext, AsyncLoopObject, AsyncLoopTake, AsyncYield,
+  AsyncYieldStarNext, AsyncYieldStarResume, Await, BinOp, BinOpConst,
+  BinOpConstPut, BinOpLocal, BinOpLocalConst, BinOpLocalField, BinOpLocalLocal,
+  BinOpLocalLocalPut, BinOpLocalPut, BinOpPut, BoxGrouped, BoxLocal, BoxLocals,
+  Call, CallConstructor, CallConstructorSpread, CallEval, CallMethod,
+  CallMethodSpread, CallNew, CallSpread, CmpConstJump, CmpJump,
+  CmpLocalConstJump, CmpLocalLocalJump, CompileSelf, CreateArguments,
+  CreateRestArray, DecLocal, DeclareEvalVar, DeclareGlobalFn, DeclareGlobalLex,
+  DeclareGlobalVar, DefineAccessor, DefineAccessorComputed, DefineField,
+  DefineFieldComputed, DefineLocalConstField, DefineMethod, DefineMethodComputed,
   DefinePrivateAccessor, DefinePrivateField, DefinePrivateMethod, DeleteElem,
   DeleteField, DeleteGlobalVar, Dup, DynamicImport, DynamicImportDefer,
   DynamicImportSource, ForInNext, ForInStart, GetAsyncIterator, GetBoxed,
@@ -404,6 +404,7 @@ pub fn step(state: State, op: Op) -> Result(State, StepExit) {
     | Gosub(..)
     | PopTry
     | ArrayFrom(..)
+    | ArrayOfConstants(..)
     | GetElemLocals(..)
     | Call(..)
     | CallMethod(..)
