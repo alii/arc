@@ -595,8 +595,8 @@ pub fn to_number_general(st: Agent, v: JsVal) -> #(JsNum, Agent) {
     KBool(False) -> #(JInt(0), st)
     KNull -> #(JInt(0), st)
     KUndef -> #(JNan, st)
-    KBig(_) -> throw_type_error(st, "Cannot convert BigInt to number")
-    KSym(_) -> throw_type_error(st, "Cannot convert Symbol to number")
+    KBig(_) -> throw_type_error(st, "Cannot convert a BigInt value to a number")
+    KSym(_) -> throw_type_error(st, "Cannot convert a Symbol value to a number")
     KHandle(_) -> {
       let #(prim, st) = to_primitive(st, v, HintNumber)
       to_number(st, prim)
@@ -615,7 +615,7 @@ pub fn to_numeric(st: Agent, v: JsVal) -> #(JsVal, Agent) {
     KBool(False) -> #(mk_int(0), st)
     KNull -> #(mk_int(0), st)
     KUndef -> #(mk_number(JNan), st)
-    KSym(_) -> throw_type_error(st, "Cannot convert Symbol to number")
+    KSym(_) -> throw_type_error(st, "Cannot convert a Symbol value to a number")
     KHandle(_) -> {
       let #(prim, st) = to_primitive(st, v, HintNumber)
       to_numeric(st, prim)
@@ -637,8 +637,18 @@ pub fn to_bigint(st: Agent, v: JsVal) -> #(Int, Agent) {
         // bad string is syntaxerror not typeerror
         None -> throw_syntax_error(st, "Cannot convert " <> s <> " to a BigInt")
       }
-    KNum(_) -> throw_type_error(st, "Cannot convert a Number to a BigInt")
-    KSym(_) -> throw_type_error(st, "Cannot convert a Symbol to a BigInt")
+    KNum(n) ->
+      throw_type_error(
+        st,
+        "Cannot convert " <> jsnum_to_string(n) <> " to a BigInt",
+      )
+    KSym(symbol) ->
+      throw_type_error(
+        st,
+        "Cannot convert "
+          <> types.symbol_descriptive_string(symbol)
+          <> " to a BigInt",
+      )
     KNull -> throw_type_error(st, "Cannot convert null to a BigInt")
     KUndef -> throw_type_error(st, "Cannot convert undefined to a BigInt")
     KHandle(_) | KTdz -> panic as "ToBigInt: ToPrimitive returned non-primitive"
@@ -689,22 +699,40 @@ pub fn to_length_general(st: Agent, v: JsVal) -> #(Int, Agent) {
 
 // §7.1.22 toindex, rangeerror outside [0, 2^53-1]
 pub fn to_index(st: Agent, v: JsVal, err_msg: String) -> #(Int, Agent) {
+  use _number <- to_index_naming(st, v)
+  err_msg
+}
+
+fn index_out_of_range(
+  st: Agent,
+  num: JsNum,
+  message: fn(String) -> String,
+) -> a {
+  throw_range_error(st, message(jsnum_to_string(num)))
+}
+
+/// to_index, where the message may quote the number that was out of range
+pub fn to_index_naming(
+  st: Agent,
+  v: JsVal,
+  message: fn(String) -> String,
+) -> #(Int, Agent) {
   case classify(v) {
     KUndef -> #(0, st)
     _ -> {
       let #(num, st) = to_number(st, v)
       case num {
         JNan -> #(0, st)
-        JPosInf | JNegInf -> throw_range_error(st, err_msg)
+        JPosInf | JNegInf -> index_out_of_range(st, num, message)
         JInt(i) ->
           case i < 0 || i > limits.max_safe_integer {
-            True -> throw_range_error(st, err_msg)
+            True -> index_out_of_range(st, num, message)
             False -> #(i, st)
           }
         JFloat(f) -> {
           let i = float_to_int(f)
           case i < 0 || i > limits.max_safe_integer {
-            True -> throw_range_error(st, err_msg)
+            True -> index_out_of_range(st, num, message)
             False -> #(i, st)
           }
         }

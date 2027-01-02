@@ -184,6 +184,7 @@ test-bad-unicode.js
 test-beforeexit-event-exit.js
 test-broadcastchannel-custom-inspect.js
 test-btoa-atob.js
+test-buffer-alloc.js
 test-buffer-arraybuffer.js
 test-buffer-ascii.js
 test-buffer-badhex.js

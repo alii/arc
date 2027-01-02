@@ -326,7 +326,10 @@ fn decode_to_new(
 fn alloc_from_bytes(st: Agent, bytes: BitArray) -> #(JsVal, Agent) {
   let len = bit_array.byte_size(bytes)
   use <- bool.lazy_guard(len > limits.max_buffer_byte_length, fn() {
-    rt_val.throw_range_error(st, "Invalid typed array length")
+    rt_val.throw_range_error(
+      st,
+      "Invalid typed array length: " <> int.to_string(len),
+    )
   })
   alloc_uint8_array(st, Bytes(bytes: buffer.kept(bytes), max_byte_length: None))
 }

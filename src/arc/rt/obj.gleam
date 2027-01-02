@@ -686,7 +686,8 @@ pub fn set_proto_fail_message(fail: SetProtoFail) -> String {
     NotExtensible -> "Cannot set prototype of a non-extensible object"
     Cyclic -> "Cyclic __proto__ value"
     Immutable -> "Immutable prototype object cannot have its prototype set"
-    TrapRefused -> "'setPrototypeOf' on proxy: trap returned falsish"
+    TrapRefused ->
+      "'setPrototypeOf' on proxy: trap returned falsish for property 'undefined'"
   }
 }
 
@@ -2631,13 +2632,26 @@ fn proxy_trap(st: Agent, p: Proxy, name: String) -> #(Option(JsVal), Agent) {
       case rt_val.is_callable(st, trap) {
         True -> #(Some(trap), st)
         False ->
-          rt_val.throw_type_error(
-            st,
-            "'" <> name <> "' trap of proxy handler is not a function",
-          )
+          rt_val.throw_type_error(st, not_a_trap(st, trap, name, p.handler))
       }
     }
   }
+}
+
+/// what v8 says of a handler whose trap isn't a function
+pub fn not_a_trap(
+  st: Agent,
+  trap: JsVal,
+  name: String,
+  handler: Handle,
+) -> String {
+  "'"
+  <> value_text(st, trap)
+  <> "' returned for property '"
+  <> name
+  <> "' of object '"
+  <> named_object(st, handler)
+  <> "' is not a function"
 }
 
 fn call_trap(
@@ -3026,7 +3040,11 @@ fn proxy_get(
                 st,
                 "'get' on proxy: property "
                   <> key_quoted(key)
-                  <> " is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value",
+                  <> " is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '"
+                  <> value_text(st, tv)
+                  <> "' but got '"
+                  <> value_text(st, res)
+                  <> "')",
               )
           }
         Some(AccessorProperty(get: None, configurable: False, ..)) ->
@@ -3196,18 +3214,14 @@ fn proxy_own_keys(st: Agent, p: Proxy) -> #(List(ObjectKey), Agent) {
       use <- lazy_guard_found(missing(nonconf), fn(k) {
         rt_val.throw_type_error(
           st,
-          "'ownKeys' on proxy: trap result did not include "
-            <> key_quoted(k)
-            <> ", a non-configurable key of the proxy target",
+          "'ownKeys' on proxy: trap result did not include " <> key_quoted(k),
         )
       })
       use <- bool.guard(ext, #(keys, st))
       use <- lazy_guard_found(missing(conf), fn(k) {
         rt_val.throw_type_error(
           st,
-          "'ownKeys' on proxy: trap result did not include "
-            <> key_quoted(k)
-            <> ", a key of the non-extensible proxy target",
+          "'ownKeys' on proxy: trap result did not include " <> key_quoted(k),
         )
       })
       case list.find(keys, fn(k) { !list.contains(target_keys, k) }) {
@@ -3303,7 +3317,7 @@ fn gather_keys_via_get(
     None ->
       rt_val.throw_type_error(
         st,
-        "'ownKeys' on proxy: trap returned a non-String, non-Symbol key",
+        value_text(st, item) <> " is not a valid property name",
       )
   }
 }
@@ -3802,6 +3816,28 @@ pub fn why_not_deleted(st: Agent, h: Handle, key: ObjectKey) -> String {
       <> key_text(key)
       <> "' of "
       <> named_object(st, h)
+  }
+}
+
+/// a value as v8 writes it in its errors. Runs nothing of the program's
+pub fn value_text(st: Agent, v: JsVal) -> String {
+  case types.classify(v) {
+    KHandle(h) -> named_object(st, h)
+    types.KStr(text) -> text
+    types.KNum(number) -> rt_val.jsnum_to_string(number)
+    types.KBig(number) -> int.to_string(number)
+    types.KSym(symbol) -> types.symbol_descriptive_string(symbol)
+    types.KBool(True) -> "true"
+    types.KBool(False) -> "false"
+    KUndef | KNull | types.KTdz -> rt_val.nullish_label(v)
+  }
+}
+
+/// why an object can still get new properties
+pub fn why_not_prevented(st: Agent, h: Handle) -> String {
+  case is_proxy(st, h) {
+    True -> "'preventExtensions' on proxy: trap returned falsish"
+    False -> "Cannot prevent extensions"
   }
 }
 

@@ -116,15 +116,10 @@ fn construct(
     },
   )
   let #(offset, st) =
-    rt_val.to_index(st, arg_at(args, 1), "Invalid DataView offset")
+    rt_val.to_index_naming(st, arg_at(args, 1), outside_buffer)
   let #(buf_len, resizable) = live_buffer_info(st, buf_h)
   use Nil <- helpers.guard(offset <= buf_len, fn() {
-    rt_val.throw_range_error(
-      st,
-      "Start offset "
-        <> int.to_string(offset)
-        <> " is outside the bounds of the buffer",
-    )
+    rt_val.throw_range_error(st, outside_buffer(int.to_string(offset)))
   })
   let len_arg = arg_at(args, 2)
   let #(view_len, st) = case classify(len_arg) {
@@ -134,10 +129,9 @@ fn construct(
         True -> #(None, st)
       }
     _ -> {
-      let #(view_len, st) =
-        rt_val.to_index(st, len_arg, "Invalid DataView length")
+      let #(view_len, st) = rt_val.to_index_naming(st, len_arg, invalid_length)
       use Nil <- helpers.guard(offset + view_len <= buf_len, fn() {
-        rt_val.throw_range_error(st, "Invalid DataView length")
+        rt_val.throw_range_error(st, invalid_length(int.to_string(view_len)))
       })
       #(Some(view_len), st)
     }
@@ -250,6 +244,16 @@ fn require_mutable_buffer(st: Agent, buf: Handle) -> Nil {
   }
 }
 
+const outside_view = "Offset is outside the bounds of the DataView"
+
+fn outside_buffer(offset: String) -> String {
+  "Start offset " <> offset <> " is outside the bounds of the buffer"
+}
+
+fn invalid_length(length: String) -> String {
+  "Invalid DataView length " <> length
+}
+
 fn view_and_index(
   st: Agent,
   this: JsVal,
@@ -257,7 +261,7 @@ fn view_and_index(
 ) -> #(ViewRecord, Int, Agent) {
   let view = require_data_view(st, this)
   let #(get_index, st) =
-    rt_val.to_index(st, first_arg_or_undefined(args), "Invalid DataView offset")
+    rt_val.to_index(st, first_arg_or_undefined(args), outside_view)
   #(view, get_index, st)
 }
 
@@ -270,7 +274,7 @@ fn checked_view_offset(
 ) -> Int {
   let size = view_size(st, view)
   use Nil <- helpers.guard(get_index + elem_size <= size, fn() {
-    rt_val.throw_range_error(st, "Offset is outside the bounds of the DataView")
+    rt_val.throw_range_error(st, outside_view)
   })
   view.byte_offset + get_index
 }

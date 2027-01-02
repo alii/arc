@@ -629,7 +629,7 @@ fn alloc_with_length(
   let size = typed_array_bytes.elem_size(kind)
   let byte_len = len * size
   use <- bool.lazy_guard(byte_len > limits.max_buffer_byte_length, fn() {
-    rt_val.throw_range_error(st, "Invalid typed array length")
+    rt_val.throw_range_error(st, invalid_length(int.to_string(len)))
   })
   alloc_fresh_typed_array(
     st,
@@ -649,7 +649,8 @@ fn alloc_holding(
 ) -> #(FreshTypedArray, Agent) {
   let byte_len = bit_array.byte_size(bytes)
   use <- bool.lazy_guard(byte_len > limits.max_buffer_byte_length, fn() {
-    rt_val.throw_range_error(st, "Invalid typed array length")
+    let len = byte_len / typed_array_bytes.elem_size(kind)
+    rt_val.throw_range_error(st, invalid_length(int.to_string(len)))
   })
   let storage = Bytes(bytes: buffer.kept(bytes), max_byte_length: None)
   let len = byte_len / typed_array_bytes.elem_size(kind)
@@ -693,7 +694,7 @@ fn from_buffer(
 ) -> #(Handle, Agent) {
   let size = typed_array_bytes.elem_size(kind)
   let #(offset_arg, len_arg) = helpers.two_args_or_undefined(rest)
-  let #(offset, st) = to_index(st, offset_arg)
+  let #(offset, st) = rt_val.to_index_naming(st, offset_arg, outside_buffer)
   use <- bool.lazy_guard(offset % size != 0, fn() {
     rt_val.throw_range_error(
       st,
@@ -727,7 +728,7 @@ fn from_buffer(
       case new_len {
         None if resizable ->
           case offset > buf_len {
-            True -> range_err("Invalid typed array offset")
+            True -> range_err(outside_buffer(int.to_string(offset)))
             False -> alloc_view(st, kind, proto, buf_h, offset, None)
           }
         None ->
@@ -741,7 +742,7 @@ fn from_buffer(
               )
             False ->
               case buf_len - offset < 0 {
-                True -> range_err("Invalid typed array length")
+                True -> range_err(outside_buffer(int.to_string(offset)))
                 False ->
                   alloc_view(
                     st,
@@ -755,7 +756,7 @@ fn from_buffer(
           }
         Some(l) ->
           case offset + l * size > buf_len {
-            True -> range_err("Invalid typed array length")
+            True -> range_err(invalid_length(int.to_string(l)))
             False -> alloc_view(st, kind, proto, buf_h, offset, Some(l))
           }
       }
@@ -807,7 +808,7 @@ fn from_typed_array(
       let size = typed_array_bytes.elem_size(kind)
       let byte_len = src_len * size
       use <- bool.lazy_guard(byte_len > limits.max_buffer_byte_length, fn() {
-        rt_val.throw_range_error(st, "Invalid typed array length")
+        rt_val.throw_range_error(st, invalid_length(int.to_string(src_len)))
       })
       let src_size = typed_array_bytes.elem_size(src_kind)
       use <- bool.lazy_guard(
@@ -904,9 +905,17 @@ fn store_array_like(
   }
 }
 
+fn invalid_length(length: String) -> String {
+  "Invalid typed array length: " <> length
+}
+
+fn outside_buffer(offset: String) -> String {
+  "Start offset " <> offset <> " is outside the bounds of the buffer"
+}
+
 // §7.1.22 toindex
 fn to_index(st: Agent, val: JsVal) -> #(Int, Agent) {
-  rt_val.to_index(st, val, "Invalid typed array length")
+  rt_val.to_index_naming(st, val, invalid_length)
 }
 
 type IntOrInf {
@@ -1038,11 +1047,7 @@ fn require_typed_array(st: Agent, this: JsVal) -> TypedArrayWitness {
           length,
         ),
       )
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Method %TypedArray%.prototype called on incompatible receiver",
-      )
+    None -> rt_val.throw_type_error(st, "this is not a typed array.")
   }
 }
 
@@ -1405,11 +1410,7 @@ fn proto_subarray(
 ) -> #(JsVal, Agent) {
   case view_of_value(st, this) {
     Some(view) -> subarray_of_view(st, this, args, view)
-    None ->
-      rt_val.throw_type_error(
-        st,
-        "Method %TypedArray%.prototype called on incompatible receiver",
-      )
+    None -> rt_val.throw_type_error(st, "this is not a typed array.")
   }
 }
 
