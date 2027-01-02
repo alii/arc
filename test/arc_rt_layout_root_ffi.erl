@@ -4,13 +4,19 @@
          slot_at/2, slot_set/3, frame/4, is_js_number/1, is_inf/1, is_str/1,
          is_nullish/1, elem_at/2, elem_write_grow/3, native_token/1, fields/1,
          named_plain/2, birth_plain/2, shaped_next/3, thread_records/0,
-         gleam_record/1, unit_site/2]).
+         gleam_record/1, unit_site/2, names_outside/2]).
 
 -compile({inline, [birth_plain/2]}).
 
 -include("arc/interp/arc_interp_thread.hrl").
 
 unit_site(Unit, Site) -> ?UNIT_SITE(Unit, Site).
+
+%% the handles below First that the cells from First on hold
+names_outside(St, First) ->
+    Cells = [arc_rt_arena_ffi:probe(Id, element(?AGENT_CELLS, St))
+             || Id <- lists:seq(First, element(?AGENT_NEXT_ID, St) - 1)],
+    [Id || Id <- arc_rt_gc_ffi:push_refs(Cells, []), Id < First].
 
 idx(<<"AGENT_SIZE">>) -> ?AGENT_SIZE;
 idx(<<"AGENT_STORE">>) -> ?AGENT_STORE;
@@ -31,6 +37,7 @@ idx(<<"STOREMETA_JSON_KEYS">>) -> ?STOREMETA_JSON_KEYS;
 idx(<<"STOREMETA_NAMES_MET">>) -> ?STOREMETA_NAMES_MET;
 idx(<<"STOREMETA_SIZE">>) -> ?STOREMETA_SIZE;
 idx(<<"STORE_GLOBAL_EPOCH">>) -> ?STORE_GLOBAL_EPOCH;
+idx(<<"REALM_TEMPLATE_OBJECTS">>) -> ?REALM_TEMPLATE_OBJECTS;
 idx(<<"REALM_OBJECT">>) -> ?REALM_OBJECT;
 idx(<<"REALM_FUNCTION">>) -> ?REALM_FUNCTION;
 idx(<<"REALM_ARRAY">>) -> ?REALM_ARRAY;

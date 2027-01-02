@@ -1,5 +1,6 @@
 import arc/bytecode/lexical
 import arc/compiler/ast_util
+import arc/compiler/compile_task
 import arc/compiler/const_fold
 import arc/compiler/scope
 import arc/compiler/scope_analysis
@@ -430,6 +431,7 @@ fn close_fn(
         // a direct eval inside it sees its names as they are laid out
         && p.scopes.unit.eval_marks == outer.scopes.unit.eval_marks
       use <- bool.guard(!waits, #(p, False))
+      compile_task.after_full_collection()
       let closed = scope_analysis.settle_closed(p.scopes)
       let #(packer, packed_at) =
         packed_syntax.add(p.unit.packer, source, function(), closed.settled)
@@ -4579,19 +4581,40 @@ fn parse_new_expression(p: Parser) -> #(Parser, ast.Expression) {
   let p2 = advance(p)
   case peek(p2) {
     Dot -> parse_call_chain(parse_new_target(advance(p2), pos_of(p)))
-    New -> parse_call_chain(parse_new_expression(p2))
     _ -> {
-      let start = pos_of(p)
-      let #(p3, callee_base) = parse_primary_expression(p2)
-      let #(p4, callee) = parse_member_chain(p3, callee_base)
-      case peek(p4) {
-        // §13.3: tagged template binds tighter than new
-        TemplateLiteral | TemplateHead -> {
-          let #(p5, tagged) = parse_member_templates(p4, callee)
-          finish_new(p5, start, tagged)
-        }
-        _ -> finish_new(p4, start, callee)
+      let #(p3, callee) = parse_new_callee(p2)
+      let has_arguments = peek(p3) == LeftParen
+      let made = finish_new(p3, pos_of(p), callee)
+      case has_arguments {
+        True -> parse_call_chain(made)
+        False -> made
       }
+    }
+  }
+}
+
+/// §13.3 MemberExpression. In `new new X(1)(2)` the first arguments are those of the
+/// inner new, and the next ones don't call what it makes but are for the outer one
+fn parse_new_callee(p: Parser) -> #(Parser, ast.Expression) {
+  let #(p2, base) = case peek(p) {
+    New -> parse_new_in_new(p)
+    _ -> parse_primary_expression(p)
+  }
+  let #(p3, callee) = parse_member_chain(p2, base)
+  case peek(p3) {
+    // §13.3: tagged template binds tighter than new
+    TemplateLiteral | TemplateHead -> parse_member_templates(p3, callee)
+    _ -> #(p3, callee)
+  }
+}
+
+fn parse_new_in_new(p: Parser) -> #(Parser, ast.Expression) {
+  let p2 = advance(p)
+  case peek(p2) {
+    Dot -> parse_new_target(advance(p2), pos_of(p))
+    _ -> {
+      let #(p3, callee) = parse_new_callee(p2)
+      finish_new(p3, pos_of(p), callee)
     }
   }
 }
@@ -4630,7 +4653,7 @@ fn finish_new(
       let #(p2, args) = parse_arguments(p)
       let new_expr =
         ast.NewExpression(callee:, arguments: args, span: span_from(start, p2))
-      parse_call_chain(#(p2, new_expr))
+      #(p2, new_expr)
     }
     _ -> #(
       p,

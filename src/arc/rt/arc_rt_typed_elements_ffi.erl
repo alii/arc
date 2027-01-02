@@ -3,7 +3,7 @@
 %% times what their bytes do
 -module(arc_rt_typed_elements_ffi).
 -export([values/2, encode/2, append/3, encode_elements/3, converted/3, reversed/2, join/5,
-         decode/3, encode_numbers/3, size_of/1, append_all/3]).
+         decode/3, encode_numbers/3, size_of/1, append_all/3, all/3, as_items/3]).
 
 -include("arc_rt_layout.hrl").
 
@@ -28,6 +28,34 @@ size_of({num_kind, Kind}) ->
         _ -> 1
     end;
 size_of({big_kind, _}) -> 8.
+
+%% every element of the typed array V when it has Len, or none
+all(St, V, Len) when ?IS_HANDLE(V) ->
+    case arc_rt_arena_ffi:get(V, element(?AGENT_CELLS, St)) of
+        Cell when ?IS_TYPED_ARRAY(Cell) ->
+            case 'arc@rt@buffer':view_bytes(St, V) of
+                {?SOME, {Kind, Bytes}} ->
+                    case byte_size(Bytes) =:= Len * size_of(Kind) of
+                        true -> {?SOME, values(Kind, Bytes)};
+                        false -> ?NONE
+                    end;
+                ?NONE -> ?NONE
+            end;
+        _ -> ?NONE
+    end;
+all(_, _, _) -> ?NONE.
+
+%% a typed array as an ordinary object with the same properties, for who goes through them.
+%% Any other object is given back as it is, and so is a typed array without its buffer
+as_items(St, Id, Cell) when ?IS_TYPED_ARRAY(Cell) ->
+    case 'arc@rt@buffer':view_bytes(St, Id) of
+        {?SOME, {Kind, Bytes}} ->
+            {?SOBJECT_TAG, _, Proto, Props, _, _} = arc_rt_store_ffi:opened(Cell),
+            Items = arc_tree_array_ffi:from_list(values(Kind, Bytes)),
+            {?SOBJECT_TAG, ?ORDINARY, Proto, Props, {?ELEMS_DENSE, Items}, true};
+        ?NONE -> Cell
+    end;
+as_items(_, _, Cell) -> Cell.
 
 %% every element, in order
 values(Kind, Bin) -> values(Kind, Bin, byte_size(Bin), ?CHUNK * size_of(Kind), []).

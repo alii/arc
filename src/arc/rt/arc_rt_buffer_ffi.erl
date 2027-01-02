@@ -6,7 +6,7 @@
 -module(arc_rt_buffer_ffi).
 -export([chunked/2, zeros/2, join/1, locate/3, read_region/3, write_region/3, update/4,
          storage/2, stored/3, element_at/5, next_element/3, number_at/3, numbers_at/3,
-         elements_from/3, is_in_bounds/2, size_of/1, with_element/6, with_number/5]).
+         elements_from/3, is_in_bounds/2, has_index/3, size_of/1, with_element/6, with_number/5]).
 
 -include("arc_rt_layout.hrl").
 -include("arc_rt_arena.hrl").
@@ -399,6 +399,21 @@ is_in_bounds(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}) ->
 is_in_bounds(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}) ->
     in_bounds(?STORAGE_AT(Cells, Buf), Kind, Offset, Len);
 is_in_bounds(_, _) -> false.
+
+%% whether a typed array has an element there now, be it a number or a bigint
+has_index(Cells, {?STYPEDARRAY_TAG, Buf, Kind, Offset, Len, _}, Idx) ->
+    Idx < Len andalso reaches(?STORAGE_AT(Cells, Buf), Kind, Offset, Len);
+has_index(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, {?SOME, Len}}, Idx) ->
+    Idx < Len andalso reaches(?STORAGE_AT(Cells, Buf), Kind, Offset, Len);
+has_index(Cells, {?TYPEDARRAYOBJ_TAG, Buf, Kind, Offset, ?NONE}, Idx) ->
+    reaches(?STORAGE_AT(Cells, Buf), Kind, Offset, Idx + 1).
+
+reaches(Storage, Kind, Offset, Len) ->
+    Size = case is_binary(Storage) of
+        true -> byte_size(Storage);
+        false -> 'arc@rt@buffer':storage_byte_size(Storage)
+    end,
+    Offset + Len * arc_rt_typed_elements_ffi:size_of(Kind) =< Size.
 
 in_bounds(Storage, {num_kind, Kind}, Offset, Len) ->
     End = Offset + (Len bsl ?SIZE_BITS(Kind)),

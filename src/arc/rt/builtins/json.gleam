@@ -32,7 +32,7 @@ pub fn init(
   st: Agent,
   object_proto: Handle,
   function_proto: Handle,
-  realm: Int,
+  realm: Handle,
 ) -> #(Handle, Agent) {
   let #(methods, st) =
     common.alloc_methods(st, function_proto, [
@@ -66,7 +66,7 @@ pub fn dispatch(
 fn json_parse(
   st: Agent,
   args: List(JsVal),
-  caller_realm: Int,
+  caller_realm: Handle,
 ) -> #(JsVal, Agent) {
   let #(json_text, st) =
     rt_val.to_wtf8(st, helpers.first_arg_or_undefined(args))

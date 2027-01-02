@@ -40,6 +40,7 @@
 -define(CALLEES_SPECIES, 3).
 -define(CALLEES_PROMISES, 4).
 -define(CALLEES_INDEXLESS, 5).
+-define(CALLEES_UNLISTED, 6).
 -define(STORE_SHAPES, 3).
 -define(STORE_NEXT_SHAPE, 4).
 -define(STORE_ICS, 5).
@@ -54,8 +55,8 @@
 -define(STOREMETA_ASYNC_CONTEXT, 13).
 -define(STOREMETA_NAMES_MET, 21).
 -define(STOREMETA_HOOKS, 22).
--define(STOREMETA_JSON_KEYS, 36).
--define(STOREMETA_SIZE, 43).
+-define(STOREMETA_JSON_KEYS, 35).
+-define(STOREMETA_SIZE, 42).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
 -define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
@@ -69,6 +70,10 @@
                  St;
              _ -> arc_rt_obj_ffi:with_free_index(St, Cells, Proto, Idx)
          end)).
+-define(IS_TYPED_ARRAY(Cell),
+        (element(1, Cell) =:= ?STYPEDARRAY_TAG
+         orelse element(1, Cell) =:= ?SOBJECT_TAG
+         andalso element(1, element(?SOBJECT_KIND, Cell)) =:= ?TYPEDARRAYOBJ_TAG)).
 %% arena marker for a freed cell id
 -define(STORE_FREE_CELL, js_free).
 
@@ -100,7 +105,8 @@
 -define(REALM_SHARED, 56).
 %% the prototype of what matchAll gives
 -define(REALM_MATCHES_PROTO, 57).
--define(REALM_SIZE, 57).
+-define(REALM_TEMPLATE_OBJECTS, 58).
+-define(REALM_SIZE, 58).
 
 %% RealmShared
 -define(REALMSHARED_OBJECT_PROTO, 2).
@@ -156,15 +162,23 @@
 -define(IS_ONE_TERM(S), (is_binary(S) orelse element(3, S) =< ?UNINDEXED_LEN)).
 %% appending moves A off the heap, into room to grow. that only pays for what
 %% looks like a long string being built up; a sized segment is a plain copy. A huge B
-%% gets that room too: more often comes after it, and room not used is never touched
+%% gets that room too: more often comes after it, and room not used is never touched.
+%% Where one is empty the other is given back itself, as the next append to a copy
+%% would have to copy it all again
 -define(HUGE_TEXT, 1048576).
 -define(JOINED(A, B),
         (case byte_size(A) of
-             JoinedSize when JoinedSize + byte_size(B) =< 64;
-                             JoinedSize < byte_size(B), byte_size(B) < ?HUGE_TEXT ->
+             0 -> B;
+             JoinedSize when JoinedSize + byte_size(B) =< 64
+                             orelse (JoinedSize < byte_size(B)
+                                     andalso byte_size(B) < ?HUGE_TEXT) ->
                  <<A:JoinedSize/binary, B/binary>>;
+             _ when byte_size(B) =:= 0 -> A;
              _ -> <<A/binary, B/binary>>
          end)).
+%% the text of an integer. erlc doesn't know that it is a binary, and then asks for its
+%% size in C
+-define(DIGITS(I), (case integer_to_binary(I) of Written when is_binary(Written) -> Written end)).
 %% a binary built by appending is off the heap, with room for more. a short one
 %% takes less on the heap
 -define(SETTLED(B),
@@ -196,6 +210,7 @@
         (case Size of
              1 -> ?ASCII_CHAR(binary:at(B, From));
              0 -> <<>>;
+             Long when Long > 64, Long =:= byte_size(B) -> B;
              %% the vm copies a shorter one by itself, and this may too
              Long when Long > 64 -> arc_bytes_ffi:part(B, From, Long);
              _ -> binary_part(B, From, Size)
@@ -445,6 +460,9 @@
 
 -define(BOUNDFN_TAG, bound_fn).
 -define(BOUNDFN_BIRTH, 7).
+-define(IS_FUNCTION_KIND(Kind),
+        (element(1, Kind) =:= ?BYTECODEFN_TAG orelse element(1, Kind) =:= ?NATIVEFN_TAG orelse
+         element(1, Kind) =:= ?COMPILEDFN_TAG orelse element(1, Kind) =:= ?BOUNDFN_TAG)).
 
 -define(ARRAYOBJ_TAG, array_obj).
 -define(ARRAYOBJ_LENGTH, 2).
@@ -676,6 +694,9 @@
 -define(PLAIN_FLAGS, 7).
 -define(IS_PLAIN_META(Meta), ((Meta) band ?PLAIN_FLAGS =:= ?PLAIN_FLAGS)).
 -define(INDEX_SLOT(Idx), (-1 - (Idx))).
+%% an index takes its place among names, which go by their seqs, by this, and a symbol
+-define(BEFORE_NAMES(Idx), ((Idx) - (1 bsl 33))).
+-define(AFTER_NAMES(Seq), ((Seq) + (1 bsl 33))).
 %% what a slot tells of the key in it
 -define(IS_NAMED_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 0)).
 -define(IS_PRIVATE_SLOT(Slot), (Slot >= 0 andalso Slot band 1 =:= 1)).

@@ -8,12 +8,9 @@
 -include("../arc_rt_layout.hrl").
 -include("../arc_rt_wtf8.hrl").
 
--compile({inline, [key_text/1]}).
+-compile({inline, [key_text/1, items_of/3, elems/2, listed/1]}).
 
 -define(GENERAL, 'arc@rt@builtins@json_write').
--define(IS_FUNCTION_KIND(Kind),
-        (element(1, Kind) =:= ?BYTECODEFN_TAG orelse element(1, Kind) =:= ?NATIVEFN_TAG orelse
-         element(1, Kind) =:= ?COMPILEDFN_TAG orelse element(1, Kind) =:= ?BOUNDFN_TAG)).
 -define(IS_LEFT_OUT(V),
         (V =:= undefined orelse (tuple_size(V) =:= 3 andalso element(1, V) =:= ?KEY_SYMBOL))).
 %% an object, or what goes to special/7
@@ -227,12 +224,12 @@ walk(State, Cx, Line, Seen, H, Acc) when is_binary(Acc), is_binary(Line) ->
                 Entries -> unshaped(Entries, Cx, Line, Seen, Acc, State)
             end;
         {?SARRAY_TAG, _, _} = Cell ->
-            case items_of(Cell) of
+            case items_of(Cell, H, State) of
                 special -> ?GENERAL:write_generally(State, Cx, Line, Seen, H, Acc);
                 Items -> array(Items, Cx, Line, Seen, Acc, State)
             end;
         {?SOBJECT_TAG, {?ARRAYOBJ_TAG, _}, _, _, _, _} = Cell ->
-            case items_of(Cell) of
+            case items_of(Cell, H, State) of
                 special -> ?GENERAL:write_generally(State, Cx, Line, Seen, H, Acc);
                 Items -> array(Items, Cx, Line, Seen, Acc, State)
             end;
@@ -275,7 +272,7 @@ object({?SARRAY_TAG, _, Proto} = Cell, Id, Cx, Line, Seen, Acc,
     ProtoKey = ?PROTO_KEY(Proto),
     case Plans of
         #{ProtoKey := Round} ->
-            case items_of(Cell) of
+            case items_of(Cell, Id, State) of
                 special -> special(Cx, Line, Seen, Acc, State, Before, Name);
                 Items ->
                     array(Items, Cx, Line, entered(Id, Name, Seen, State),
@@ -311,7 +308,7 @@ object({?SOBJECT_TAG, Kind, Proto, Props, Els, _} = Cell, Id, Cx, Line, Seen, Ac
         #{ProtoKey := Round} ->
             case Kind of
                 {?ARRAYOBJ_TAG, _} ->
-                    case items_of(Cell) of
+                    case items_of(Cell, Id, State) of
                         special -> special(Cx, Line, Seen, Acc, State, Before, Name);
                         Items ->
                             array(Items, Cx, Line, entered(Id, Name, Seen, State),
@@ -353,6 +350,12 @@ object({?SCLOSURE_TAG, _, _, _, _} = Cell, Id, Cx, Line, Seen, Acc,
                     State1 = State#state{plans = Plans#{ProtoKey => Round}},
                     object(Cell, Id, Cx, Line, Seen, Acc, State1, Before, Name)
             end
+    end;
+object(Cell, Id, Cx, Line, Seen, Acc, State, Before, Name)
+  when element(1, Cell) =:= ?STYPEDARRAY_TAG ->
+    case arc_rt_typed_elements_ffi:as_items(State#state.st, Id, Cell) of
+        Cell -> special(Cx, Line, Seen, Acc, State, Before, Name);
+        Items -> object(Items, Id, Cx, Line, Seen, Acc, State, Before, Name)
     end;
 object(_, _, Cx, Line, Seen, Acc, State, Before, Name) ->
     special(Cx, Line, Seen, Acc, State, Before, Name).
@@ -569,8 +572,15 @@ array(Items, Cx, Line, Seen, Acc, State) ->
 
 %% special if an item isn't there, as a prototype may have one, or the array itself one
 %% that isn't plain data
-items_of({?SARRAY_TAG, Items, _}) -> elems({?ELEMS_DENSE, Items}, ?ITEM_COUNT(Items));
-items_of({?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _}) -> elems(Els, Len).
+items_of(Cell, Id, #state{st = St}) ->
+    Items = case Cell of
+        {?SARRAY_TAG, Slots, _} -> elems({?ELEMS_DENSE, Slots}, ?ITEM_COUNT(Slots));
+        {?SOBJECT_TAG, {?ARRAYOBJ_TAG, Len}, _, _, Els, _} -> elems(Els, Len)
+    end,
+    case Items of
+        special -> listed(arc_rt_elements_ffi:arg_list(St, Id));
+        _ -> Items
+    end.
 
 elems(_, 0) -> [];
 elems({?ELEMS_DENSE, A}, Len) -> listed(arc_tree_array_ffi:dense_list(A, Len));
@@ -711,29 +721,29 @@ by_depth(Seen) ->
 depth([_ | In]) when is_map(In) -> map_size(In);
 depth(Seen) -> length(Seen).
 
-circular(Id, Name, In, #state{st = St}) ->
+circular(Id, Name, In, #state{st = St} = State) ->
     {From, _} = maps:get(Id, In),
     Circle = lists:sort([{Depth, I, N} || {I, {Depth, N}} <- maps:to_list(In), Depth >= From]),
-    Visits = visits(Circle, none, element(?AGENT_CELLS, St)),
+    Visits = visits(Circle, none, State),
     ?GENERAL:throw_circular(St, Visits, key_of(Name), Id).
 
-visits([{_, Id, Name} | Circle], Holder, Cells) ->
+visits([{_, Id, Name} | Circle], Holder, State) ->
     Key = case Name of
-        none -> held_as(Id, Holder, Cells);
+        none -> held_as(Id, Holder, State);
         _ -> key_of(Name)
     end,
-    [{visit, Key, Id} | visits(Circle, Id, Cells)];
+    [{visit, Key, Id} | visits(Circle, Id, State)];
 visits([], _, _) -> [].
 
 held_as(_, none, _) -> arc_bytecode_key_ffi:named(<<>>);
-held_as(V, Holder, Cells) ->
-    Held = case arc_rt_arena_ffi:get(Holder, Cells) of
+held_as(V, Holder, State) ->
+    Held = case ?CELL(Holder, State) of
         Cell when ?IS_SHAPED(Cell) ->
             [{K, ?SLOT_AT(Cell, Off)}
              || {K, Off} <- lists:keysort(2, maps:values(?OFFSETS(Cell)))];
         Cell when element(1, Cell) =:= ?SARRAY_TAG;
                   element(1, element(?SOBJECT_KIND, Cell)) =:= ?ARRAYOBJ_TAG ->
-            Items = items_of(Cell),
+            Items = items_of(Cell, Holder, State),
             lists:zip(lists:seq(0, length(Items) - 1), Items);
         {?SOBJECT_TAG, _, _, Props, Els, _} ->
             {Names, Values} = all_entries(Props, Els),
