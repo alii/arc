@@ -1079,12 +1079,23 @@ fn array_slice(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     rt_abstract_ops.relative_index(st, helpers.arg_at(args, 1), length, length)
   let count = int.max(end - start, 0)
   let #(species, st) = array_species_create(st, this, count)
-  let #(copied, st) = copy_range(st, this, start, 0, count, elements.new())
   case species {
-    None -> alloc_array(st, count, copied, array_proto)
+    None -> {
+      let #(copied, st) = copy_range(st, this, start, 0, count, elements.new())
+      alloc_array(st, count, copied, array_proto)
+    }
     Some(target) -> {
-      let st = write_species_result(st, target, copied, count, Some(count))
-      #(mk_object(target), st)
+      let st =
+        copy_range_to_species(
+          st,
+          this,
+          start,
+          target,
+          0,
+          count,
+          limits.max_iteration,
+        )
+      #(mk_object(target), generic_set_length(st, target, count))
     }
   }
 }
@@ -1488,28 +1499,6 @@ fn species_construct(
   }
 }
 
-fn write_species_result(
-  st: Agent,
-  target: Handle,
-  els: JsElements,
-  length: Int,
-  set_length: Option(Int),
-) -> Agent {
-  use <- within_budget(st, length)
-  let all_at_once = {
-    use vals <- option.then(elements.range_list(els, 0, length))
-    write_side_by_side(st, target, 0, vals, length)
-  }
-  let st = {
-    use <- option.lazy_unwrap(all_at_once)
-    write_species_elements(st, target, els, 0, length)
-  }
-  case set_length {
-    None -> st
-    Some(n) -> generic_set_length(st, target, n)
-  }
-}
-
 // what writing one after the other leaves, when target is an array that takes them all as
 // plain data: no property of its own is in the way, and its length can grow
 fn write_side_by_side(
@@ -1542,27 +1531,36 @@ fn write_side_by_side(
   }
 }
 
-fn write_species_elements(
+pub fn write_species_element(
   st: Agent,
   target: Handle,
-  els: JsElements,
   idx: Int,
-  length: Int,
+  val: JsVal,
 ) -> Agent {
-  case idx >= length {
-    True -> st
-    False ->
-      case elements.get_option(els, idx) {
-        None -> write_species_elements(st, target, els, idx + 1, length)
-        Some(val) -> {
-          let st = write_species_element(st, target, idx, val)
-          write_species_elements(st, target, els, idx + 1, length)
+  case rt_store.cell_get(st, target) {
+    // where no property is in its way
+    SObject(
+      kind: ArrayObj(length:),
+      props:,
+      elements: els,
+      extensible: integrity.True,
+      ..,
+    ) as cell
+      if idx < max_array_length
+    ->
+      case prop_map.is_empty(props) {
+        True -> {
+          let kind = ArrayObj(int.max(length, idx + 1))
+          let elements = elements.set(els, idx, val)
+          rt_store.cell_set(st, target, SObject(..cell, kind:, elements:))
         }
+        False -> define_species_element(st, target, idx, val)
       }
+    _ -> define_species_element(st, target, idx, val)
   }
 }
 
-pub fn write_species_element(
+fn define_species_element(
   st: Agent,
   target: Handle,
   idx: Int,
@@ -2309,13 +2307,58 @@ fn array_map(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use call, st <- require_callback(st, args)
   let #(species, st) = array_species_create(st, this, length)
   use <- within_budget(st, length)
-  let #(els, st) = map_dense(st, this, 0, length, call, [])
   case species {
-    None -> finish_array(st, els, length)
+    None -> {
+      let #(els, st) = map_dense(st, this, 0, length, call, [])
+      finish_array(st, els, length)
+    }
     Some(target) -> {
-      let st = write_species_result(st, target, els, length, None)
+      let #(Nil, st) = {
+        use st, elem, idx, Nil <- fold_present(st, this, 0, length, Nil)
+        let #(mapped, st) = call(st, [elem, mk_int(idx), this])
+        #(Nil, write_species_element(st, target, idx, mapped))
+      }
       #(mk_object(target), st)
     }
+  }
+}
+
+// for a result made by a class of the program, which may look at it from a callback, a
+// getter or a proxy, so each value has to be in it before the next one is asked for
+fn fold_present(
+  st: Agent,
+  arr: JsVal,
+  idx: Int,
+  length: Int,
+  acc: acc,
+  with step: fn(Agent, JsVal, Int, acc) -> #(acc, Agent),
+) -> #(acc, Agent) {
+  fold_present_loop(st, arr, idx, length, acc, step, rt_gc.watch(st))
+}
+
+fn fold_present_loop(
+  st: Agent,
+  arr: JsVal,
+  idx: Int,
+  length: Int,
+  acc: acc,
+  step: fn(Agent, JsVal, Int, acc) -> #(acc, Agent),
+  watch: rt_gc.Watch,
+) -> #(acc, Agent) {
+  case idx >= length {
+    True -> #(acc, st)
+    False ->
+      case get_index_if_present(st, arr, idx) {
+        #(Some(elem), st) -> {
+          let #(acc, st) = step(st, elem, idx, acc)
+          let #(watch, st) = rt_gc.between_calls(st, watch, held: [], count: 0)
+          fold_present_loop(st, arr, idx + 1, length, acc, step, watch)
+        }
+        #(None, st) -> {
+          let idx = elements.after_gap(st, arr, idx + 1, length, 1)
+          fold_present_loop(st, arr, idx, length, acc, step, watch)
+        }
+      }
   }
 }
 
@@ -2333,19 +2376,20 @@ fn array_filter(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
   use call, st <- require_callback(st, args)
   let #(species, st) = array_species_create(st, this, 0)
   use <- within_budget(st, length)
-  let #(kept_rev, st) = array_filter_loop(st, this, 0, length, call, [])
   case species {
-    None -> realm_ops.new_array(st, list.reverse(kept_rev))
+    None -> {
+      let #(kept_rev, st) = array_filter_loop(st, this, 0, length, call, [])
+      realm_ops.new_array(st, list.reverse(kept_rev))
+    }
     Some(target) -> {
-      let vals = list.reverse(kept_rev)
-      let st =
-        write_species_result(
-          st,
-          target,
-          elements.from_list(vals),
-          list.length(vals),
-          None,
-        )
+      let #(_kept, st) = {
+        use st, elem, idx, to <- fold_present(st, this, 0, length, 0)
+        let #(keep, st) = call(st, [elem, mk_int(idx), this])
+        case rt_val.to_boolean(keep) {
+          True -> #(to + 1, write_species_element(st, target, to, elem))
+          False -> #(to, st)
+        }
+      }
       #(mk_object(target), st)
     }
   }
@@ -2679,27 +2723,64 @@ fn array_flat(st: Agent, this: JsVal, args: List(JsVal)) -> #(JsVal, Agent) {
     }
   }
   let #(species, st) = array_species_create(st, this, 0)
-  let #(kept_rev, st) = case elements.flat(st, this, length, depth) {
-    Some(kept_rev) -> #(kept_rev, st)
-    None -> flatten_into(st, this, length, depth, 0, [])
-  }
-  finish_species_list(st, kept_rev, species)
-}
-
-fn finish_species_list(
-  st: Agent,
-  kept_rev: List(JsVal),
-  species: Option(Handle),
-) -> #(JsVal, Agent) {
-  let kept = list.reverse(kept_rev)
+  // then it ran nothing of the program's
+  let plain = elements.flat(st, this, length, depth)
   case species {
-    None -> realm_ops.new_array(st, kept)
+    None -> {
+      let #(kept_rev, st) = case plain {
+        Some(kept_rev) -> #(kept_rev, st)
+        None -> flatten_into(st, this, length, depth, 0, [])
+      }
+      realm_ops.new_array(st, list.reverse(kept_rev))
+    }
     Some(target) -> {
-      let count = list.length(kept)
-      let st =
-        write_species_result(st, target, elements.from_list(kept), count, None)
+      let all_at_once = {
+        use kept_rev <- option.then(plain)
+        let count = list.length(kept_rev)
+        write_side_by_side(st, target, 0, list.reverse(kept_rev), count)
+      }
+      use <- option.lazy_unwrap(
+        option.map(all_at_once, fn(st) { #(mk_object(target), st) }),
+      )
+      use <- within_budget(st, length)
+      let #(_count, st) = {
+        use st, elem, _idx, to <- fold_present(st, this, 0, length, 0)
+        flatten_to_species(st, elem, depth, 0, target, to)
+      }
       #(mk_object(target), st)
     }
+  }
+}
+
+// the place after the last one written. `nested` is as in flatten_into
+fn flatten_to_species(
+  st: Agent,
+  value: JsVal,
+  depth: Int,
+  nested: Int,
+  target: Handle,
+  to: Int,
+) -> #(Int, Agent) {
+  let is_array = depth > 0 && rt_abstract_ops.is_array(st, value)
+  case classify(value) {
+    KHandle(h) if is_array -> {
+      let #(length, st) = object_length(st, h)
+      use <- bool.lazy_guard(nested > limits.max_call_depth, fn() {
+        rt_val.throw_range_error(st, "Maximum call stack size exceeded")
+      })
+      let all_at_once = {
+        use <- bool.guard(depth > 1, None)
+        use items <- option.then(elements.plain_items(st, value))
+        let count = list.length(items)
+        use st <- option.map(write_side_by_side(st, target, to, items, count))
+        #(to + count, st)
+      }
+      use <- option.lazy_unwrap(all_at_once)
+      use <- within_budget(st, length)
+      use st, elem, _idx, to <- fold_present(st, value, 0, length, to)
+      flatten_to_species(st, elem, depth - 1, nested + 1, target, to)
+    }
+    _ -> #(to + 1, write_species_element(st, target, to, value))
   }
 }
 
@@ -2776,9 +2857,21 @@ fn array_flat_map(
   use call, st <- require_callback(st, args)
   use <- within_budget(st, length)
   let #(species, st) = array_species_create(st, this, 0)
-  let #(kept_rev, st) =
-    array_flat_map_loop(st, this, 0, length, call, [], 0, rt_gc.watch(st))
-  finish_species_list(st, kept_rev, species)
+  case species {
+    None -> {
+      let #(kept_rev, st) =
+        array_flat_map_loop(st, this, 0, length, call, [], 0, rt_gc.watch(st))
+      realm_ops.new_array(st, list.reverse(kept_rev))
+    }
+    Some(target) -> {
+      let #(_count, st) = {
+        use st, elem, idx, to <- fold_present(st, this, 0, length, 0)
+        let #(mapped, st) = call(st, [elem, mk_int(idx), this])
+        flatten_to_species(st, mapped, 1, 0, target, to)
+      }
+      #(mk_object(target), st)
+    }
+  }
 }
 
 /// the rest from `idx` on, in front of what `acc` has, the last one first

@@ -59,7 +59,18 @@
 -define(STOREMETA_SIZE, 42).
 %% a field of an agent's store, and the agent with it set
 -define(STORED(Field, St), element(Field, element(?AGENT_STORE, St))).
--define(SET_STORED(Field, St, V), arc_rt_store_ffi:set_stored(Field, St, V)).
+%% setelement for an agent and its store, which is a few instructions where the compiler
+%% knows how large the tuple is and a call into the VM where not
+-define(SET_AGENT(Field, St, V),
+        (case tuple_size(St) of ?AGENT_SIZE -> setelement(Field, St, V) end)).
+-define(SET_STORE(Field, Store, V),
+        (case tuple_size(Store) of ?STORE_SIZE -> setelement(Field, Store, V) end)).
+-define(SET_STORED(Field, St, V),
+        (case tuple_size(St) =:= ?AGENT_SIZE
+              andalso tuple_size(element(?AGENT_STORE, St)) =:= ?STORE_SIZE of
+             true ->
+                 setelement(?AGENT_STORE, St, setelement(Field, element(?AGENT_STORE, St), V))
+         end)).
 %% the agent, for a write at an index that an object hasn't got itself, or miss when a
 %% prototype may have a say in it. Most chains are known to have none
 -define(WITH_FREE_INDEX(St, Cells, Proto, Idx),
@@ -436,6 +447,7 @@
 -define(FUNCTEMPLATE_TAG, func_template).
 -define(FUNCTEMPLATE_NAME, 2).
 -define(FUNCTEMPLATE_BYTECODE, 6).
+-define(FUNCTEMPLATE_LINES, 7).
 -define(FUNCTEMPLATE_FUNCTIONS, 8).
 -define(FUNCTEMPLATE_ENV_DESCRIPTORS, 9).
 -define(FUNCTEMPLATE_IS_ASYNC, 14).
@@ -445,6 +457,11 @@
 -define(FUNCTEMPLATE_CODE, 22).
 -define(FUNCTEMPLATE_ID, 23).
 -define(FUNCTEMPLATE_SIZE, 23).
+%% what a function of a saved engine has for its ops until it first runs, see
+%% arc_rt_packed_code_ffi
+-define(PACKED_CODE(Library, Start), {packed_code, Library, Start}).
+%% the first of the two ops that stand in for a function yet to be compiled
+-define(COMPILE_SELF_TAG, compile_self).
 
 -define(BIRTH_SETTLED, birth_settled).
 -define(BIRTHPENDING_TAG, birth_pending).
@@ -537,6 +554,7 @@
 -define(BODYENDED, body_ended).
 
 -define(WEAKMAPOBJ_TAG, weak_map_obj).
+-define(WEAKREFOBJ_TAG, weak_ref_obj).
 -define(WEAKSETOBJ_TAG, weak_set_obj).
 -define(DATAVIEWOBJ_TAG, data_view_obj).
 -define(MAPOBJ_TAG, map_obj).
@@ -848,14 +866,14 @@
 -define(COUNTED(St, Deeper, Call),
         case element(?AGENT_CALL_DEPTH, St) of
             Depth when Depth < ?MAX_CALL_DEPTH, tuple_size(St) =:= ?AGENT_SIZE ->
-                Deeper = setelement(?AGENT_CALL_DEPTH, St, Depth + 1),
+                Deeper = ?SET_AGENT(?AGENT_CALL_DEPTH, St, Depth + 1),
                 try Call of
                     {Given, After} when tuple_size(After) =:= ?AGENT_SIZE ->
-                        {Given, setelement(?AGENT_CALL_DEPTH, After, Depth)};
+                        {Given, ?SET_AGENT(?AGENT_CALL_DEPTH, After, Depth)};
                     miss -> miss
                 catch
                     error:?JS_THROW(After, Thrown) ->
-                        arc_rt_store_ffi:throw(setelement(?AGENT_CALL_DEPTH, After, Depth),
+                        arc_rt_store_ffi:throw(?SET_AGENT(?AGENT_CALL_DEPTH, After, Depth),
                                                Thrown)
                 end;
             _ -> 'arc@rt@store':stack_overflow(St)
@@ -973,7 +991,7 @@
 %% the agent with Cell written at Id and next_id bumped
 -define(ALLOC_CELL(St, Cells, Id, Cell),
         setelement(?AGENT_NEXT_ID,
-                   setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)),
+                   ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, Cells)),
                    Id + 1)).
 
 %% §7.4.16 the cell createiteratorresultobject makes

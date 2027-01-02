@@ -1,55 +1,68 @@
 %% a saved engine is what sets it apart from the one every engine starts as, so
-%% it only loads next to the very same start, which the fingerprint sees to.
+%% it only loads next to the very same start and the very same build of arc, which
+%% the fingerprint sees to.
 %% erlang's own format writes a term out again wherever it is pointed at, so what
-%% many cells share goes in once here: a function's code, the literals of its ops,
-%% and the offsets of a shape. It is in several parts, as reading one leaves much behind
-%% that can go before the next
+%% many cells share goes in once here: a function's code, and the offsets of a shape.
+%% It is in several parts, as reading one leaves much behind that can go before the next
 %% we don't pass [safe], so only decode bytes this library produced
 -module(arc_rt_snapshot_ffi).
--export([encode/3, decode/3]).
+-export([build/0, encode/3, decode/3]).
 
 -include("arc_rt_layout.hrl").
 
 -define(TAG, "arc-engine").
 -define(TERM_TAG, arc_snapshot).
--define(IS_KEY(Term), (tuple_size(Term) =:= 3 andalso element(1, Term) =:= ?KEY_NAMED)).
 %% how many templates a part has
 -define(BLOCK, 64).
+%% and how many cells
+-define(CELL_BLOCK, 512).
 
 %% Start and Image are {Cells, NextId, Shapes, Realms, Rest}, Start's cells an arena and
 %% the image's the ones that differ, as {Id, Cell}
-encode(Version, Start, {Cells, NextId, Shapes, Realms, Rest}) when is_integer(Version) ->
+encode(Build, Start, {Cells, NextId, Shapes, Realms, Rest}) ->
     {StartCells, StartNext, StartShapes, StartRealms, StartRest} = Start,
-    {Packed, {Places, Values, _, Templates}} =
+    {Packed, {Library, Values, _, Templates}} =
         lists:mapfoldl(
             fun({Id, Cell}, Code) when Id < StartNext ->
                    {{Id, changes(Cell, arc_rt_arena_ffi:probe(Id, StartCells))}, Code};
                ({Id, Cell}, Code) ->
                    {Cell1, Code1} = pack_cell(Cell, Code),
                    {{Id, Cell1}, Code1}
-            end, {#{}, #{}, #{}, []}, Cells),
-    {Literals, Keys} = lists:mapfoldl(fun pack_literal/2, #{}, in_order(Places)),
+            end, {arc_rt_packed_code_ffi:new(), #{}, #{}, []}, Cells),
     Blocks = blocks(lists:reverse(Templates)),
-    Parts = [{?TERM_TAG, in_order(Keys), Literals, in_order(Values), length(Blocks)}
-             | Blocks] ++ [{Packed, NextId, changes(Shapes, StartShapes), changes(Realms, StartRealms),
-                         changes(Rest, StartRest)}],
-    iolist_to_binary([?TAG, <<Version:32>>, fingerprint(Start) | [part(Part) || Part <- Parts]]).
+    CellBlocks = cell_blocks(Packed),
+    Parts = Blocks
+        ++ [{NextId, changes(Shapes, StartShapes), changes(Realms, StartRealms),
+             changes(Rest, StartRest), length(CellBlocks)}
+            | CellBlocks],
+    iolist_to_binary([?TAG, fingerprint(Build, Start),
+                      part({?TERM_TAG, in_order(Values), length(Blocks)}),
+                      sized(arc_rt_packed_code_ffi:library(Library)) | [part(Part) || Part <- Parts]]).
 
 blocks([]) -> [];
 blocks(Templates) ->
     {Block, More} = lists:split(min(?BLOCK, length(Templates)), Templates),
     [[T || {_, T} <- Block] | blocks(More)].
 
-part(Term) ->
-    Bytes = term_to_binary(Term),
-    [<<(byte_size(Bytes)):32>>, Bytes].
+cell_blocks([]) -> [];
+cell_blocks(Cells) ->
+    {Block, More} = lists:split(min(?CELL_BLOCK, length(Cells)), Cells),
+    [Block | cell_blocks(More)].
 
-read_part(<<Size:32, Bytes:Size/binary, More/binary>>) -> {binary_to_term(Bytes), More};
-read_part(_) -> error(badarg).
+part(Term) -> sized(term_to_binary(Term)).
+
+sized(Bytes) -> [<<(byte_size(Bytes)):32>>, Bytes].
+
+read_part(Bytes) ->
+    {Part, More} = read_sized(Bytes),
+    {binary_to_term(Part), More}.
+
+read_sized(<<Size:32, Bytes:Size/binary, More/binary>>) -> {Bytes, More};
+read_sized(_) -> error(badarg).
 
 %% error atoms mirror snapshot.DeserializeError constructors
-decode(Version, Start, <<?TAG, Version:32, Print:16/binary, Bytes/binary>>) ->
-    try fingerprint(Start) =:= Print andalso unpack(Start, Bytes) of
+decode(Build, Start, <<?TAG, Print:16/binary, Bytes/binary>>) ->
+    try fingerprint(Build, Start) =:= Print andalso unpack(Start, Bytes) of
         false -> {error, incompatible_snapshot};
         Parts -> {ok, Parts}
     catch
@@ -60,25 +73,84 @@ decode(_, _, _) -> {error, malformed_binary}.
 
 unpack({StartCells, StartNext, StartShapes, StartRealms, StartRest}, Bytes) ->
     {Code, Last} = unpack_code(read_part(Bytes)),
-    {{Packed, NextId, Shapes, Realms, Rest}, _} = read_part(Last),
+    {{NextId, Shapes, Realms, Rest, Blocks}, More} = read_part(Last),
     Shapes1 = with_changes(StartShapes, Shapes),
     Realms1 = with_changes(StartRealms, Realms),
-    {Cells, _} = lists:foldl(
-        fun({Id, Changes}, {Arena, Seen}) when Id < StartNext ->
-               Cell = with_changes(arc_rt_arena_ffi:probe(Id, StartCells), Changes),
-               {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen};
-           ({Id, Packed1}, {Arena, Seen}) ->
-               {Cell, Seen1} = unpack_cell(Packed1, Shapes1, Realms1, Code, Seen),
-               {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen1}
-        end, {StartCells, #{}}, Packed),
+    Unpack = fun
+        ({Id, Changes}, {Arena, Seen}) when Id < StartNext ->
+            Cell = with_changes(arc_rt_arena_ffi:probe(Id, StartCells), Changes),
+            {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen};
+        ({Id, Packed}, {Arena, Seen}) ->
+            {Cell, Seen1} = unpack_cell(Packed, Shapes1, Realms1, Code, Seen),
+            {arc_rt_arena_ffi:set(Id, Cell, Arena), Seen1}
+    end,
+    %% so that the code, which is most of it, goes before there are two copies of
+    %% the engine
+    Left = binary:copy(More),
+    erlang:garbage_collect(),
+    Cells = unpack_cells(Blocks, Left, Unpack, {StartCells, #{}}),
     {Cells, NextId, Shapes1, Realms1, with_changes(StartRest, Rest)}.
 
-%% of everything in an engine that has run nothing. One without builtins has
-%% nothing that could differ
-fingerprint({_, ?FIRST_ID, _, _, _}) -> <<0:128>>;
-fingerprint(Start) ->
-    arc_rt_store_ffi:once_for_start(
-        ?MODULE, fun() -> erlang:md5(term_to_binary(Start, [deterministic])) end).
+unpack_cells(0, _, _, {Arena, _}) -> Arena;
+unpack_cells(N, Bytes, Unpack, Acc) ->
+    leave_behind(N),
+    {Block, More} = read_part(Bytes),
+    unpack_cells(N - 1, More, Unpack, lists:foldl(Unpack, Acc, Block)).
+
+%% often enough that what is left behind never adds up to much, and the heap only
+%% grows to what the engine takes
+leave_behind(N) ->
+    N rem 4 =:= 0 andalso erlang:garbage_collect(self(), [{type, minor}]).
+
+%% of arc's build, and of everything in an engine that has run nothing. One
+%% without builtins has nothing of its own that could differ
+fingerprint(Build, {_, ?FIRST_ID, _, _, _}) -> erlang:md5(Build);
+fingerprint(Build, Start) ->
+    Made = arc_rt_store_ffi:once_for_start(
+        ?MODULE, fun() -> erlang:md5(term_to_binary(Start, [deterministic])) end),
+    erlang:md5([Build, Made]).
+
+%% what tells this build of arc from any other: the code of all its modules. Any
+%% of them may have a say in what an engine is made of or in what that means
+build() ->
+    {Modules, Waiting} = case persistent_term:get(?MODULE, none) of
+        none -> modules();
+        Known -> Known
+    end,
+    erlang:md5([case erlang:module_loaded(M) of
+                    false when is_map_key(M, Waiting) -> map_get(M, Waiting);
+                    _ -> M:module_info(md5)
+                end || M <- Modules]).
+
+%% the names of arc's modules, and what those have that aren't loaded. Many never
+%% are, and loading them for this would keep them all in memory, so it comes from
+%% their files. They are read in a process of its own, whose end frees them
+modules() ->
+    {Reader, Ref} = spawn_monitor(fun() -> exit({modules, read_modules()}) end),
+    receive
+        {'DOWN', Ref, process, Reader, {modules, Modules}} ->
+            persistent_term:put(?MODULE, Modules),
+            Modules;
+        {'DOWN', Ref, process, Reader, Reason} -> error(Reason)
+    end.
+
+%% one that only erlang's loader can read, out of an archive, gets loaded after all
+read_modules() ->
+    Folder = filename:dirname(code:where_is_file(?MODULE_STRING ".beam")),
+    {ok, Files} = erl_prim_loader:list_dir(Folder),
+    Modules = [list_to_atom(filename:basename(File, ".beam"))
+               || File <- lists:sort(Files), filename:extension(File) =:= ".beam"],
+    Waiting = [{M, filename:join(Folder, atom_to_list(M) ++ ".beam")}
+               || M <- Modules, not erlang:module_loaded(M)],
+    {Modules, #{M => Md5 || {M, File} <- Waiting, {ok, Md5} <- [md5_of(File)]}}.
+
+md5_of(File) ->
+    %% so that only one file is in memory at a time
+    erlang:garbage_collect(),
+    maybe
+        {ok, Code} ?= file:read_file(File, [raw]),
+        {ok, code:module_md5(Code)}
+    end.
 
 %% how to make New from Old, naming only the parts that differ
 changes(Same, Same) -> same;
@@ -176,7 +248,9 @@ unpack_frame(Cell, Realms, Code, Seen) ->
             Frame = at(Path, Cell),
             {Template, Seen1} = template_at(element(?SUSPENDEDFRAME_TEMPLATE, Frame), Code, Seen),
             {Unit, Seen2} = unit_at(element(?SUSPENDEDFRAME_UNIT, Frame), Realms, Seen1),
-            {with_frame(Path, Cell, Template, Unit), Seen2}
+            %% a stack trace may want its lines before it goes on
+            Unpacked = arc_rt_packed_code_ffi:unpacked(Template),
+            {with_frame(Path, Cell, Unpacked, Unit), Seen2}
     end.
 
 unpack_kind({?BYTECODEFN_TAG, Ref, Env, Home, Init, Unit, Birth}, Realms, Code, Seen) ->
@@ -207,14 +281,14 @@ template_at({Ix, Name} = Ref, Code, Seen) ->
     case Seen of
         #{Ref := Known} -> {Known, Seen};
         _ ->
-            Named = setelement(?FUNCTEMPLATE_NAME, template(Ix, Code, []), Name),
+            Named = setelement(?FUNCTEMPLATE_NAME, template(Ix, Code), Name),
             {Named, Seen#{Ref => Named}}
     end;
 template_at(Ix, Code, Seen) ->
-    {template(Ix, Code, []), Seen}.
+    {template(Ix, Code), Seen}.
 
 %% a template by its place in the list, or that and the name it was given at run
-%% time. Code is {the place of each literal, that of each other thing that many
+%% time. Code is {all their ops so far, the place of each other thing that many
 %% templates have the same of, that of each template by id, templates}
 pack_template(T, {_, _, Known, _} = Code) ->
     Id = element(?FUNCTEMPLATE_ID, T),
@@ -226,14 +300,13 @@ pack_template(T, {_, _, Known, _} = Code) ->
     end.
 
 add_template(T, Id, Name, Code) ->
-    {Functions, {Literals, Values, Known, Templates}} =
-        lists:mapfoldl(fun pack_template/2, Code, tuple_to_list(element(?FUNCTEMPLATE_FUNCTIONS, T))),
-    {Ops, Literals1} = pack_ops(element(?FUNCTEMPLATE_BYTECODE, T), Literals),
+    {Library, Values, Known, Templates} = Code,
+    {T1, Library1} = arc_rt_packed_code_ffi:add(T, Library),
     {Captures, Values1} = ix(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),
     {Lexical, Values2} = ix(element(?FUNCTEMPLATE_LEXICAL, T), Values1),
     {Regs, Values3} = ix(element(?FUNCTEMPLATE_REGS, T), Values2),
     {NameIx, Values4} = ix(Name, Values3),
-    T1 = with_parts(T, NameIx, Ops, Functions, Captures, Lexical, Regs),
+    T2 = with_parts(T1, NameIx, Captures, Lexical, Regs),
     Ix = case Templates of
         [{Last, _} | _] -> Last + 1;
         [] -> 0
@@ -243,72 +316,15 @@ add_template(T, Id, Name, Code) ->
         0 -> Known;
         _ -> Known#{Id => {Ix, Name}}
     end,
-    {Ix, {Literals1, Values4, Known1, [{Ix, setelement(?FUNCTEMPLATE_CODE, T1, {})} | Templates]}}.
+    {Ix, {Library1, Values4, Known1, [{Ix, setelement(?FUNCTEMPLATE_CODE, T2, {})} | Templates]}}.
 
-%% knowing its size, erlang makes one new tuple here and not six
-with_parts(T, Name, Bytecode, Functions, Captures, Lexical, Regs)
+%% knowing its size, erlang makes one new tuple here and not four
+with_parts(T, Name, Captures, Lexical, Regs)
   when tuple_size(T) =:= ?FUNCTEMPLATE_SIZE ->
     T1 = setelement(?FUNCTEMPLATE_REGS, T, Regs),
     T2 = setelement(?FUNCTEMPLATE_LEXICAL, T1, Lexical),
     T3 = setelement(?FUNCTEMPLATE_ENV_DESCRIPTORS, T2, Captures),
-    T4 = setelement(?FUNCTEMPLATE_FUNCTIONS, T3, Functions),
-    T5 = setelement(?FUNCTEMPLATE_BYTECODE, T4, Bytecode),
-    setelement(?FUNCTEMPLATE_NAME, T5, Name).
-
-pack_ops([Bytes | Used], Literals) ->
-    {Places, Literals1} = places(tuple_to_list(Used), Literals, <<>>),
-    {[Bytes | Places], Literals1};
-pack_ops(compile_self, Literals) -> {compile_self, Literals}.
-
-unpack_ops([Bytes | Places], Literals) -> [Bytes | list_to_tuple(literals_at(Places, Literals))];
-unpack_ops(compile_self, _) -> compile_self.
-
-%% seven bits to a byte, and literals get their places as they turn up, so the common
-%% ones take a byte each
-places([X | Rest], Literals, Acc) ->
-    case Literals of
-        #{X := Ix} -> places(Rest, Literals, place(Ix, Acc));
-        _ ->
-            Ix = map_size(Literals),
-            places(Rest, Literals#{X => Ix}, place(Ix, Acc))
-    end;
-places([], Literals, Acc) -> {Acc, Literals}.
-
-place(Ix, Acc) when Ix < 16#80 -> <<Acc/binary, Ix>>;
-place(Ix, Acc) when Ix < 16#4000 -> <<Acc/binary, 2:2, Ix:14>>;
-place(Ix, Acc) -> <<Acc/binary, 3:2, Ix:30>>.
-
-literals_at(<<0:1, Ix:7, Rest/binary>>, Xs) -> [element(Ix + 1, Xs) | literals_at(Rest, Xs)];
-literals_at(<<2:2, Ix:14, Rest/binary>>, Xs) -> [element(Ix + 1, Xs) | literals_at(Rest, Xs)];
-literals_at(<<3:2, Ix:30, Rest/binary>>, Xs) -> [element(Ix + 1, Xs) | literals_at(Rest, Xs)];
-literals_at(<<>>, _) -> [].
-
-%% a key is its place among the keys, and what may have keys in it says where they are
-pack_literal(X, Keys) when ?IS_KEY(X) -> ix(X, Keys);
-pack_literal([Key | _] = Names, Keys) when ?IS_KEY(Key) ->
-    case lists:all(fun(Name) -> ?IS_KEY(Name) end, Names) of
-        true ->
-            {Ixs, Keys1} = lists:mapfoldl(fun ix/2, Keys, Names),
-            {{names, Ixs}, Keys1};
-        false -> {[Names], Keys}
-    end;
-pack_literal(Op, Keys) ->
-    case key_at(Op) of
-        none -> {[Op], Keys};
-        At ->
-            {Ix, Keys1} = ix(element(At, Op), Keys),
-            {{At, setelement(At, Op, Ix)}, Keys1}
-    end.
-
-key_at(Op) when ?IS_KEY(element(2, Op)) -> 2;
-key_at(Op) when ?IS_KEY(element(3, Op)) -> 3;
-key_at(Op) when ?IS_KEY(element(4, Op)) -> 4;
-key_at(_) -> none.
-
-unpack_literal(Ix, Keys) when is_integer(Ix) -> element(Ix, Keys);
-unpack_literal([X], _) -> X;
-unpack_literal({names, Ixs}, Keys) -> [element(Ix, Keys) || Ix <- Ixs];
-unpack_literal({At, Op}, Keys) -> setelement(At, Op, element(element(At, Op), Keys)).
+    setelement(?FUNCTEMPLATE_NAME, T3, Name).
 
 ix(Term, Places) ->
     case Places of
@@ -322,40 +338,24 @@ in_order(Places) ->
     [Term || {_, Term} <- lists:sort([{Ix, Term} || {Term, Ix} <- maps:to_list(Places)])].
 
 %% the templates in tuples of a block each, and the bytes that come after them
-unpack_code({{?TERM_TAG, Keys, Packed, Values, Blocks}, Bytes}) ->
-    KeyAt = list_to_tuple(Keys),
-    Literals = list_to_tuple([unpack_literal(X, KeyAt) || X <- Packed]),
-    unpack_blocks(Blocks, Bytes, Literals, list_to_tuple(Values), #{});
+unpack_code({{?TERM_TAG, Values, Blocks}, Bytes}) ->
+    {Library, More} = read_sized(Bytes),
+    unpack_blocks(Blocks, More, binary:copy(Library), list_to_tuple(Values), #{});
 unpack_code(_) -> error(badarg).
 
 unpack_blocks(0, Bytes, _, _, Code) -> {Code, Bytes};
-unpack_blocks(N, Bytes, Literals, Values, Code) ->
-    %% often enough that what is left behind never adds up to much, and the heap
-    %% only grows to what the engine takes
-    _ = N rem 4 =:= 0 andalso erlang:garbage_collect(self(), [{type, minor}]),
+unpack_blocks(N, Bytes, Library, Values, Code) ->
+    leave_behind(N),
     {Templates, More} = read_part(Bytes),
-    Block = lists:foldl(
-        fun(T, Block) -> [unpack_template(T, Literals, Values, Code, Block) | Block] end,
-        [], Templates),
-    Code1 = Code#{map_size(Code) => list_to_tuple(lists:reverse(Block))},
-    unpack_blocks(N - 1, More, Literals, Values, Code1).
+    Block = list_to_tuple([unpack_template(T, Library, Values) || T <- Templates]),
+    unpack_blocks(N - 1, More, Library, Values, Code#{map_size(Code) => Block}).
 
-unpack_template(T, Literals, Values, Code, Block) ->
-    Functions = [case Ref of
-                     {Ix, Name} -> setelement(?FUNCTEMPLATE_NAME, template(Ix, Code, Block), Name);
-                     Ix -> template(Ix, Code, Block)
-                 end || Ref <- element(?FUNCTEMPLATE_FUNCTIONS, T)],
-    with_parts(T, element(element(?FUNCTEMPLATE_NAME, T), Values),
-               unpack_ops(element(?FUNCTEMPLATE_BYTECODE, T), Literals),
-               list_to_tuple(Functions),
-               element(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),
-               element(element(?FUNCTEMPLATE_LEXICAL, T), Values),
-               element(element(?FUNCTEMPLATE_REGS, T), Values)).
+unpack_template(T, Library, Values) ->
+    arc_rt_packed_code_ffi:packed(
+        with_parts(T, element(element(?FUNCTEMPLATE_NAME, T), Values),
+                   element(element(?FUNCTEMPLATE_ENV_DESCRIPTORS, T), Values),
+                   element(element(?FUNCTEMPLATE_LEXICAL, T), Values),
+                   element(element(?FUNCTEMPLATE_REGS, T), Values)),
+        Library).
 
-%% a template comes after the ones inside it. Block has those of a block that
-%% isn't all there yet, the last one first
-template(Ix, Code, Block) ->
-    case Code of
-        #{Ix div ?BLOCK := Full} -> element(Ix rem ?BLOCK + 1, Full);
-        _ -> lists:nth(length(Block) - Ix rem ?BLOCK, Block)
-    end.
+template(Ix, Code) -> element(Ix rem ?BLOCK + 1, map_get(Ix div ?BLOCK, Code)).

@@ -33,7 +33,7 @@ set(St, Obj, {?KEY_PRIVATE, Id, _} = K, V)
             case ?OFFSETS(Cell) of
                 #{Id := {{?KEY_PRIVATE, _, _}, Off}} ->
                     Cells1 = arc_rt_arena_ffi:set(Obj, ?SLOT_SET(Cell, Off, V), Cells),
-                    {V, setelement(?AGENT_CELLS, St, Cells1)};
+                    {V, ?SET_AGENT(?AGENT_CELLS, St, Cells1)};
                 _ -> ?CLASS:private_set(St, Obj, K, V)
             end;
         {?SOBJECT_TAG, _, _,
@@ -55,6 +55,6 @@ add(St, Obj, {?KEY_PRIVATE, Id, _} = K, V)
         _ when is_atom(To) -> ?CLASS:private_field_add(St, Obj, K, V);
         _ ->
             Cells1 = arc_rt_arena_ffi:set(Obj, ?SLOT_ADDED(Cell, To, V), Cells),
-            setelement(?AGENT_CELLS, St, Cells1)
+            ?SET_AGENT(?AGENT_CELLS, St, Cells1)
     end;
 add(St, Obj, K, V) -> ?CLASS:private_field_add(St, Obj, K, V).

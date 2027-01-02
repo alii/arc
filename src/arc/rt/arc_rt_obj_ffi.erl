@@ -416,11 +416,11 @@ index_props({_, _, I}, Found) -> index_props(?NEXT_ENTRY(I), Found).
 
 %% the store a true | {true, St1} answer leaves
 store_put_seq(St, Cells, Seq) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_PROP_SEQ, setelement(?AGENT_CELLS, St, Cells), Seq).
+    setelement(?AGENT_PROP_SEQ, ?SET_AGENT(?AGENT_CELLS, St, Cells), Seq).
 
 %% size guards make these record updates instead of bif calls
 with_cells(St, Cells) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St, Cells).
+    ?SET_AGENT(?AGENT_CELLS, St, Cells).
 
 %% after a write to the object Id, for those who read past it
 noticed(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->

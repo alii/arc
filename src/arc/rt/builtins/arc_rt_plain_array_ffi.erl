@@ -515,4 +515,4 @@ made(St, Items, Proto) ->
 kept(St, Id, Items, Proto) when ?IS_HANDLE(Id) -> with(St, Id, {?SARRAY_TAG, Items, Proto}).
 
 with(St, Id, Cell) when tuple_size(St) =:= ?AGENT_SIZE ->
-    setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).
+    ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(Id, Cell, element(?AGENT_CELLS, St))).

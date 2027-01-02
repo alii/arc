@@ -712,19 +712,35 @@ pub fn class(
   #(mk_object(pair.constructor), Context(..ctx, agent: st))
 }
 
-// the only writer of host_fns, so ids are dense in registration order
-fn register(
-  st: Agent,
-  brand: Brand(host),
-  impl: HostFn(host),
-) -> #(Int, Agent) {
-  let id = dict.size(st.store.meta.host_fns)
-  let entry =
-    HostFnEntry(call: fn(st, args, this, new_target) {
-      let #(result, Context(agent: st, ..)) =
-        impl(Context(agent: st, new_target:, brand:), args, this)
-      #(result, st)
-    })
+/// puts functions in the place of those that `function` made, in the order that
+/// it made them in, from the one at `from`. An engine from a snapshot has none
+/// until then, since a snapshot can't hold an embedder's code
+pub fn replace_functions(
+  ctx: Context(host),
+  from from: Int,
+  with impls: List(HostFn(host)),
+) -> Context(host) {
+  let st = {
+    use st, impl, index <- list.index_fold(impls, ctx.agent)
+    with_function(st, from + index, entry(ctx.brand, impl))
+  }
+  Context(..ctx, agent: st)
+}
+
+/// how many functions `function` has made
+pub fn function_count(ctx: Context(host)) -> Int {
+  dict.size(ctx.agent.store.meta.host_fns)
+}
+
+fn entry(brand: Brand(host), impl: HostFn(host)) -> types.HostFnEntry {
+  use st, args, this, new_target <- HostFnEntry
+  let #(result, Context(agent: st, ..)) =
+    impl(Context(agent: st, new_target:, brand:), args, this)
+  #(result, st)
+}
+
+// the only writer of host_fns
+fn with_function(st: Agent, id: Int, entry: types.HostFnEntry) -> Agent {
   let store = st.store
   let host_fns = dict.insert(store.meta.host_fns, id, entry)
   // none of them goes, so a gc needn't look into each again
@@ -735,7 +751,17 @@ fn register(
       roots: types.Roots(..store.roots, host:),
       meta: types.StoreMeta(..store.meta, host_fns:),
     )
-  #(id, types.Agent(..st, store:))
+  types.Agent(..st, store:)
+}
+
+// ids are dense in registration order
+fn register(
+  st: Agent,
+  brand: Brand(host),
+  impl: HostFn(host),
+) -> #(Int, Agent) {
+  let id = dict.size(st.store.meta.host_fns)
+  #(id, with_function(st, id, entry(brand, impl)))
 }
 
 fn alloc_host_methods(

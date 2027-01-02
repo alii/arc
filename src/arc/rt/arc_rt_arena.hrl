@@ -59,13 +59,12 @@ arena_get(I, ?ARENA(LastId, Last, HotIx, Hot, WarmIx, Warm, Low, Shift, Root))
                 19 when ?IN_FIRST_NODE(Ix) -> element(1, element(1, Root));
                 19 -> ?KID(I, 14, ?KID(I, 19, Root));
                 24 when ?IN_FIRST_NODE(Ix) -> element(1, element(1, element(1, Root)));
-                24 -> ?KID(I, 14, ?KID(I, 19, ?KID(I, 24, Root)));
-                29 -> ?KID(I, 14, ?KID(I, 19, ?KID(I, 24, ?KID(I, 29, Root))));
-                34 ->
-                    ?KID(I, 14, ?KID(I, 19, ?KID(I, 24, ?KID(I, 29, ?KID(I, 34, Root)))));
-                39 ->
-                    ?KID(I, 14, ?KID(I, 19, ?KID(I, 24, ?KID(I, 29, ?KID(I, 34,
-                         ?KID(I, 39, Root))))))
+                %% past 2^29 cells. All heights together, since this is inlined hundreds of times
+                _ when is_integer(Shift) ->
+                    Node34 = if Shift >= 39 -> ?KID(I, 39, Root); true -> Root end,
+                    Node29 = if Shift >= 34 -> ?KID(I, 34, Node34); true -> Node34 end,
+                    Node24 = if Shift >= 29 -> ?KID(I, 29, Node29); true -> Node29 end,
+                    ?KID(I, 14, ?KID(I, 19, ?KID(I, 24, Node24)))
             end,
             ?IN_LEAF(I, ?KID(I, 4, ?KID(I, 9, Node9)))
     end.

@@ -27,7 +27,7 @@ set(St, Which, This, Args) when ?IS_HANDLE(This), tuple_size(St) =:= ?AGENT_SIZE
                     Time = arc_rt_val_ffi:mk_number(New),
                     Cell = {?SOBJECT_TAG, {?DATEOBJ_TAG, Time}, Proto, Props, Els, Ext},
                     {done, Time,
-                     setelement(?AGENT_CELLS, St, arc_rt_arena_ffi:set(This, Cell, Cells))};
+                     ?SET_AGENT(?AGENT_CELLS, St, arc_rt_arena_ffi:set(This, Cell, Cells))};
                 _ -> miss
             end;
         _ -> miss
