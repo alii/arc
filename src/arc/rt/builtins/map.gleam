@@ -62,6 +62,7 @@ pub fn init(
       statics,
     )
   let st = common.add_string_tag(st, bt.prototype, "Map")
+  let st = common.add_species_accessor(st, fn_proto, bt.constructor)
   // @@iterator is the same function object as entries
   let #(iter_prop, st) = common.restamp(st, entries_prop)
   let st =

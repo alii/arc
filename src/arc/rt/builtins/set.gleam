@@ -68,6 +68,7 @@ pub fn init(
       [],
     )
   let st = common.add_string_tag(st, bt.prototype, "Set")
+  let st = common.add_species_accessor(st, fn_proto, bt.constructor)
   let #(iter_prop, st) = common.restamp(st, values_prop)
   let st =
     common.add_symbol_property(st, bt.prototype, symbol_iterator, iter_prop)

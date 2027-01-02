@@ -40,7 +40,8 @@ pub fn init(
     "BigInt",
     1,
     static_methods,
-    constructible: False,
+    // `class extends BigInt` is fine, only making one throws
+    constructible: True,
   )
 }
 
