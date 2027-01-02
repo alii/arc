@@ -7705,6 +7705,7 @@ pub fn reused_module_gaining_export_is_a_link_error_test() -> Nil {
       second,
       dict.from_list([#(spec, ns)]),
       dict.new(),
+      None,
     )
   assert string.contains(
     rt_inspect.format_error(st, err),
@@ -7748,6 +7749,7 @@ pub fn reused_module_gaining_reexport_is_a_link_error_test() -> Nil {
       second,
       dict.from_list([#(spec, ns)]),
       dict.new(),
+      None,
     )
   assert string.contains(
     rt_inspect.format_error(st, err),

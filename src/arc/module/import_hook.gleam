@@ -341,6 +341,7 @@ fn link_bundle_with_registry(
       bundle,
       preexisting,
       preexisting_deferred,
+      option.None,
     )
   {
     #(Error(err), st) -> #(Error(err), st)
