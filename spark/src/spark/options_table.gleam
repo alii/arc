@@ -1160,10 +1160,9 @@ pub fn find(name: String) -> Option(Info) {
         "Path to the snapshot blob that's either the result of snapshotbuilding, or the blob that is used to restore the application state",
       ))
     "--stack-trace-limit" -> Some(Info(Number(10), EachThread, True, "", ""))
-    // nothing here strips them
     "--strip-types" ->
       Some(Info(
-        Switch(False),
+        Switch(True),
         EachThread,
         True,
         "",

@@ -5807,6 +5807,24 @@ import(\"./later.js\").then((later) => console.log(later.ready, __filename));
 ",
   ),
   #(
+    "/es/typed.ts",
+    "import { type Shape, area } from './shapes.mts';
+import type { Missing } from './missing.ts';
+const square: Shape = { width: 2, height: <const T,>(x: T): T => x };
+console.log(area(square as Shape), process.features.typescript);
+await import('./enum.cts').catch((error: Error) => console.log(error.message));
+await import('./node_modules/pkg/typed.ts').catch(({ code }) => console.log(code));
+",
+  ),
+  #(
+    "/es/shapes.mts",
+    "export interface Shape { width: number; height: (x: number) => number }
+export function area({ width, height }: Shape): number { return width * height(3) }
+",
+  ),
+  #("/es/enum.cts", "enum Color { Red }\n"),
+  #("/es/node_modules/pkg/typed.ts", "export const a: number = 1;\n"),
+  #(
     "/es/tests.cjs",
     "const { test, describe, it, mock } = require(\"node:test\");
 const assert = require(\"node:assert\");
@@ -5857,6 +5875,15 @@ ERR_MODULE_NOT_FOUND Cannot find module '/es/gone.js' imported from /es/main.js
 ERR_IMPORT_ATTRIBUTE_MISSING
 42
 undefined undefined
+",
+    "",
+  ),
+  #(
+    "typed.ts",
+    0,
+    "6 strip
+TypeScript enum is not supported in strip-only mode
+ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING
 ",
     "",
   ),

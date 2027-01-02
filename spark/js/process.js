@@ -1069,7 +1069,7 @@ Object.defineProperty(process, "config", {
         node_shared: false,
         node_shared_openssl: false,
         node_tag: "",
-        node_use_amaro: false,
+        node_use_amaro: true,
         node_use_openssl: true,
         node_use_quic: false,
         openssl_is_fips: false,
@@ -1219,7 +1219,7 @@ Object.defineProperty(process, "features", {
       return false;
     },
     get typescript() {
-      return false;
+      return internal.load("internal/options").getOptionValue("--strip-types") ? "strip" : false;
     },
   },
 });
