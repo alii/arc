@@ -4,6 +4,7 @@ import arc/internal/gregorian.{days_from_civil}
 import arc/internal/int_math.{floor_div, pow10}
 import arc/internal/temporal_calendar
 import arc/rt/builtins/common
+import arc/rt/builtins/date as b_date
 import arc/rt/builtins/helpers.{first_arg_or_undefined}
 import arc/rt/builtins/intl_casing
 import arc/rt/builtins/intl_collate.{collator_compare, default_compare}
@@ -90,7 +91,7 @@ import arc/rt/types.{
   type Agent, type Handle, type IntlHostOverrideName, type IntlMethodName,
   type IntlNative, type JsNum, type JsVal, type LocaleGetterName,
   type LocaleMethodName, type TemporalProtos, BigIntObj, BigIntToLocaleString,
-  DateObj, DateToLocaleDateString, DateToLocaleString, DateToLocaleTimeString,
+  DateToLocaleDateString, DateToLocaleString, DateToLocaleTimeString,
   ForLocaleDate, ForLocaleDateTime, ForLocaleTime, ForService, IntlBoundGetter,
   IntlBoundMethod, IntlConstructor, IntlFormat, IntlFormatRange,
   IntlFormatRangeToParts, IntlFormatToParts, IntlGetCanonicalLocales,
@@ -105,10 +106,9 @@ import arc/rt/types.{
   LocaleGetTimeZones, LocaleGetWeekInfo, LocaleHourCycle, LocaleLanguage,
   LocaleMaximize, LocaleMinimize, LocaleNumberingSystem, LocaleNumeric,
   LocaleRegion, LocaleScript, LocaleToString, LocaleVariants, NumberObj,
-  NumberToLocaleString, SObject, StringKey, StringLocaleCompare,
-  StringToLocaleLowerCase, StringToLocaleUpperCase, SymbolKey,
-  TemporalDurationToLocaleString, TemporalObj, classify, mk_bool, mk_int,
-  mk_number, mk_object, mk_string, mk_undefined,
+  NumberToLocaleString, SObject, StringLocaleCompare, StringToLocaleLowerCase,
+  StringToLocaleUpperCase, TemporalDurationToLocaleString, TemporalObj, classify,
+  mk_bool, mk_int, mk_number, mk_object, mk_string, mk_undefined,
 }
 import arc/rt/unicode_case
 import arc/rt/val as rt_val
@@ -300,7 +300,7 @@ pub fn init(
     common.add_symbol_property(
       st,
       segments_proto,
-      types.symbol_iterator,
+      names.symbol_iterator,
       seg_iter_prop,
     )
   let #(segment_method, st) =
@@ -753,7 +753,7 @@ fn alloc_array(st: Agent, values: List(JsVal)) -> #(JsVal, Agent) {
 }
 
 fn alloc_pojo(st: Agent, props: List(#(String, JsVal))) -> #(JsVal, Agent) {
-  let #(h, st) = common.alloc_plain_object(st, st.realm.object.prototype, props)
+  let #(h, st) = common.alloc_plain_object(st, props)
   #(mk_object(h), st)
 }
 
@@ -857,7 +857,7 @@ fn canonical_tag_or_throw(st: Agent, s: String) -> #(String, Agent) {
 
 fn locale_list_from_object(st: Agent, h: Handle) -> #(List(String), Agent) {
   let o = mk_object(h)
-  let #(len_v, st) = rt_obj.get_prop(st, o, StringKey(names.length))
+  let #(len_v, st) = rt_obj.get_prop(st, o, names.length)
   let #(len_n, st) = rt_val.to_number(st, len_v)
   let len = rt_val.jsnum_to_length(len_n)
   locale_list_from_object_loop(st, o, 0, len, [])
@@ -873,7 +873,7 @@ fn locale_list_from_object_loop(
   case k >= len {
     True -> #(list.reverse(seen), st)
     False -> {
-      let key = StringKey(Index(k))
+      let key = Index(k)
       let #(has, st) = rt_obj.has_prop(st, o, key)
       case has {
         False -> locale_list_from_object_loop(st, o, k + 1, len, seen)
@@ -4196,14 +4196,7 @@ fn host_date_to_locale(
   let not_date = fn() {
     rt_val.throw_type_error(st, "this is not a Date object")
   }
-  let tv = case classify(this) {
-    KHandle(h) ->
-      case rt_store.cell_get(st, h) {
-        SObject(kind: DateObj(ms: tv), ..) -> tv
-        _ -> not_date()
-      }
-    _ -> not_date()
-  }
+  let tv = b_date.held_time(st, this) |> option.lazy_unwrap(not_date)
   let use_ = case required {
     DateOnly -> ForLocaleDate
     TimeOnly -> ForLocaleTime
@@ -4322,8 +4315,7 @@ fn string_list_from_iterable(
       #(items, st)
     }
     _ -> {
-      let #(method, st) =
-        rt_obj.get_prop(st, iterable, SymbolKey(types.symbol_iterator))
+      let #(method, st) = rt_obj.get_prop(st, iterable, names.symbol_iterator)
       use Nil <- helpers.guard(rt_val.is_callable(st, method), fn() {
         rt_val.throw_type_error(st, "object is not iterable")
       })
@@ -4331,7 +4323,7 @@ fn string_list_from_iterable(
       use Nil <- helpers.guard(rt_val.is_object(iter), fn() {
         rt_val.throw_type_error(st, "iterator result is not an object")
       })
-      let #(next_fn, st) = rt_obj.get_prop(st, iter, StringKey(names.next))
+      let #(next_fn, st) = rt_obj.get_prop(st, iter, names.next)
       iterate_strings(st, iter, next_fn, [])
     }
   }
@@ -4347,11 +4339,11 @@ fn iterate_strings(
   use Nil <- helpers.guard(rt_val.is_object(step), fn() {
     rt_val.throw_type_error(st, "iterator result is not an object")
   })
-  let #(done, st) = rt_obj.get_prop(st, step, StringKey(names.done))
+  let #(done, st) = rt_obj.get_prop(st, step, names.done)
   case rt_val.to_boolean(done) {
     True -> #(list.reverse(acc), st)
     False -> {
-      let #(v, st) = rt_obj.get_prop(st, step, StringKey(names.value))
+      let #(v, st) = rt_obj.get_prop(st, step, names.value)
       case classify(v) {
         KStr(s) -> iterate_strings(st, iter, next_fn, [s, ..acc])
         _ ->

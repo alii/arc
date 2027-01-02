@@ -6,8 +6,8 @@ import arc/rt/gc as rt_gc
 import arc/rt/obj as rt_obj
 import arc/rt/types.{
   type Agent, type Handle, type JsVal, type PromiseState, KHandle,
-  PromiseFulfilled, PromisePending, PromiseRejected, StringKey, classify, mk_int,
-  mk_string, mk_undefined,
+  PromiseFulfilled, PromisePending, PromiseRejected, classify, mk_int, mk_string,
+  mk_undefined,
 }
 import rt_helpers.{agent, get, global}
 
@@ -31,7 +31,7 @@ fn recorder(ctx: host.Context(Nil)) -> #(JsVal, host.Context(Nil)) {
       rt_obj.set_prop(
         st,
         global(st, "globalThis").0,
-        StringKey(named("seen")),
+        named("seen"),
         host.first_arg(args),
       )
     #(Ok(mk_undefined()), Context(..ctx, agent: st))

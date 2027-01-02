@@ -4,6 +4,7 @@
 // lib/internal/abort_controller.js, and a MessageEvent, which node gets from
 // undici
 
+const loop = require("spark:loop");
 const internal = require("spark:internal");
 const { validateObject } = internal.load("internal/validators");
 const { codes } = internal.load("internal/errors");

@@ -1,8 +1,8 @@
 -module(arc_regexp_ffi).
--export([compile/2, find/6, find_short/5, find_all/6, run/6, is_well_formed/1]).
+-export([compile/2, find_short/5, find_few/5, find_all/7, run/6, is_well_formed/1]).
 -export([pair_trail/1, has_flag/2, take_hex/1]).
 
-%% for find_all/6
+%% for find_all/7
 -define(PATIENCE, 8).
 -define(NEAR, 48).
 
@@ -488,30 +488,30 @@ pair_trail(_) -> none.
 %% is_well_formed/1 passed String
 find(Program, GroupCount, String, Offset, Sticky, Checked) ->
     case find_short(Program, GroupCount, String, Offset, Sticky) of
-        {ok, Found} -> Found;
-        {error, nil} -> run(Program, GroupCount, String, Offset, Sticky, Checked)
+        give_up -> run(Program, GroupCount, String, Offset, Sticky, Checked);
+        Found -> Found
     end.
 
-%% the same in ok, or an error when it is pcre's to give
-find_short(never, _, _, _, _) -> {ok, no_match};
+%% the same, or give_up when it is pcre's to find. Offset is where a character begins,
+%% or past the end
+find_short(never, _, _, _, _) -> no_match;
+find_short(_, _, String, Offset, _) when Offset > byte_size(String) -> no_match;
+find_short({_, none, _}, _, _, _, _) -> give_up;
 find_short({_, Short, _}, GroupCount, String, Offset, Sticky) ->
-    case is_boundary(String, Offset) of
-        false -> {ok, no_match};
-        true when Short =:= none -> {error, nil};
-        true ->
-            case arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount) of
-                give_up -> {error, nil};
-                Found -> {ok, Found}
-            end
-    end.
+    arc_regexp_short_ffi:run(Short, String, Offset, Sticky, GroupCount).
 
-%% every match, the last first, up to AtMost of them
-find_all(never, _, _, _, _, _) -> [];
-find_all({_, Short, _} = Program, GroupCount, String, Sticky, Checked, AtMost) ->
+%% as arc_regexp_short_ffi:all gives them, or give_up
+find_few({_, Short, _}, GroupCount, String, From, AtMost) ->
+    arc_regexp_short_ffi:all(Short, String, From, GroupCount, AtMost).
+
+%% every match from a byte offset on, the last first, up to AtMost of them
+find_all(never, _, _, _, _, _, _) -> [];
+find_all(_, _, String, From, _, _, _) when From > byte_size(String) -> [];
+find_all({_, Short, _} = Program, GroupCount, String, From, Sticky, Checked, AtMost) ->
     Task = {Program, GroupCount, String, Sticky, Checked},
-    if Sticky -> one_by_one(Task, 0, AtMost, []);
-       Short =:= none -> far(Task, 0, AtMost, [], 0);
-       true -> near(Task, 0, AtMost, [], ?PATIENCE)
+    if Sticky -> one_by_one(Task, From, AtMost, []);
+       Short =:= none -> far(Task, From, AtMost, [], 0);
+       true -> near(Task, From, AtMost, [], ?PATIENCE)
     end.
 
 one_by_one({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found) ->
@@ -550,10 +550,6 @@ far({Program, GroupCount, String, Sticky, Checked} = Task, From, Left, Found, Pa
 past({Start, 0}, String) -> arc_bytes_ffi:next_char_boundary(String, Start);
 past({Start, Length}, _) -> Start + Length.
 
-is_boundary(String, Offset) when Offset < byte_size(String) ->
-    binary:at(String, Offset) band 16#C0 =/= 16#80;
-is_boundary(String, Offset) -> Offset =:= byte_size(String).
-
 run({MP, _, CanSkipCheck}, GroupCount, String, Offset, Sticky, Checked) ->
     Opts0 = [{offset, Offset}, {capture, all, index}],
     Opts = case Sticky of
@@ -574,13 +570,7 @@ run({MP, _, CanSkipCheck}, GroupCount, String, Offset, Sticky, Checked) ->
 %% so only in the release it was read in
 can_skip_check() -> erlang:system_info(otp_release) =:= "29".
 
-is_well_formed(<<W1:56, W2:56, W3:56, W4:56, R/binary>>)
-  when (W1 bor W2 bor W3 bor W4) band 16#80808080808080 =:= 0 ->
-    is_well_formed(R);
-is_well_formed(<<W:56, R/binary>>) when W band 16#80808080808080 =:= 0 -> is_well_formed(R);
-is_well_formed(<<_/utf8, R/binary>>) -> is_well_formed(R);
-is_well_formed(<<>>) -> true;
-is_well_formed(_) -> false.
+is_well_formed(Text) -> is_binary(unicode:characters_to_binary(Text)).
 
 pad_captures(Caps, N) when length(Caps) >= N -> Caps;
 pad_captures(Caps, N) -> Caps ++ lists:duplicate(N - length(Caps), {-1, 0}).

@@ -1,17 +1,20 @@
 import arc/host.{HostMethod}
 import spark/builtin.{type Builtin, Builtin}
-import spark/io.{AboutLoad, AboutNetwork, AboutOs, Priority, SetPriority}
+import spark/io.{AboutLoad, AboutMachine, AboutNetwork, AboutOs, Priority, SetPriority}
 import spark/js
 import spark/natives
 
-/// node:os. The host says what the machine is when it answers AboutOs,
-/// AboutNetwork and AboutLoad
+/// node:os. The host says what the machine is when it answers AboutMachine,
+/// AboutOs, AboutNetwork and AboutLoad
 pub fn builtin() -> Builtin(host) {
   Builtin(
     specifier: "node:os",
     source: js.os,
     natives: fn(io) {
       [
+        HostMethod("machine", 0, fn(ctx, _args, _this) {
+          io.ask(io, ctx, AboutMachine)
+        }),
         HostMethod("facts", 0, fn(ctx, _args, _this) {
           io.ask(io, ctx, AboutOs)
         }),

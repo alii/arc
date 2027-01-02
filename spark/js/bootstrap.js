@@ -6,11 +6,11 @@
   const times = {
     clock,
     // what the others are counted from, and the time of day it was then
-    origin: clock(),
-    startedAt: Date.now(),
-    nodeStart: clock(),
-    v8Start: clock(),
-    environment: clock(),
+    origin: 0,
+    startedAt: 0,
+    nodeStart: 0,
+    v8Start: 0,
+    environment: 0,
     bootstrapComplete: -1,
     loopStart: -1,
     loopExit: -1,
@@ -29,6 +29,9 @@
   const ticks = [];
   let unfinished;
 
+  let started = false;
+  const starts = [];
+
   const loop = {
     times,
     watchers,
@@ -36,6 +39,12 @@
       // the timers count what the others do, so that they get their turn too
       if (source.isTimers) sources.unshift(source);
       else sources.push(source);
+    },
+    // for what depends on the program. Modules can be loaded before there is one,
+    // and nothing may be asked of the host until then, but what its machine is
+    atStart(run) {
+      if (started) run();
+      else starts.push(run);
     },
     // runs before promise jobs, once the current js has returned. A tick is a
     // function, or an object for the `runTick` of node:process
@@ -338,8 +347,19 @@
     };
   }
 
+  function start() {
+    started = true;
+    times.origin = clock();
+    times.startedAt = Date.now();
+    times.nodeStart = times.v8Start = times.environment = clock();
+    for (const run of starts.splice(0)) run();
+  }
+
   return {
     register,
+    start,
+    // for a builtin that most programs will want
+    load,
     require,
     runCommonJs,
     runMain,

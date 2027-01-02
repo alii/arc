@@ -4,7 +4,9 @@
 // lib/internal/process files, over the natives here
 
 const loop = require("spark:loop");
-const given = native.facts();
+const machine = native.machine();
+// what the host says about the program, which isn't known until that starts
+let given;
 
 // node's process is an EventEmitter two steps up. Its prototype is an object
 // named process, whose own prototype is EventEmitter's
@@ -41,14 +43,14 @@ loop.runTick = ({ callback, args, context }) => {
   native.setContext(prior);
 };
 
-fixed("version", given.version);
-fixed("versions", Object.freeze(given.versions));
-fixed("arch", given.arch);
-fixed("platform", given.platform);
+fixed("version", machine.version);
+fixed("versions", Object.freeze(machine.versions));
+fixed("arch", machine.arch);
+fixed("platform", machine.platform);
 fixed("release", {
   name: "node",
-  sourceUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}.tar.gz`,
-  headersUrl: `https://nodejs.org/download/release/${given.version}/node-${given.version}-headers.tar.gz`,
+  sourceUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}.tar.gz`,
+  headersUrl: `https://nodejs.org/download/release/${machine.version}/node-${machine.version}-headers.tar.gz`,
 });
 fixed("moduleLoadList", []);
 Object.defineProperty(process, Symbol.toStringTag, {
@@ -59,7 +61,7 @@ Object.defineProperty(process, Symbol.toStringTag, {
 });
 
 // like node's, setting a variable turns its value into a string
-process.env = new Proxy(given.env, {
+const variables = {
   set(target, name, value) {
     if (typeof name === "symbol" || typeof value === "symbol") {
       throw new TypeError("Cannot convert a Symbol value to a string");
@@ -87,18 +89,16 @@ process.env = new Proxy(given.env, {
       "'process.env' only accepts a configurable, writable, and enumerable data descriptor",
     );
   },
-});
-process.title = given.argv0;
-process.argv = given.argv;
-process.execArgv = given.execArgv;
-fixed("pid", given.pid);
-process.ppid = given.ppid;
-process.execPath = given.execPath;
+};
+process.env = undefined;
+process.title = undefined;
+process.argv = undefined;
+process.execArgv = undefined;
+fixed("pid", undefined);
+process.ppid = undefined;
+process.execPath = undefined;
 process.debugPort = 9229;
-Object.defineProperty(process, "argv0", {
-  value: given.argv0,
-  enumerable: true,
-});
+fixed("argv0", undefined);
 process.nextTick = nextTick;
 process._tickCallback = () => {};
 process.emitWarning = function emitWarning(...args) {
@@ -126,8 +126,22 @@ function optional(specifier) {
 
 // the directory and umask the program sees. Only scripts can change them, so
 // they live here and node:fs takes them into account
-let directory = given.cwd;
-let umask = given.umask;
+let directory;
+let umask;
+
+loop.atStart(() => {
+  given = native.facts();
+  process.env = new Proxy(given.env, variables);
+  process.title = given.argv0;
+  process.argv = given.argv;
+  process.execArgv = given.execArgv;
+  fixed("pid", given.pid);
+  process.ppid = given.ppid;
+  process.execPath = given.execPath;
+  Object.defineProperty(process, "argv0", { value: given.argv0, configurable: false });
+  directory = given.cwd;
+  umask = given.umask;
+});
 
 function lost(syscall, code) {
   return typeof code === "string"
@@ -1032,7 +1046,7 @@ Object.defineProperty(process, "config", {
         coverage: false,
         debug_nghttp2: false,
         debug_node: false,
-        host_arch: given.arch,
+        host_arch: machine.arch,
         is_debug: 0,
         napi_build_version: "10",
         node_builtin_shareable_builtins: [],
@@ -1053,7 +1067,7 @@ Object.defineProperty(process, "config", {
         openssl_is_fips: false,
         shlib_suffix: "so.147",
         single_executable_application: false,
-        target_arch: given.arch,
+        target_arch: machine.arch,
         ubsan: 0,
         v8_enable_i18n_support: 0,
         v8_enable_inspector: 0,
@@ -1064,7 +1078,7 @@ Object.defineProperty(process, "config", {
 process.dlopen = function dlopen() {
   throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("process.dlopen");
 };
-// seconds since this module was first loaded
+// seconds since the program started
 process.uptime = function uptime() {
   return (loop.times.clock() - loop.times.nodeStart) / 1e9;
 };
@@ -1164,7 +1178,7 @@ Object.defineProperty(process, "allowedNodeEnvironmentFlags", {
   configurable: true,
 });
 
-const hasCrypto = Boolean(given.versions.openssl);
+const hasCrypto = Boolean(machine.versions.openssl);
 Object.defineProperty(process, "features", {
   enumerable: true,
   value: {
@@ -1686,9 +1700,11 @@ process.binding = function binding(name) {
 };
 process._linkedBinding = process.binding;
 
-if (
-  process.env.NODE_NO_WARNINGS !== "1" &&
-  internal.find("internal/options").getOptionValue("--warnings")
-) {
-  process.on("warning", (warning) => load("internal/process/warning").onWarning(warning));
-}
+loop.atStart(() => {
+  if (
+    process.env.NODE_NO_WARNINGS !== "1" &&
+    internal.find("internal/options").getOptionValue("--warnings")
+  ) {
+    process.on("warning", (warning) => load("internal/process/warning").onWarning(warning));
+  }
+});
