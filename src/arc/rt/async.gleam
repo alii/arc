@@ -21,15 +21,15 @@ import arc/rt/types.{
   type SabOwner, type StateMachine, type Step, type WaiterRef, AdoptJob, Agent,
   AsyncGenAwaitingReturn, AsyncGenCompleted, AsyncGenExecuting, AsyncGenRequest,
   AsyncGenResume, AsyncGenSuspendedStart, AsyncGenSuspendedYield,
-  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CleanupJob, DataProperty,
-  GatherErrors, GatherOutcomes, GatherReason, GatherValue, GatherValues,
-  GenCompleted, GenExecuting, GenNext, GenReturn, GenSuspendedStart,
-  GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler, HostJob,
-  IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj, PromisePending,
-  PromiseReaction, PromiseRejectFn, PromiseRejected, PromiseResolveFn,
-  ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled, ResumeFrame,
-  ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject, StepAwait,
-  StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey,
+  AsyncGeneratorObj, AsyncWaiter, AwaitingReturnKind, CallJob, CleanupJob,
+  DataProperty, GatherErrors, GatherOutcomes, GatherReason, GatherValue,
+  GatherValues, GenCompleted, GenExecuting, GenNext, GenReturn,
+  GenSuspendedStart, GenSuspendedYield, GenThrow, GeneratorObj, Handle, Handler,
+  HostJob, IdentityPassThrough, KHandle, PromiseFulfilled, PromiseObj,
+  PromisePending, PromiseReaction, PromiseRejectFn, PromiseRejected,
+  PromiseResolveFn, ReactionJob, Rejection, ResolveThenableJob, ResumeCompiled,
+  ResumeFrame, ReturnUnwindKind, SAsyncContext, SAsyncGen, SGenerator, SObject,
+  StepAwait, StepReturn, StepThrow, StepYield, Store, StoreMeta, StringKey,
   ThrowerPassThrough, classify, job_queue_new, job_queue_pop, job_queue_push,
   job_queue_to_list, mk_bool, mk_object, mk_string, mk_undefined,
 }
@@ -122,6 +122,12 @@ pub fn enqueue_job(st: Agent, job: Job) -> Agent {
   )
 }
 
+/// calls a function with nothing once the jobs already queued have run. What it
+/// throws is an error no js can catch
+pub fn queue_call(st: Agent, callback: JsVal) -> Agent {
+  enqueue_job(st, CallJob(callback:, snapshot: async_context(st)))
+}
+
 // runs when a turn ends to drain microtasks and any embedder loop
 pub type Drain =
   fn(Agent) -> Agent
@@ -138,7 +144,7 @@ pub fn drain(st: Agent) -> Agent {
 }
 
 // what to do with an error no js can catch: one from a FinalizationRegistry's
-// callback or from a host's own job
+// callback, from a queued call or from a host's own job
 pub type Thrown =
   fn(Agent, JsVal) -> Agent
 
@@ -444,7 +450,8 @@ fn run_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
   let snapshot = case job {
     ReactionJob(snapshot:, ..)
     | ResolveThenableJob(snapshot:, ..)
-    | AdoptJob(snapshot:, ..) -> snapshot
+    | AdoptJob(snapshot:, ..)
+    | CallJob(snapshot:, ..) -> snapshot
     CleanupJob(..) | HostJob(..) -> outer
   }
   case snapshot == outer {
@@ -498,6 +505,8 @@ fn execute_job(st: Agent, job: Job, thrown: Thrown) -> Agent {
       }
     CleanupJob(callback:, held:) ->
       try_call(st, callback, mk_undefined(), [held]) |> handing(thrown)
+    CallJob(callback:, snapshot: _) ->
+      try_call(st, callback, mk_undefined(), []) |> handing(thrown)
     HostJob(run:) ->
       rt_call.try_run(st, fn(st) { #(mk_undefined(), run(st)) })
       |> handing(thrown)
