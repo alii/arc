@@ -941,6 +941,7 @@ const bindingHomes = {
   cares_wrap: "spark:handles",
   fs: "node:fs",
   js_stream: "spark:handles",
+  http_parser: "spark:http_parser",
   messaging: "node:worker_threads",
   pipe_wrap: "spark:handles",
   process_wrap: "spark:handles",
@@ -1092,9 +1093,7 @@ const shims = {
       processForFiles().env.NODE_TLS_REJECT_UNAUTHORIZED === "0",
   }),
   "internal/process/task_queues": () => ({
-    queueMicrotask: (callback) => {
-      Promise.resolve().then(callback);
-    },
+    queueMicrotask: loop.enqueueMicrotask,
   }),
   "internal/process/warning": () => ({
     emitWarning: (...args) => processForFiles().emitWarning(...args),
