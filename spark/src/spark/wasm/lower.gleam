@@ -1370,12 +1370,18 @@ fn memory_access(state: State, scope: Scope, code: Int) -> Done(State) {
     False -> {
       use #(entries, state) <- result.map(pop_all(state, [at, type_]))
       let assert [to, value] = entries
+      let value = case op, type_ {
+        // memory has words without a sign
+        ops.Store32, I64 ->
+          code.Unary(op: ops.I32WrapI64, value: value.expression)
+        _, _ -> value.expression
+      }
       settle_dependents(state, scope, on_memory + can_fail)
       |> emit(code.Store(
         op:,
         offset:,
         address: address(limits, to.expression),
-        value: value.expression,
+        value:,
       ))
     }
   }
