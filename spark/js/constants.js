@@ -5,7 +5,6 @@
 const { os, fs, crypto } = require("spark:internal").internalBinding("constants");
 
 const all = {
-  __proto__: null,
   ...os.dlopen,
   ...os.errno,
   ...os.priority,

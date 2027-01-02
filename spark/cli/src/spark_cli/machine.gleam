@@ -67,6 +67,7 @@ import spark/util
 import spark/v8
 import spark/vm
 import spark/web_streams
+import spark/webassembly
 import spark/worker_threads
 import spark/zlib
 import spark/zlib_iter
@@ -106,6 +107,7 @@ pub fn builtins() -> List(Builtin(Nil)) {
     zlib.builtin(),
     util.types_builtin(),
     web_streams.builtin(),
+    webassembly.builtin(),
     blob.builtin(),
     fetch.builtin(),
     crypto.builtin(),
@@ -281,6 +283,9 @@ pub fn this_process(
       #("node", "26.11.1"),
       #("spark", "0.1.0"),
       #("modules", "147"),
+      // not in here, but programs read them to tell what works
+      #("uv", "1.52.1"),
+      #("v8", "14.6.202.34-node.37"),
     ],
   )
 }
