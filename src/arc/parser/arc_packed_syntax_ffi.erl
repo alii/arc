@@ -9,6 +9,10 @@
 -export([no_names/0, pack/3, joined/3, text_start/2, size/2, outline/2, unpack/2]).
 -compile({inline, [op/3, parts/8, function/11, float/2, int/2]}).
 
+%% a list that is packed in pieces, and how many nodes go in one
+-define(LONG_LIST, 64).
+-define(PIECE, 32).
+
 %% The number of each kind of node. The common ones are the byte itself
 -define(OPS, #{
     none => 0, some => 1, true => 2, false => 3, this_expression => 4, null_literal => 5,
@@ -285,15 +289,31 @@ pack([Node | Left], Line, Out, Ids, Names, T) when is_tuple(Node) ->
     {_, Shape} = element(map_get(Kind, Ops) + 1, Nodes),
     parts(Shape, Node, Left, Line, op(Kind, Out, T), Ids, Names, T);
 pack([List | Left], Line, Out, Ids, Names, T) ->
-    Out1 =
-        case length(List) of
-            Length when Length =< 3 -> [?SHORT_LIST + Length | Out];
-            Length when Length < 255 -> [?LIST, Length | Out];
-            Length -> [?LIST, 255, <<Length:32>> | Out]
-        end,
-    pack(lists:reverse(List, Left), Line, Out1, Ids, Names, T);
+    case length(List) of
+        Length when Length =< 3 ->
+            pack(lists:reverse(List, Left), Line, [?SHORT_LIST + Length | Out], Ids, Names, T);
+        Length when Length < ?LONG_LIST ->
+            pack(lists:reverse(List, Left), Line, [?LIST, Length | Out], Ids, Names, T);
+        Length ->
+            Out1 = case Length < 255 of
+                true -> [?LIST, Length | Out];
+                false -> [?LIST, 255, <<Length:32>> | Out]
+            end,
+            {Line1, Out2, Ids1, Names1} =
+                in_pieces(lists:reverse(List), Length, Line, Out1, Ids, Names, T),
+            pack(Left, Line1, Out2, Ids1, Names1, T)
+    end;
 pack([], Line, Out, Ids, Names, _) ->
     {Line, Out, Ids, Names}.
+
+%% A byte takes two words in Out, more than the syntax itself does. So what the many
+%% statements of a big function come to is put in binaries on the way
+in_pieces([], _, Line, Out, Ids, Names, _) ->
+    {Line, Out, Ids, Names};
+in_pieces(Nodes, Left, Line, Out, Ids, Names, T) ->
+    {Piece, Nodes1} = lists:split(min(?PIECE, Left), Nodes),
+    {Line1, Bytes, Ids1, Names1} = pack(Piece, Line, [], Ids, Names, T),
+    in_pieces(Nodes1, Left - ?PIECE, Line1, [iolist_to_binary(Bytes) | Out], Ids1, Names1, T).
 
 op(Kind, Out, {Ops, _}) ->
     case map_get(Kind, Ops) of
@@ -394,7 +414,7 @@ unpack(Packed, At) ->
     <<Bytes:Size/binary, _/binary>> = Rest,
     {Outline, Rest1} = read_outline(Bytes, Packed),
     {Line, Syntax} = read_number(Rest1),
-    [Top, Function] = unpack(Syntax, Packed, ?NODES, Line, []),
+    [Top, Function] = unpack(Syntax, names(Packed, Size), ?NODES, Line, []),
     {packed_function, Outline, Function, Top}.
 
 function_at(Packed, At) ->
@@ -493,7 +513,18 @@ named(?EARLY_CONST, Name, Stack) -> [{early_const, Name} | Stack];
 named(?USES, Name, Stack) -> [{uses, Name} | Stack];
 named(?NAME, Name, Stack) -> [Name | Stack].
 
+%% A function as big as where all the names start uses many of them, and most more than
+%% once. So these are then all made ahead, and each is in memory once
+names(<<Table:32, _/binary>> = Packed, Size) ->
+    <<_:Table/binary, First:32, _/binary>> = Packed,
+    case First - Table of
+        Starts when Size > Starts ->
+            list_to_tuple([name(Id, Packed) || Id <- lists:seq(0, Starts div 4 - 2)]);
+        _ -> Packed
+    end.
+
 %% a short one is copied, since a piece of a binary takes more room than it
+name(Id, Names) when is_tuple(Names) -> element(Id + 1, Names);
 name(Id, Packed) ->
     <<Table:32, _/binary>> = Packed,
     Skip = Table + 4 * Id,
