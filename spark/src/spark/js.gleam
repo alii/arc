@@ -24791,7 +24791,7 @@ Object.defineProperty(process, \"config\", {
         node_shared: false,
         node_shared_openssl: false,
         node_tag: \"\",
-        node_use_amaro: false,
+        node_use_amaro: true,
         node_use_openssl: true,
         node_use_quic: false,
         openssl_is_fips: false,
@@ -24941,7 +24941,7 @@ Object.defineProperty(process, \"features\", {
       return false;
     },
     get typescript() {
-      return false;
+      return internal.load(\"internal/options\").getOptionValue(\"--strip-types\") ? \"strip\" : false;
     },
   },
 });
@@ -71054,6 +71054,7 @@ internal.addBinding(\"modules\", () => ({
   flushCompileCache() {},
   compileCacheStatus: [\"FAILED\", \"ENABLED\", \"ALREADY_ENABLED\", \"DISABLED\"],
   cachedCodeTypes: { kStrippedTypeScript: 0, kTransformedTypeScript: 1, kTransformedTypeScriptWithSourceMaps: 2 },
+  getCompileCacheEntry() {},
 }));
 
 const compiler = {
@@ -71065,8 +71066,12 @@ const compiler = {
     try {
       compiled = wraps.compileFunction(source, filename, parameters);
     } catch (error) {
-      if (detectModule && native.isModule(source)) {
-        return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
+      if (native.isModule(source)) {
+        if (detectModule) return { canParseAsESM: true, function: undefined, sourceMapURL: undefined };
+        internal.find(\"internal/process/warning\").emitWarningSync(
+          `Failed to load the ES module: ${filename}. Make sure to set \"type\": \"module\" ` +
+            \"in the nearest package.json file or use the .mjs extension.\",
+        );
       }
       wraps.decorate(error);
       throw error;
@@ -75089,19 +75094,15 @@ const load = internal.port(require, {
       '.json': 'json',
       '.mjs': 'module',
       '.wasm': 'wasm',
+      get '.node'() { return getOptionValue('--experimental-addon-modules') ? 'addon' : undefined; },
+      get '.ts'() { return typeScript('module-typescript'); },
+      get '.mts'() { return typeScript('module-typescript'); },
+      get '.cts'() { return typeScript('commonjs-typescript'); },
     };
 
-    function initializeExtensionFormatMap() {
-      if (getOptionValue('--experimental-addon-modules')) {
-        extensionFormatMap['.node'] = 'addon';
-      }
+    const typeScript = (format) => (getOptionValue('--strip-types') ? format : undefined);
 
-      if (getOptionValue('--strip-types')) {
-        extensionFormatMap['.ts'] = 'module-typescript';
-        extensionFormatMap['.mts'] = 'module-typescript';
-        extensionFormatMap['.cts'] = 'commonjs-typescript';
-      }
-    }
+    const initializeExtensionFormatMap = () => {};
 
     function mimeToFormat(mime) {
       if (
@@ -76337,6 +76338,7 @@ import.meta.done();
       SafePromiseAllReturnVoid,
       SafeSet,
       StringPrototypeIncludes,
+      StringPrototypeReplace,
       StringPrototypeSplit,
       StringPrototypeStartsWith,
       globalThis,
@@ -76395,7 +76397,15 @@ import.meta.done();
         (globalLike) => errorMessage === `${globalLike} is not defined`,
       );
 
+    // an error has written its message into its stack by now
     const explainCommonJSGlobalLikeNotDefinedError = (e, url, hasTopLevelAwait) => {
+      const message = e?.message;
+      explainMessage(e, url, hasTopLevelAwait);
+      if (e?.message === message) return;
+      e.stack = StringPrototypeReplace(e.stack, message, () => e.message);
+    };
+
+    const explainMessage = (e, url, hasTopLevelAwait) => {
       const notDefinedGlobalLike = e?.name === 'ReferenceError' && findCommonJSGlobalLikeNotDefinedError(e.message);
 
       if (notDefinedGlobalLike) {
@@ -78188,6 +78198,89 @@ import.meta.done();
       percentDecode,
     };
   },
+  \"internal/modules/typescript\": function (module, exports, require, process, primordials, internalBinding) {
+    'use strict';
+
+    const {
+      validateOneOf,
+      validateObject,
+      validateString,
+    } = require('internal/validators');
+    const {
+      emitExperimentalWarning,
+      isUnderNodeModules,
+      kEmptyObject,
+    } = require('internal/util');
+    const {
+      ERR_INVALID_TYPESCRIPT_SYNTAX,
+      ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING,
+      ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX,
+    } = require('internal/errors').codes;
+    const assert = require('internal/assert');
+    const {
+      getCompileCacheEntry,
+      saveCompileCacheEntry,
+      cachedCodeTypes: { kStrippedTypeScript },
+    } = internalBinding('modules');
+
+    function stripTypeScriptTypes(code, options = kEmptyObject) {
+      emitExperimentalWarning('stripTypeScriptTypes');
+      validateString(code, 'code');
+      validateObject(options, 'options');
+
+      const {
+        sourceMap = false,
+        sourceUrl = '',
+      } = options;
+      const { mode = 'strip' } = options;
+      validateOneOf(mode, 'options.mode', ['strip']);
+      validateString(sourceUrl, 'options.sourceUrl');
+      validateOneOf(sourceMap, 'options.sourceMap', [false, undefined]);
+
+      return processTypeScriptCode(code, { filename: sourceUrl });
+    }
+
+    function processTypeScriptCode(code, { filename }) {
+      const stripped = native.stripTypes(code);
+      if (typeof stripped === 'string') {
+        return filename ? `${stripped}\\n\\n//# sourceURL=${filename}` : stripped;
+      }
+      const [isUnsupported, message, line, snippet] = stripped;
+      const error = isUnsupported ?
+        new ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX(message) :
+        new ERR_INVALID_TYPESCRIPT_SYNTAX(message);
+      error.stack = `${filename}:${line}\\n${snippet}\\n\\n${error.stack}`;
+      throw error;
+    }
+
+    function stripTypeScriptTypesForCoverage(code) {
+      validateString(code, 'code');
+      return processTypeScriptCode(code, {});
+    }
+
+    function stripTypeScriptModuleTypes(source, filename, sourceURL) {
+      assert(typeof source === 'string');
+      if (isUnderNodeModules(filename)) {
+        throw new ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING(filename);
+      }
+      const cached = (filename ? getCompileCacheEntry(source, filename, kStrippedTypeScript) : undefined);
+      if (cached?.transpiled) {
+        return cached.transpiled;
+      }
+
+      const transpiled = processTypeScriptCode(source, { filename: sourceURL ?? filename });
+      if (cached) {
+        saveCompileCacheEntry(cached.external, transpiled);
+      }
+      return transpiled;
+    }
+
+    module.exports = {
+      stripTypeScriptModuleTypes,
+      stripTypeScriptTypes,
+      stripTypeScriptTypesForCoverage,
+    };
+  },
 }, {
   \"internal/bootstrap/realm\": () => ({ BuiltinModule }),
   \"internal/process/permission\": internal.processPermission,
@@ -78203,12 +78296,6 @@ import.meta.done();
   }),
   \"internal/process/execution\": () => process,
   \"internal/process/pre_execution\": () => ({ finishVfsMounts() {} }),
-  \"internal/modules/typescript\": () => ({
-    stripTypeScriptModuleTypes() {
-      throw new codes.ERR_NO_TYPESCRIPT();
-    },
-    stripTypeScriptTypesForCoverage: (source) => source,
-  }),
   // these run in a thread of their own
   \"internal/modules/esm/hooks\": () => {
     throw new codes.ERR_FEATURE_UNAVAILABLE_ON_PLATFORM(\"module.register()\");
@@ -78282,14 +78369,49 @@ const log = (text) => loop.modules.load(\"node:console\").log(text);
 // runs code that has no file: `spark -e`, or a script on stdin
 function runCode(name, code) {
   const type = getOptionValue(\"--input-type\");
-  const cwd = process.cwd();
-  const mayBeModule = type === \"\" && getOptionValue(\"--experimental-detect-module\");
-  if (type === \"module\" || (mayBeModule && !native.isScript(code) && native.isModule(code))) {
-    if (getOptionValue(\"--print\")) throw new codes.ERR_EVAL_ESM_CANNOT_PRINT();
-    const url = `${pathToFileURL(`${cwd}/`)}[eval1]`;
-    runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
-    return;
+  const isTyped = getOptionValue(\"--strip-types\");
+  if (type === \"module\") return runModuleCode(code);
+  if (isTyped && type === \"module-typescript\") return runModuleCode(withoutTypes(code));
+  if (isTyped && type === \"commonjs-typescript\") return runScriptCode(name, withoutTypes(code));
+  const isModule = (source) =>
+    type === \"\" && getOptionValue(\"--experimental-detect-module\") &&
+    !native.isScript(source) && native.isModule(source);
+  if (isModule(code)) return runModuleCode(code);
+  if (!isTyped || type !== \"\" || native.isScript(code)) return runScriptCode(name, code);
+  let stripped;
+  try {
+    stripped = withoutTypes(code);
+  } catch (problem) {
+    explain(problem, () => wraps.evaluate(code, name));
   }
+  if (isModule(stripped)) return runModuleCode(stripped);
+  return runScriptCode(name, stripped);
+}
+
+const withoutTypes = (code) =>
+  load(\"internal/modules/typescript\").stripTypeScriptModuleTypes(code, \"[eval]\");
+
+// code that is neither javascript nor typescript gives the error of the first,
+// with what is wrong for the second in its stack
+function explain({ message }, run) {
+  try {
+    run();
+  } catch (error) {
+    const lines = error.stack.split(\"\\n\");
+    lines.splice(3, 0, message);
+    error.stack = lines.join(\"\\n\");
+    throw error;
+  }
+}
+
+function runModuleCode(code) {
+  if (getOptionValue(\"--print\")) throw new codes.ERR_EVAL_ESM_CANNOT_PRINT();
+  const url = `${pathToFileURL(`${process.cwd()}/`)}[eval1]`;
+  runEntryPointWithESMLoader((loader) => loader.eval(code, url, true));
+}
+
+function runScriptCode(name, code) {
+  const cwd = process.cwd();
   const module = new Module(name);
   module.filename = path.join(cwd, name);
   module.paths = Module._nodeModulePaths(cwd);
@@ -78443,9 +78565,7 @@ Module.setSourceMapsSupport = () => {};
 Module.register = function register() {
   throw new codes.ERR_METHOD_NOT_IMPLEMENTED(\"module.register()\");
 };
-Module.stripTypeScriptTypes = function stripTypeScriptTypes() {
-  throw new codes.ERR_NO_TYPESCRIPT();
-};
+Module.stripTypeScriptTypes = load(\"internal/modules/typescript\").stripTypeScriptTypes;
 
 module.exports = Module;
 "

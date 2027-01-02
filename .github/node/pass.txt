@@ -11,6 +11,7 @@ es-module/test-esm-basic-imports.mjs
 es-module/test-esm-child-process-fork-main.mjs
 es-module/test-esm-cjs-builtins.js
 es-module/test-esm-cjs-exports.js
+es-module/test-esm-cjs-load-error-note.mjs
 es-module/test-esm-cjs-main.js
 es-module/test-esm-cjs-named-error.mjs
 es-module/test-esm-custom-exports.mjs
@@ -149,6 +150,7 @@ es-module/test-require-module-twice.js
 es-module/test-require-module-with-detection.js
 es-module/test-require-module.js
 es-module/test-require-node-modules-warning.js
+es-module/test-typescript-module.mjs
 es-module/test-vm-compile-function-leak.js
 es-module/test-vm-compile-function-lineoffset.js
 es-module/test-vm-main-context-default-loader-eval.js
@@ -421,6 +423,7 @@ test-common-must-not-call.js
 test-common-must-not-mutate-object-deep.mjs
 test-common.js
 test-compression-decompression-stream.js
+test-config-file.js
 test-console-assign-undefined.js
 test-console-async-write-error.js
 test-console-clear.js
@@ -1058,6 +1061,7 @@ test-module-relative-lookup.js
 test-module-relative-resolve-cache.js
 test-module-run-main-monkey-patch.js
 test-module-stat.js
+test-module-strip-types.js
 test-module-symlinked-peer-modules.js
 test-module-version.js
 test-module-wrap.js
