@@ -411,7 +411,9 @@ pub fn maybe_collect(st: Agent) -> Agent {
     NothingHeld -> st
     HeldForJob(..) -> end_job(st)
   }
-  case is_due(st) {
+  // one in a run leaves what was made before the run
+  let was_asked = st.store.meta.minors_since_major >= always_major
+  case is_due(st) || was_asked {
     True -> {
       let st =
         collect_some(st, []) |> resting_code.let_go |> forget_dead_units([])
@@ -457,7 +459,7 @@ pub fn is_due(st: Agent) -> Bool {
   st.next_id >= st.gc_at
 }
 
-/// a full gc at the next point where one can run
+/// a gc at the next point where one can run, and a full one before the next turn
 pub fn collect_soon(st: Agent) -> Agent {
   let store = st.store
   let meta = types.StoreMeta(..store.meta, minors_since_major: always_major)
