@@ -149,6 +149,8 @@ pub type FunctionInfo {
     fallthrough: GlobalFallthrough,
     contains_direct_eval: Bool,
     eval_in_subtree: Bool,
+    // it or an arrow in it may read a property of super
+    reads_home_object: Bool,
     annexb_candidates: List(String),
     is_arrow: Bool,
     is_derived_constructor: Bool,

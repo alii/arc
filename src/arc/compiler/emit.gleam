@@ -3480,31 +3480,23 @@ fn emit_expr(e: Emitter, expr: ast.Expression) -> Result(Emitter, EmitError) {
 
     // leading static-key data props go into one NewObjectWith
     ast.ObjectExpression(_, properties) -> {
-      let LiteralHead(keys:, members:, rest:) =
-        literal_head(properties, [], [], set.new())
-      case members {
-        [] -> {
-          let e = emit_op(e, opcode.NewObject)
-          list.try_fold(properties, e, emit_object_property)
-        }
-        _ -> {
-          use e <- result.try(
-            list.try_fold(members, e, fn(e, member) {
-              emit_named_expr(e, member.value, member.name)
-            }),
-          )
-          let count = list.length(keys)
-          case rest, count <= limits.max_shape_slots {
-            [], True -> {
-              let names = list.map(members, fn(m) { key.named(m.name) })
-              Ok(emit_op(e, opcode.NewObjectShaped(names, count)))
-            }
-            // what follows would only take the shape apart again
-            _, _ ->
-              emit_op(e, opcode.NewObjectWith(keys, count))
-              |> list.try_fold(rest, _, emit_object_property)
-          }
-        }
+      use #(LiteralHead(keys:, names:, rest:, ..), e) <- result.try(
+        emit_literal_head(
+          e,
+          LiteralHead(keys: [], names: [], seen: set.new(), rest: properties),
+        ),
+      )
+      let count = list.length(keys)
+      case keys, rest {
+        [], _ ->
+          emit_op(e, opcode.NewObject)
+          |> list.try_fold(rest, _, emit_object_property)
+        _, [] if count <= limits.max_shape_slots ->
+          Ok(emit_op(e, opcode.NewObjectShaped(list.reverse(names), count)))
+        // what follows would only take the shape apart again
+        _, _ ->
+          emit_op(e, opcode.NewObjectWith(keys, count))
+          |> list.try_fold(rest, _, emit_object_property)
       }
     }
 
@@ -4222,39 +4214,57 @@ fn emit_arrow_closure(
   |> register_closure
 }
 
-type NamedMember {
-  NamedMember(name: String, value: ast.Expression)
-}
-
+// the leading distinct static-key data members of a literal, the last one first,
+// and what follows them
 type LiteralHead {
   LiteralHead(
     keys: List(key.PropertyKey),
-    members: List(NamedMember),
+    names: List(key.PropertyKey),
+    seen: Set(Int),
     rest: List(ast.Property),
   )
 }
 
-// leading distinct static-key data members, for NewObjectWith
-fn literal_head(
-  properties: List(ast.Property),
-  keys: List(key.PropertyKey),
-  head: List(NamedMember),
-  seen: Set(Int),
-) -> LiteralHead {
-  let done = LiteralHead(keys:, members: list.reverse(head), rest: properties)
-  case properties {
-    [ast.InitProperty(key: k, value:, ..), ..rest] ->
-      case literal_key(k, seen) {
-        Some(#(name, pk)) ->
-          literal_head(
-            rest,
-            [pk, ..keys],
-            [NamedMember(name:, value:), ..head],
-            set.insert(seen, key.id(pk)),
-          )
-        None -> done
-      }
-    _ -> done
+// leaves the members' values on the stack
+fn emit_literal_head(
+  e: Emitter,
+  head: LiteralHead,
+) -> Result(#(LiteralHead, Emitter), EmitError) {
+  let found = case head.rest {
+    [ast.InitProperty(key:, value:, ..), ..rest] -> {
+      use #(name, pk) <- option.map(literal_key(key, head.seen))
+      #(name, pk, rest, emit_named_expr(_, value, name))
+    }
+    [ast.MethodProperty(key:, value:), ..rest] -> {
+      use <- bool.guard(next_function_reads_home(e), None)
+      use #(name, pk) <- option.map(literal_key(key, head.seen))
+      #(name, pk, rest, emit_method_value(_, value, Some(name)))
+    }
+    _ -> None
+  }
+  case found {
+    None -> Ok(#(head, e))
+    Some(#(name, pk, rest, emit_value)) -> {
+      use e <- result.try(emit_value(e))
+      emit_literal_head(
+        e,
+        LiteralHead(
+          keys: [pk, ..head.keys],
+          names: [key.named(name), ..head.names],
+          seen: set.insert(head.seen, key.id(pk)),
+          rest:,
+        ),
+      )
+    }
+  }
+}
+
+// whether the next function to compile may read a property of super, for which a
+// method has to know its object
+fn next_function_reads_home(e: Emitter) -> Bool {
+  case e.child_fn_cursor {
+    [fn_id, ..] -> scope.function_info(e.scope_tree, fn_id).reads_home_object
+    [] -> True
   }
 }
 
@@ -4313,8 +4323,7 @@ fn emit_object_property(
 
     ast.MethodProperty(key: ast.IdentifierName(name:, ..), value:)
     | ast.MethodProperty(key: ast.StringName(value: name, ..), value:) -> {
-      use e <- result.map(emit_method_value(e, value, Some(name)))
-      let e = emit_op(e, opcode.MakeMethod)
+      use e <- result.map(emit_method_of_top(e, value, Some(name)))
       emit_ir(e, IrDefineField(name))
     }
 
@@ -4375,6 +4384,20 @@ fn emit_computed_init_property(
   emit_op(e, opcode.DefineFieldComputed)
 }
 
+// a method of the object on top of the stack, [obj] -> [fn, obj]
+fn emit_method_of_top(
+  e: Emitter,
+  value: ast.FunctionLiteral,
+  name: Option(String),
+) -> Result(Emitter, EmitError) {
+  let reads_home = next_function_reads_home(e)
+  use e <- result.map(emit_method_value(e, value, name))
+  case reads_home {
+    True -> emit_op(e, opcode.MakeMethod)
+    False -> e
+  }
+}
+
 // the closure runs first so MakeMethod sees [obj, fn], then the key, then swap.
 // We emit the key first because its scopes come first, then move its code after
 fn emit_computed_method_property(
@@ -4385,12 +4408,11 @@ fn emit_computed_method_property(
   let before_key = e.code
   use e <- result.try(emit_key(Emitter(..e, code: [])))
   let key_code = e.code
-  use e <- result.map(emit_method_value(
+  use e <- result.map(emit_method_of_top(
     Emitter(..e, code: before_key),
     value,
     None,
   ))
-  let e = emit_op(e, opcode.MakeMethod)
   Emitter(..e, code: list.append(key_code, e.code))
   |> emit_op(opcode.Swap)
   |> emit_op(opcode.DefineFieldComputed)

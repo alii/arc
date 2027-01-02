@@ -45,6 +45,7 @@ fn blank_function_info(
     fallthrough:,
     contains_direct_eval: False,
     eval_in_subtree: False,
+    reads_home_object: True,
     annexb_candidates: [],
     is_arrow: raw.is_arrow,
     is_derived_constructor: raw.is_derived_constructor,
@@ -1177,6 +1178,8 @@ fn write_captures(
     fallthrough:,
     contains_direct_eval: subtree.own_eval,
     eval_in_subtree: subtree.eval_in_subtree,
+    reads_home_object: subtree.eval_in_subtree
+      || own_facts(analysis.own_by_fn, fn_id).lexical_refs.home_object,
     free: subtree.transitive_free,
   )
 }
